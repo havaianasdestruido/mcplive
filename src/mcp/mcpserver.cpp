@@ -242,16 +242,11 @@ std::optional<QJsonObject> Server::handleMessage(const QJsonObject &message)
         const QString effectiveVersion = !requestedVersion.isEmpty() ? requestedVersion : m_negotiatedProtocolVersion;
         QJsonObject status = defaultAppStatus(effectiveVersion, m_initialized);
         if (m_appStatusProvider) {
-            try {
-                const QJsonObject provided = m_appStatusProvider();
-                for (auto it = provided.constBegin(); it != provided.constEnd(); ++it) {
-                    status.insert(it.key(), it.value());
-                }
-            } catch (const std::exception &e) {
-                return makeResultResponse(
-                    id, toolErrorResult(QStringLiteral("app_status provider failed: %1").arg(QString::fromUtf8(e.what()))), modern);
-            } catch (...) {
-                return makeResultResponse(id, toolErrorResult(QStringLiteral("app_status provider failed.")), modern);
+            // The app builds with -fno-exceptions, so the provider must not
+            // throw; there is no try/catch to hide behind here.
+            const QJsonObject provided = m_appStatusProvider();
+            for (auto it = provided.constBegin(); it != provided.constEnd(); ++it) {
+                status.insert(it.key(), it.value());
             }
         }
         // The output schema promises name/version/mode as strings whatever

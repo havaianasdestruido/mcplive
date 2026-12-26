@@ -340,7 +340,7 @@ bool HttpTransport::processBuffer(QTcpSocket *socket, Connection &connection)
     connection.timer->start(kResponseTimeoutMs);
     // Last action: the integrator may answer synchronously from the slot,
     // which drops this connection and invalidates the reference.
-    emit messageReceived(document.object(), requestId);
+    Q_EMIT messageReceived(document.object(), requestId);
     return true;
 }
 
