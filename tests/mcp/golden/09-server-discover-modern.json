@@ -1,0 +1,38 @@
+{
+  "name": "server/discover modern (2026-07-28)",
+  "description": "Modern era on a fresh connection (restart): no initialize handshake; version/capabilities travel in params._meta. Pins resultType complete, serverInfo.name and tools capability. Fine-grained discover fields (supportedVersions, ttlMs, cacheScope) are deliberately not pinned until checked against the dated spec schema (PLAN.md section 4 warning).",
+  "restart": true,
+  "steps": [
+    {
+      "note": "server/discover",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "server/discover",
+        "params": {
+          "_meta": {
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientInfo": {
+              "name": "mcplive-harness",
+              "version": "0.1.0"
+            },
+            "io.modelcontextprotocol/clientCapabilities": {}
+          }
+        }
+      },
+      "expect": {
+        "jsonrpc": "2.0",
+        "result": {
+          "resultType": "complete",
+          "capabilities": {
+            "tools": "$any"
+          },
+          "serverInfo": {
+            "name": "mcplive",
+            "version": "$nonempty_string"
+          }
+        }
+      }
+    }
+  ]
+}

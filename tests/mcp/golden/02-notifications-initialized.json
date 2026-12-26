@@ -1,0 +1,14 @@
+{
+  "name": "notifications/initialized is not answered",
+  "description": "Legacy lifecycle step 2: the notification must produce no response. The harness waits a short window; any message is a failure (and is stashed, so the next case would also see the id mismatch).",
+  "steps": [
+    {
+      "note": "notifications/initialized",
+      "send": {
+        "jsonrpc": "2.0",
+        "method": "notifications/initialized"
+      },
+      "expect_none": true
+    }
+  ]
+}

@@ -1,0 +1,35 @@
+{
+  "name": "tools/list modern carries resultType",
+  "description": "Same connection as the discover case: modern results carry resultType complete. ttlMs/cacheScope are expected by the spec for lists but not pinned here yet (see case 09 note).",
+  "steps": [
+    {
+      "note": "tools/list (modern)",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "tools/list",
+        "params": {
+          "_meta": {
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientInfo": {
+              "name": "mcplive-harness",
+              "version": "0.1.0"
+            },
+            "io.modelcontextprotocol/clientCapabilities": {}
+          }
+        }
+      },
+      "expect": {
+        "jsonrpc": "2.0",
+        "result": {
+          "resultType": "complete",
+          "tools": [
+            {
+              "name": "app_status"
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

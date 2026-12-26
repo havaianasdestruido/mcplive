@@ -1,0 +1,36 @@
+{
+  "name": "tools/list (legacy) contains app_status",
+  "description": "Phase 0 exposes exactly one tool; the list matcher is contains-semantics, so adding tools in later phases does not break this case. Pins inputSchema/outputSchema/annotations presence per PLAN.md section 4.",
+  "steps": [
+    {
+      "note": "tools/list",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "tools/list",
+        "params": {}
+      },
+      "expect": {
+        "jsonrpc": "2.0",
+        "result": {
+          "tools": [
+            {
+              "name": "app_status",
+              "description": "$nonempty_string",
+              "inputSchema": {
+                "type": "object"
+              },
+              "outputSchema": {
+                "type": "object"
+              },
+              "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false
+              }
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

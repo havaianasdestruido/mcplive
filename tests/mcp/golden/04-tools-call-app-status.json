@@ -1,0 +1,31 @@
+{
+  "name": "tools/call app_status",
+  "description": "Tool result shape per PLAN.md section 4: content (text fallback) + structuredContent + isError false. The structuredContent payload itself is provider-defined (A1/A3), so only its presence as an object is pinned.",
+  "steps": [
+    {
+      "note": "tools/call app_status",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 3,
+        "method": "tools/call",
+        "params": {
+          "name": "app_status",
+          "arguments": {}
+        }
+      },
+      "expect": {
+        "jsonrpc": "2.0",
+        "result": {
+          "isError": false,
+          "content": [
+            {
+              "type": "text",
+              "text": "$nonempty_string"
+            }
+          ],
+          "structuredContent": "$type:object"
+        }
+      }
+    }
+  ]
+}

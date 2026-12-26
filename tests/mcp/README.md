@@ -1,0 +1,104 @@
+<!--
+SPDX-FileCopyrightText: 2026 mcplive contributors
+SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
+-->
+
+# MCP protocol harness (Phase 0)
+
+Golden-case tests for the mcplive MCP stdio server. Python 3 standard
+library only — no pip, no build needed for the self-test.
+
+## What it checks
+
+`harness.py` launches any MCP stdio server command, speaks
+newline-delimited JSON-RPC 2.0, and replays the versioned cases in
+`golden/*.json` (in filename order, one server process, unless a case
+sets `"restart": true` for a fresh connection):
+
+| Case | Pins |
+|---|---|
+| `01-initialize-legacy` | legacy handshake, `serverInfo.name == "mcplive"`, tools capability |
+| `02-notifications-initialized` | notification produces **no** response |
+| `03-tools-list-legacy` | `app_status` present with input/output schema + annotations |
+| `04-tools-call-app-status` | `content` + `structuredContent` + `isError: false` |
+| `05-ping-legacy` | legacy `ping` → empty result |
+| `06-method-not-found` | unknown method → `-32601` |
+| `07-invalid-json` | non-JSON line → `-32700`, `id: null`, server survives |
+| `08-invalid-request` | missing `method` → `-32600` |
+| `09-server-discover-modern` | 2026-07-28 `_meta`, `resultType: "complete"` (fresh connection) |
+| `10-tools-list-modern` | modern `tools/list` carries `resultType` |
+
+On top of the golden expectations, every run enforces:
+
+- **Stdout purity** — every stdout line must be a valid JSON-RPC 2.0
+  message. One stray log line (qDebug, MLT warning) fails the run.
+  Stderr is captured separately and shown on failure.
+- **Id echo** — each response carries the exact id of its request.
+- **Exit on EOF** — closing stdin must end the server
+  (`--no-exit-check` to waive).
+
+Golden matching is by **subset**: dicts match key-by-key (extra actual
+keys ignored), lists use contains-semantics (extra actual elements
+ignored, so new tools don't break old cases), scalars are exact, and
+`"$any"` / `"$nonempty_string"` / `"$type:<t>"` are wildcards. Cases
+pin the contract, not incidental fields. Where the 2026-07-28 spec
+details still need checking against the dated schema (exact
+`server/discover` fields, `ttlMs`/`cacheScope`), the cases deliberately
+under-pin and say so in their `description`.
+
+## Run it
+
+Self-test against the bundled mock (no C++ binary needed):
+
+```sh
+python3 tests/mcp/harness.py            # defaults to mock_server.py
+python3 tests/mcp/selftest.py           # + negative tests (pollution, bad id)
+```
+
+Against the real server (once `src/mcp/` is built):
+
+```sh
+python3 tests/mcp/harness.py -- ./build/bin/kdenlive --mcp
+# headless without a display:
+QT_QPA_PLATFORM=offscreen python3 tests/mcp/harness.py -- ./build/bin/kdenlive --mcp
+# or via environment, e.g. in CI:
+MCP_SERVER_CMD="./build/bin/kdenlive --mcp" python3 tests/mcp/harness.py
+```
+
+Useful flags: `--case '09-*'` (subset), `-v` (echo traffic),
+`--timeout 10`, `--env KEY=VAL` (repeatable, for the server),
+`--cwd DIR`, `--report-json report.json` (machine-readable result).
+Exit code: `0` all pass, `1` failures, `2` usage/no cases.
+
+## MCP Inspector
+
+The Inspector is a *client*, so the harness doesn't run "against" it —
+both point at the same server command. Use the Inspector to explore
+interactively what the harness checks automatically:
+
+```sh
+npx @modelcontextprotocol/inspector ./build/bin/kdenlive --mcp
+# headless CLI mode, e.g. listing tools:
+npx @modelcontextprotocol/inspector --cli ./build/bin/kdenlive --mcp --method tools/list
+```
+
+(Check `npx @modelcontextprotocol/inspector --help` for the exact
+flags of the installed version; the Inspector is not vendored here.)
+
+## Files
+
+- `harness.py` — the runner (stdlib only).
+- `mock_server.py` — minimal reference implementation of the Phase 0
+  contract, for self-testing before/without the C++ server. Supports
+  `--pollute` / `--bad-id` negative-test modes. Not the product.
+- `selftest.py` — harness vs. mock, positive and negative.
+- `golden/*.json` — versioned cases: `send` (or `send_raw`) +
+  `expect` (subset) or `expect_none`, optional `restart`, `timeout`.
+
+## Adding a case
+
+Drop a new `NN-name.json` in `golden/`. Keep expectations subset-minimal:
+pin codes, names and shapes the contract guarantees; use wildcards for
+versions, free text and provider-defined payloads. If a case needs a
+fresh connection (different protocol era, fresh document), set
+`"restart": true`.

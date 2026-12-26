@@ -1,0 +1,35 @@
+{
+  "name": "initialize legacy (2025-11-25)",
+  "description": "Legacy lifecycle step 1: initialize negotiates 2025-11-25, advertises tools capability and serverInfo.name mcplive. Legacy results carry no resultType (not pinned here: subset match ignores extra fields; absence is checked by code review / future strict case).",
+  "steps": [
+    {
+      "note": "initialize",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+          "protocolVersion": "2025-11-25",
+          "capabilities": {},
+          "clientInfo": {
+            "name": "mcplive-harness",
+            "version": "0.1.0"
+          }
+        }
+      },
+      "expect": {
+        "jsonrpc": "2.0",
+        "result": {
+          "protocolVersion": "2025-11-25",
+          "capabilities": {
+            "tools": "$any"
+          },
+          "serverInfo": {
+            "name": "mcplive",
+            "version": "$nonempty_string"
+          }
+        }
+      }
+    }
+  ]
+}

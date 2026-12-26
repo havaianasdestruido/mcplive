@@ -1,0 +1,22 @@
+{
+  "name": "unknown method -> -32601",
+  "description": "JSON-RPC method-not-found, id echoed (checked automatically by the harness for every request).",
+  "steps": [
+    {
+      "note": "no/such/method",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 5,
+        "method": "no/such/method",
+        "params": {}
+      },
+      "expect": {
+        "jsonrpc": "2.0",
+        "error": {
+          "code": -32601,
+          "message": "$nonempty_string"
+        }
+      }
+    }
+  ]
+}

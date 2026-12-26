@@ -1,0 +1,84 @@
+/*
+    SPDX-FileCopyrightText: 2026 The mcplive contributors
+    SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
+*/
+
+#pragma once
+
+#include <QByteArray>
+#include <QJsonObject>
+#include <QObject>
+
+class QSocketNotifier;
+
+namespace Mcp {
+
+/**
+ * @brief MCP stdio transport: newline-delimited JSON (NDJSON) on stdin/stdout.
+ *
+ * Reading never blocks the main (GUI) thread:
+ *  - POSIX: a QSocketNotifier on fd 0 plus non-blocking read() drains whatever
+ *    is available; partial lines are buffered until the terminating '\n'.
+ *  - Windows: QSocketNotifier does not work on console/pipe stdin handles, so
+ *    a dedicated reader thread does blocking line reads and posts each line
+ *    back to this object's thread with a queued invocation. The thread is
+ *    detached and ends on EOF or process exit; destroying the transport marks
+ *    it dead so late lines are dropped instead of delivered.
+ *
+ * stdout carries only MCP messages: one compact JSON object per line.
+ * Anything else (logs, warnings) must go to stderr — see mcplog.h.
+ *
+ * Malformed input does not kill the server: a line that is not valid JSON is
+ * answered with a JSON-RPC parse error (-32700, id null) and a line that is
+ * valid JSON but not an object with invalid request (-32600, id null).
+ * Lines longer than maxLineSize() are rejected the same way (-32700) and
+ * discarded up to the next newline, so a hostile or broken client cannot
+ * grow the buffer without bound.
+ *
+ * Threading: start() and sendMessage() must be called from the thread that
+ * owns this object (the main thread); signals are emitted from that thread.
+ */
+class StdioTransport : public QObject
+{
+    Q_OBJECT
+public:
+    explicit StdioTransport(QObject *parent = nullptr);
+    ~StdioTransport() override;
+
+    /**
+     * @brief Start reading stdin line by line. Idempotent.
+     * Connect to the signals before calling this: data already waiting on
+     * stdin (or an already-closed stdin) is delivered synchronously.
+     */
+    void start();
+
+    /** @brief Write one compact JSON line to stdout and flush it. */
+    void sendMessage(const QJsonObject &message);
+
+    /** @brief Maximum accepted input line size in bytes (without the '\n'). */
+    static int maxLineSize();
+
+Q_SIGNALS:
+    void messageReceived(const QJsonObject &message);
+    void closed(); // EOF on stdin (emitted exactly once)
+
+private:
+    void onStdinReadable();
+    void processBuffer();
+    void processLine(const QByteArray &line);
+    void sendError(int code, const QString &message, const QString &detail);
+    void finishEof(bool processPendingLine = true);
+    bool writeAll(const QByteArray &data);
+
+    QSocketNotifier *m_notifier = nullptr;
+    QByteArray m_buffer;
+    bool m_started = false;
+    bool m_closed = false;
+    bool m_discardingOversizedLine = false;
+#ifdef Q_OS_WIN
+    struct ReaderState;
+    ReaderState *m_readerState = nullptr;
+#endif
+};
+
+} // namespace Mcp

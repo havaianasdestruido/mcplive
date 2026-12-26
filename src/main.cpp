@@ -15,6 +15,10 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include "kdenlivesettings.h"
 // Required for MacOS definition of MLT_LC_NAME
 #include "lib/localeHandling.h"
+#ifdef BUILD_MCP
+#include "mcp/mcpheadless.h"
+#include "mcp/transport/mcplog.h"
+#endif
 #include "render/renderrequest.h"
 #include <config-kdenlive.h>
 #include <project/projectmanager.h>
@@ -62,6 +66,8 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 
 #include <QUndoGroup>
 #include <QUrl> //new
+
+#include <cstdio>
 
 #ifdef Q_OS_WIN
 #include <windows.h>
@@ -217,6 +223,18 @@ protected:
 int main(int argc, char *argv[])
 {
     int result = EXIT_SUCCESS;
+#ifdef BUILD_MCP
+    // In --mcp mode stdout is the MCP protocol channel, so divert Qt/KF/MLT
+    // logging to stderr as early as possible, before the QApplication and
+    // the command line parser exist. Exact-match scan of the raw argv; the
+    // option itself is registered with the parser below.
+    for (int i = 1; i < argc; ++i) {
+        if (qstrcmp(argv[i], "--mcp") == 0) {
+            Mcp::installStderrLogRedirect();
+            break;
+        }
+    }
+#endif
 #ifdef USE_DRMINGW
     ExcHndlInit();
 #endif
@@ -388,12 +406,30 @@ int main(int argc, char *argv[])
     QCommandLineOption verifyOption(QStringLiteral("verify-file"), i18n("Verify whether a Kdenlive project file is valid, print details, and exit."));
     parser.addOption(verifyOption);
 
+    // MCP server mode. Registered even when built without MCP support so
+    // that --mcp fails with a clear message instead of "unknown option".
+    QCommandLineOption mcpOption(QStringLiteral("mcp"),
+                                 i18n("Run as an MCP (Model Context Protocol) server over stdio. An optional project file may be given as positional argument."));
+    parser.addOption(mcpOption);
+
     parser.addPositionalArgument(QStringLiteral("file"), i18n("Kdenlive document to open."));
     parser.addPositionalArgument(QStringLiteral("rendering"), i18n("Output file for rendered video."));
 
     // Parse command line
     parser.process(app);
     aboutData.processCommandLine(&parser);
+
+    if (parser.isSet(mcpOption)) {
+#ifdef BUILD_MCP
+        // Headless MCP server over stdio. The optional positional argument
+        // is the project to open; stdout belongs to the protocol from here.
+        const QString projectPath = parser.positionalArguments().isEmpty() ? QString() : parser.positionalArguments().constFirst();
+        return Mcp::runHeadless(projectPath);
+#else
+        fprintf(stderr, "This build has no MCP support (built with BUILD_MCP=OFF); --mcp is unavailable.\n");
+        return EXIT_FAILURE;
+#endif
+    }
 
     if (parser.isSet(saveDebugOption)) {
         const QString outputFilename = parser.value(saveDebugOption);

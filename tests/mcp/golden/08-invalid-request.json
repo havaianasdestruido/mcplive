@@ -1,0 +1,21 @@
+{
+  "name": "invalid request -> -32600",
+  "description": "Well-formed JSON that is not a valid JSON-RPC request (no method) is answered with -32600.",
+  "steps": [
+    {
+      "note": "missing method",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 6,
+        "params": {}
+      },
+      "expect": {
+        "jsonrpc": "2.0",
+        "error": {
+          "code": -32600,
+          "message": "$nonempty_string"
+        }
+      }
+    }
+  ]
+}

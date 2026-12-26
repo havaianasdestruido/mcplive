@@ -1,0 +1,71 @@
+/*
+    SPDX-FileCopyrightText: 2026 mcplive contributors
+    SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
+*/
+
+#pragma once
+
+#include <QJsonObject>
+#include <QJsonValue>
+#include <QString>
+#include <QStringList>
+
+namespace Mcp
+{
+namespace Protocol
+{
+
+// JSON-RPC 2.0 error codes used by the MCP layer. Parse errors (-32700) are
+// produced by the transport, which owns the raw text line; everything here
+// works on already-parsed messages.
+const int ErrorInvalidRequest = -32600;
+const int ErrorMethodNotFound = -32601;
+const int ErrorInvalidParams = -32602;
+// MCP-specific: the client asked for a protocol revision this server does
+// not speak (modern era, version carried in _meta).
+const int ErrorUnsupportedProtocolVersion = -32022;
+
+// The one modern (stateless) revision this server speaks.
+QString modernProtocolVersion();
+// Legacy revisions accepted in the initialize handshake, newest first.
+QStringList legacyProtocolVersions();
+// Every revision this server can speak, newest first.
+QStringList supportedProtocolVersions();
+
+QString serverName();
+QString serverVersion();
+QJsonObject serverInfo();
+// Capabilities advertised in initialize / server/discover. Phase 0 exposes
+// tools only; resources and prompts are deliberately not advertised until
+// they exist, so clients do not probe for them.
+QJsonObject serverCapabilities();
+
+// Protocol version declared by the client in params._meta, accepting both
+// the namespaced key used by the modern revision
+// ("io.modelcontextprotocol/protocolVersion") and the plain
+// "protocolVersion" key. Returns an empty string when absent or not a
+// string.
+QString requestedProtocolVersion(const QJsonObject &message);
+// True only when the request declares the modern revision. This is the sole
+// switch for modern result fields (resultType, ttlMs, cacheScope): legacy
+// clients never see them.
+bool isModernRequest(const QJsonObject &message);
+
+// Builds a JSON-RPC success response. When @p modern is true, the result
+// gains resultType: "complete" unless it already carries a resultType.
+QJsonObject makeResultResponse(const QJsonValue &id, const QJsonObject &result, bool modern);
+// Builds a JSON-RPC error response. @p data is included only when it is not
+// undefined.
+QJsonObject makeErrorResponse(const QJsonValue &id, int code, const QString &message,
+                              const QJsonValue &data = QJsonValue(QJsonValue::Undefined));
+
+// The single tool exposed in Phase 0, as returned by tools/list.
+QJsonObject appStatusToolDefinition();
+
+// Status payload used when no app status provider is installed, and as the
+// base that provider fields overlay. @p protocolVersion is the effective
+// revision for this request/session and may be empty.
+QJsonObject defaultAppStatus(const QString &protocolVersion, bool initialized);
+
+} // namespace Protocol
+} // namespace Mcp

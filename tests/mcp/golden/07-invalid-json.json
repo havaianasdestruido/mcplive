@@ -1,0 +1,18 @@
+{
+  "name": "invalid JSON line -> -32700, id null",
+  "description": "Parse error: a non-JSON line on stdin is answered with -32700 and id null, and the server keeps serving afterwards (proven by the following cases).",
+  "steps": [
+    {
+      "note": "raw invalid JSON",
+      "send_raw": "{this is not json",
+      "expect": {
+        "jsonrpc": "2.0",
+        "id": null,
+        "error": {
+          "code": -32700,
+          "message": "$nonempty_string"
+        }
+      }
+    }
+  ]
+}

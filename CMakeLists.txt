@@ -25,6 +25,8 @@ option(CRASH_AUTO_TEST "Auto-generate testcases upon some crashes (uses RTTR lib
 option(BUILD_FUZZING "Build fuzzing target" OFF)
 option(BUILD_QCH "Build source code documentation in QCH format (for e.g. Qt Assistant, Qt Creator & KDevelop)" OFF)
 add_feature_info(QCH ${BUILD_QCH} "Source code documentation in QCH format (for e.g. Qt Assistant, Qt Creator & KDevelop)")
+option(BUILD_MCP "Build the native MCP (Model Context Protocol) server" ON)
+add_feature_info(MCP ${BUILD_MCP} "Native MCP (Model Context Protocol) server (--mcp)")
 
 # shall we use DBus?
 # enabled per default on Linux & BSD systems
@@ -134,6 +136,11 @@ find_package(KDDockWidgets-qt6 2.4.0 REQUIRED)
 if(USE_DBUS)
     find_package(KF${KF_MAJOR} ${KF_DEP_VERSION} REQUIRED COMPONENTS DBusAddons)
     find_package(Qt${QT_MAJOR_VERSION} REQUIRED COMPONENTS DBus)
+endif()
+
+if(BUILD_MCP)
+    # Qt Network backs the MCP Streamable HTTP transport (src/mcp/transport).
+    find_package(Qt${QT_MAJOR_VERSION} REQUIRED COMPONENTS Network)
 endif()
 add_definitions(-DQT_NO_CAST_TO_ASCII -DQT_NO_URL_CAST_FROM_STRING)
 set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} ${Qt${QT_MAJOR_VERSION}Widgets_EXECUTABLE_COMPILE_FLAGS}")

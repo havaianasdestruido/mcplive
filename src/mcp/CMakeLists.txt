@@ -1,0 +1,20 @@
+# SPDX-FileCopyrightText: 2026 mcplive contributors
+# SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
+
+# Native MCP (Model Context Protocol) server. Only included when BUILD_MCP
+# is ON (see src/CMakeLists.txt). Sources are appended to kdenlive_SRCS in
+# the parent scope, following the pattern of the other src/ subdirectories.
+# The Qt Network link for the HTTP transport lives in src/CMakeLists.txt,
+# next to the other kdenliveLib link libraries.
+
+list(APPEND kdenlive_SRCS
+    mcp/mcpserver.cpp
+    mcp/protocol/protocol.cpp
+    mcp/mcpheadless.cpp
+    mcp/transport/stdiotransport.cpp
+    mcp/transport/mcplog.cpp
+    mcp/transport/httptransport.cpp
+    mcp/session/idregistry.cpp
+)
+
+set(kdenlive_SRCS ${kdenlive_SRCS} PARENT_SCOPE)

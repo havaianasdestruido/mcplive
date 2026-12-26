@@ -342,14 +342,14 @@ Loopback + bearer token local + `Origin`/`Host` é o desenho para desktop, docum
 
 Estimativas em semanas de uma pessoa focada (com ajuda de agentes, menos; são ordem de grandeza para sequenciar, não promessa). Cada fase termina utilizável e testada; nada de big-bang.
 
-### Fase 0 — Fundação e spikes (1–2 sem)
-- [ ] Build de desenvolvimento reproduzível documentado (Qt 6.10/KF6 6.21/MLT 7.42 não estão em distro comum; `dev-docs/build.md`/Craft) + `ctest` verde na base.
-- [ ] Esqueleto `src/mcp/` + opção CMake `BUILD_MCP` (default ON no fork) + ramo `--mcp` em `src/main.cpp` que sobe headless, desvia log para stderr e responde JSON-RPC mínimo.
-- [ ] **Spike save headless:** `ProjectManager::saveFileAs/prepareSave/projectSceneList` tocam window/bin/monitor/layout. Criar caminho headless de save e provar round-trip: salvar headless → `--verify-file` → `checkConsistency()` → abrir na GUI.
-- [ ] **Spike IDs persistentes:** cunhar `kdenlive:mcp_id`, backfill na carga, round-trip salvar/abrir com IDs iguais, abertura no upstream, comportamento em cut/clone/paste.
-- [ ] **Spike HTTP:** QTcpServer mínimo vs. Qt HttpServer (SSE/chunked/headers, disponibilidade nos pacotes alvo: AppImage/Flatpak/Windows/macOS).
-- [ ] Harness de teste de protocolo (golden JSON) + MCP Inspector rodando contra o esqueleto.
-- **Aceite:** `kdenlive --mcp projeto.kdenlive` responde no Inspector sem poluir stdout; spikes com decisão escrita neste plano.
+### Fase 0 — Fundação e spikes (1–2 sem) — **executada em 26/12/2026, aceite parcial**
+- [x] Build de desenvolvimento reproduzível documentado em `dev-docs/mcp/build.md`. `ctest` verde na base **pendente**: exige ambiente com Qt 6.10/KF6 6.21/MLT 7.42, inexistente na máquina de desenvolvimento usada.
+- [x] Esqueleto `src/mcp/` + opção CMake `BUILD_MCP` (default ON) + ramo `--mcp` headless com log desviado para stderr e JSON-RPC dual-era mínimo (`initialize`, `server/discover`, `tools/list`, `tools/call app_status`, `ping`). Núcleo compilado e exercitado isolado contra Qt 6.4 (harness 10/10, Catch2 76 assertions, HTTP 401/403/405/200); build dentro do app completo **pendente** do ambiente acima.
+- [x] **Spike save headless** (`dev-docs/mcp/spike-save-headless.md`): save headless **não funciona hoje** (`saveFileAs` crasha sem GUI; ~23 pontos mapeados), mas o refactor é pequeno e conhecido — extrair `writeProjectFile` sem widget/diálogo e criar `saveHeadless`, preservando notas/layout que hoje só vivem em widgets. Implementação é o primeiro item da Fase 2; round-trip fica para quando houver toolchain.
+- [x] **Spike IDs persistentes** (`dev-docs/mcp/spike-stable-ids.md` + `IdRegistry`): viável com `kdenlive:mcp_id` no objeto certo por entidade, 6 pontos de cunhagem + 6 de carry/bind mapeados; IDs de sessão não são namespace único (3 registries por documento ou chave `(kind, sessionId)` na Fase 2); backfill preguiçoso sem marcar modified (responde §13.5).
+- [x] **Spike HTTP** (`dev-docs/mcp/spike-http-transport.md` + esqueleto `HttpTransport`): decisão **QTcpServer mínimo** em loopback com token e validação de `Origin`/`Host`; Qt HttpServer revisitado só se HTTP/2/TLS/streaming exigirem.
+- [x] Harness de teste de protocolo com golden JSON (`tests/mcp/`, auto-testável contra mock e contra binário real). MCP Inspector contra o esqueleto **pendente** do build completo.
+- **Aceite:** parcial — spikes com decisão escrita ✅; `kdenlive --mcp` respondendo no Inspector sem poluir stdout ⏳ (harness equivalente passou 10/10 contra o núcleo C++ real compilado isolado; falta o binário do app no ambiente com dependências).
 
 ### Fase 1 — Protocolo dual-era + leitura (2–3 sem)
 - [ ] Fachadas modern (2026-07-28: `server/discover`, `_meta`, `resultType`, `ttlMs`/`cacheScope`, headers HTTP) e legacy (`initialize` 2025-11-25/06-18/03-26, sessão, notificações).

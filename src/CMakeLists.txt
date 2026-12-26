@@ -67,6 +67,9 @@ add_subdirectory(utils)
 add_subdirectory(widgets)
 add_subdirectory(xml)
 add_subdirectory(layouts)
+if(BUILD_MCP)
+    add_subdirectory(mcp)
+endif()
 
 ## toplevel source code files
 list(APPEND kdenlive_SRCS
@@ -223,6 +226,9 @@ ecm_add_app_icon(kdenlive ICONS ${ICON_FILES})
 
 ## Kdenlive Executable
 qt_add_executable(kdenlive MACOSX_BUNDLE main.cpp ${kdenlive_extra_SRCS} ${kdenlive})
+if(BUILD_MCP)
+    target_compile_definitions(kdenlive PRIVATE BUILD_MCP)
+endif()
 target_include_directories(kdenlive
     PRIVATE ${CMAKE_BINARY_DIR}
     )
@@ -320,6 +326,12 @@ endif()
 
 if(USE_DBUS)
   target_link_libraries(kdenliveLib PUBLIC KF${KF_MAJOR}::DBusAddons)
+endif()
+if(BUILD_MCP)
+  # PUBLIC so consumers of kdenliveLib (executable, tests) see the same
+  # BUILD_MCP state as the library itself.
+  target_compile_definitions(kdenliveLib PUBLIC BUILD_MCP)
+  target_link_libraries(kdenliveLib PUBLIC Qt${QT_MAJOR_VERSION}::Network)
 endif()
 if(BUILD_COVERAGE)
   target_link_libraries(kdenliveLib PUBLIC gcov)

@@ -70,3 +70,22 @@ endforeach()
 
 target_sources(timelinepreviewtest PRIVATE timelinepreviewmonitor.cpp)
 target_sources(timelinepreviewtestb PRIVATE timelinepreviewmonitor.cpp)
+
+# MCP Phase 0 contract test. Registered only once the src/mcp/ headers are
+# integrated (and BUILD_MCP, when defined, is not OFF), so a tree without
+# the MCP module still configures and builds. Unlike the tests above it is
+# C++17: the MCP contract headers use std::optional.
+set(_mcptest_enabled TRUE)
+if(DEFINED BUILD_MCP AND NOT BUILD_MCP)
+  set(_mcptest_enabled FALSE)
+endif()
+if(_mcptest_enabled
+   AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../src/mcp/mcpserver.h"
+   AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../src/mcp/session/idregistry.h")
+  ecm_add_test(
+      mcptest.cpp
+      TEST_NAME mcptest
+      LINK_LIBRARIES kdenliveTestSupport kdenliveLib
+  )
+  set_property(TARGET mcptest PROPERTY CXX_STANDARD 17)
+endif()
