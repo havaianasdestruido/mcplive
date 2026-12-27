@@ -1,0 +1,93 @@
+{
+  "name": "history undo/redo after edit",
+  "description": "Phase 2: sequences create is one undo step; history undo/redo succeed and report revision.",
+  "restart": true,
+  "steps": [
+    {
+      "note": "new",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 32,
+        "method": "tools/call",
+        "params": {
+          "name": "project",
+          "arguments": {
+            "action": "new"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      }
+    },
+    {
+      "note": "create sequence",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 33,
+        "method": "tools/call",
+        "params": {
+          "name": "sequences",
+          "arguments": {
+            "action": "create",
+            "name": "Golden"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "revision": "$type:integer"
+          }
+        }
+      }
+    },
+    {
+      "note": "undo",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 34,
+        "method": "tools/call",
+        "params": {
+          "name": "history",
+          "arguments": {
+            "action": "undo"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "revision": "$type:integer"
+          }
+        }
+      }
+    },
+    {
+      "note": "redo",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 35,
+        "method": "tools/call",
+        "params": {
+          "name": "history",
+          "arguments": {
+            "action": "redo"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "revision": "$type:integer"
+          }
+        }
+      }
+    }
+  ]
+}

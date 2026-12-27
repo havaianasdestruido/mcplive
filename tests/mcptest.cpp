@@ -697,3 +697,127 @@ TEST_CASE("MCP tools/list pagination", "[MCP][Server][Phase1]")
         CHECK(error.value(QStringLiteral("code")).toInt() == -32602);
     }
 }
+
+// ---------------------------------------------------------------------------
+// Phase 2 contract tests: ids / transaction / permissions (PROTOCOL.md).
+// Guarded by __has_include so this file builds before A1/A2/A7 land and
+// exercises the real headers once they do. Only Core-free surface is
+// called: malformed-id resolution, revision guard, dry_run/error paths
+// of runMutation, schema augmentation, permission/path helpers.
+// ---------------------------------------------------------------------------
+#if __has_include("mcp/ids.h")
+#include "mcp/ids.h"
+TEST_CASE("MCP ids resolveId rejects malformed ids", "[MCP][Phase2][Ids]")
+{
+    CHECK_FALSE(Mcp::resolveId(QString()).has_value());
+    CHECK_FALSE(Mcp::resolveId(QStringLiteral("nocolon")).has_value());
+    CHECK_FALSE(Mcp::resolveId(QStringLiteral("clip:")).has_value());
+    CHECK_FALSE(Mcp::resolveId(QStringLiteral(":123")).has_value());
+    // Session form parses without a document (kind + session id).
+    const auto session = Mcp::resolveId(QStringLiteral("clip:123"));
+    if (session.has_value()) {
+        CHECK(session->kind == QStringLiteral("clip"));
+        CHECK(session->sessionId == 123);
+        CHECK_FALSE(session->persistent);
+    }
+    // existingPersistentId never mints and is empty without a document.
+    CHECK(Mcp::existingPersistentId(QStringLiteral("clip"), 123).isEmpty());
+}
+
+TEST_CASE("MCP expected_revision guard", "[MCP][Phase2][Ids]")
+{
+    Mcp::ToolResult error;
+    QJsonObject noGuard;
+    CHECK(Mcp::checkExpectedRevision(noGuard, error));
+    QJsonObject matching;
+    matching.insert(QStringLiteral("expected_revision"),
+                    static_cast<qint64>(Mcp::currentRevision()));
+    CHECK(Mcp::checkExpectedRevision(matching, error));
+    QJsonObject stale;
+    stale.insert(QStringLiteral("expected_revision"),
+                 static_cast<qint64>(Mcp::currentRevision() + 999999));
+    CHECK_FALSE(Mcp::checkExpectedRevision(stale, error));
+    CHECK(error.isError);
+    CHECK(error.errorText.contains(QStringLiteral("revision"), Qt::CaseInsensitive));
+}
+#endif
+
+#if __has_include("mcp/transaction.h")
+#include "mcp/transaction.h"
+TEST_CASE("MCP runMutation dry_run and error paths", "[MCP][Phase2][Transaction]")
+{
+    SECTION("dry_run reaches fn as dry and marks the result")
+    {
+        bool sawDry = false;
+        QJsonObject args;
+        args.insert(QStringLiteral("dry_run"), true);
+        const Mcp::ToolResult result = Mcp::runMutation(
+            QStringLiteral("test_mutation"), args, [&sawDry](bool dryRun) {
+                sawDry = dryRun;
+                QJsonObject structured;
+                structured.insert(QStringLiteral("planned"), true);
+                return Mcp::ToolResult::ok(structured);
+            });
+        CHECK(sawDry);
+        CHECK_FALSE(result.isError);
+        CHECK(result.structured.value(QStringLiteral("dry_run")).toBool());
+        CHECK(result.structured.contains(QStringLiteral("revision")));
+    }
+    SECTION("fn error propagates as isError")
+    {
+        const Mcp::ToolResult result = Mcp::runMutation(
+            QStringLiteral("test_mutation"), QJsonObject(),
+            [](bool) { return Mcp::ToolResult::error(QStringLiteral("boom: fix it")); });
+        CHECK(result.isError);
+        CHECK(result.errorText.contains(QStringLiteral("boom")));
+    }
+    SECTION("stale expected_revision blocks fn")
+    {
+        bool called = false;
+        QJsonObject args;
+        args.insert(QStringLiteral("expected_revision"), qint64(999999999));
+        const Mcp::ToolResult result = Mcp::runMutation(
+            QStringLiteral("test_mutation"), args, [&called](bool) {
+                called = true;
+                return Mcp::ToolResult::ok(QJsonObject());
+            });
+        CHECK_FALSE(called);
+        CHECK(result.isError);
+    }
+    SECTION("mutationArgsSchema adds the three conventions")
+    {
+        QJsonObject properties;
+        properties.insert(QStringLiteral("frame"), QJsonObject{{QStringLiteral("type"), QStringLiteral("integer")}});
+        const QJsonObject schema = Mcp::mutationArgsSchema(properties, QJsonArray{QStringLiteral("frame")});
+        const QJsonObject props = schema.value(QStringLiteral("properties")).toObject();
+        CHECK(props.contains(QStringLiteral("frame")));
+        CHECK(props.contains(QStringLiteral("dry_run")));
+        CHECK(props.contains(QStringLiteral("expected_revision")));
+        CHECK(props.contains(QStringLiteral("confirm_token")));
+        CHECK(schema.value(QStringLiteral("additionalProperties")).toBool(true) == false);
+    }
+}
+#endif
+
+#if __has_include("mcp/permissions.h")
+#include "mcp/permissions.h"
+TEST_CASE("MCP permissions helpers", "[MCP][Phase2][Permissions]")
+{
+    // Mode is one of the three contract values (env-driven, default edit).
+    const Mcp::PermissionMode mode = Mcp::permissionMode();
+    CHECK((mode == Mcp::PermissionMode::ReadOnly || mode == Mcp::PermissionMode::Edit ||
+           mode == Mcp::PermissionMode::Full));
+    SECTION("confirm tokens are non-empty and distinct")
+    {
+        const QString a = Mcp::issueConfirmToken(QStringLiteral("clip_remove"), QJsonObject());
+        const QString b = Mcp::issueConfirmToken(QStringLiteral("clip_remove"), QJsonObject());
+        CHECK_FALSE(a.isEmpty());
+        CHECK(a != b);
+    }
+    SECTION("pathAllowed rejects empty path")
+    {
+        CHECK_FALSE(Mcp::pathAllowed(QString(), true));
+        CHECK_FALSE(Mcp::pathAllowed(QString(), false));
+    }
+}
+#endif

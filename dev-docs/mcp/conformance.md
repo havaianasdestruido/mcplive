@@ -98,16 +98,24 @@ Notes:
   `server`, inputs `url` / `expected-failures` / `spec-version`) can
   replace the `npx` calls in CI once a CI build of mcplive exists.
 
-## Expected results in Phase 1 (predicted baseline)
+## Measured results (Phase 1, 2026-12-26) and Phase 2 note
 
-**Status: predicted, not yet measured.** The baseline files in
-`tests/mcp/conformance-baseline-*.yml` were written from the Phase 1
-contract (PROTOCOL.md) and the 0.2.0 scenario list, before the first
-integrated run. The first real run (integration, container build)
-replaces predictions with `checks.json` evidence: move anything that
-actually passes out of the baseline, and investigate anything that
-fails but is listed below as expected-pass — that is a bug, not a
-baseline entry.
+**Status: measured.** Suite 0.2.0 ran against the real server over
+HTTP (token-injecting loopback proxy, above) on both revisions;
+both baselines are green ("all failures are expected"). Legacy
+2025-11-25: 9 scenarios pass (initialize, session-lifecycle, ping,
+tools-list, resources-list, prompts-list, completion-complete,
+logging-set-level, dns-rebinding-protection). Remaining failures
+are fixture tools/prompts/MRTR the suite calls by name — expected
+for an application server, grouped in the YAML baselines.
+
+**Phase 2:** A7 closes the modern gap (`server-stateless`: `_meta`
+validation + HTTP 400/404/`-32020` status mapping). When that
+lands, remove `server-stateless` from
+`tests/mcp/conformance-baseline-2026-07-28.yml` and re-run both
+revisions; a stale entry fails the run by design, which is the
+signal the gap is actually closed. Do not remove it before the
+re-run proves it.
 
 Why so many expected failures? mcplive is an *application* server, not
 the suite's everything-server fixture. Many scenarios probe features

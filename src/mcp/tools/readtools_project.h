@@ -21,4 +21,8 @@ namespace Mcp {
  */
 void registerProjectReadTools(ToolRegistry &registry);
 
+/** @brief Phase 1 `project` read handler (info|settings), reused by the
+ * Phase 2 write registration which supersedes the tool definition. */
+ToolResult projectReadTool(const QJsonObject &args);
+
 } // namespace Mcp

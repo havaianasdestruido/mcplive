@@ -201,6 +201,26 @@ public Q_SLOTS:
      * @return Whether we had success. */
     bool saveFileAs(const QString &outputFileName, bool saveOverExistingFile = true, bool saveACopy = false);
 
+    /** @brief Save without any GUI interaction (MCP headless).
+     *  Never opens a dialog; on failure returns false and fills @p error.
+     *  @p overwrite=false refuses to replace an existing file. With
+     *  @p saveACopy=true the document keeps its current URL/modified state
+     *  (used for snapshots). GUI-only state loaded from the file (notes,
+     *  dock layout, open sequences, bin folder state) is re-emitted
+     *  unchanged instead of being erased. */
+    bool saveHeadless(const QString &outputFileName, bool overwrite = true, bool saveACopy = false, QString *error = nullptr);
+
+    /** @brief Open @p url headless: acquires the project lock, never opens
+     *  a dialog (locked/corrupt/missing-media become @p error or a project
+     *  with missing clips, reported by the caller). Assumes no document is
+     *  currently open. */
+    bool openHeadless(const QUrl &url, QString *error = nullptr);
+
+    /** @brief Create a new empty project headless (no profile dialog).
+     *  Empty @p profileName uses the configured default profile.
+     *  Assumes no document is currently open. */
+    bool newHeadless(const QString &profileName = QString(), int videoTracks = -1, int audioTracks = -1, QString *error = nullptr);
+
     /** @brief Close currently opened document. Returns false if something went wrong (cannot save modifications, ...). */
     bool closeCurrentDocument(bool saveChanges = true, bool quit = false);
 
@@ -300,9 +320,9 @@ private:
     QStringList m_loadClipsOnOpen;
     QMap<QString, QString> m_replacementPattern;
 
-    QAction *m_fileRevert;
-    KRecentFilesAction *m_recentFilesAction;
-    NotesPlugin *m_notesPlugin;
+    QAction *m_fileRevert{nullptr};
+    KRecentFilesAction *m_recentFilesAction{nullptr};
+    NotesPlugin *m_notesPlugin{nullptr};
     QStringList m_mltWarnings;
     /** @brief Something went wrong, stop loading file */
     void abortLoading();
@@ -319,7 +339,12 @@ private:
     void clearLockFile();
     /** @brief Check if the project file at @param url is locked by another Kdenlive session.
      *  If so, ask the user what to do. Returns false if the project should not be opened. */
-    bool checkProjectLock(const QUrl &url, std::unique_ptr<QLockFile> &lock);
+    bool checkProjectLock(const QUrl &url, std::unique_ptr<QLockFile> &lock, bool interactive = true, QString *error = nullptr);
+    /** @brief Core of saveFileAs(): document + file only, no widgets.
+     *  With @p interactive=false every former dialog becomes *error and
+     *  desktop side effects (recents, notifications, thumbnails, moving
+     *  temporary storage) are skipped. */
+    bool writeProjectFile(const QString &outputFileName, bool saveOverExistingFile, bool saveACopy, bool interactive, QString *error);
     /** @brief Make sure the per-project lock file matches the currently opened project (acquire, move on "save as", or release if untitled) */
     void updateProjectLock();
     /** @brief Release and remove the lock file of the current project, if we own it */

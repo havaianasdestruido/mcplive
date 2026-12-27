@@ -1438,6 +1438,15 @@ QMap<QUuid, QString> ProjectItemModel::loadBinPlaylist(Mlt::Service *documentTra
             Mlt::Properties playlistProps(playlist.get_properties());
             expandedFolders = QString(playlistProps.get("kdenlive:expandedFolders")).split(QLatin1Char(';'));
             extraBins = QString(playlistProps.get("kdenlive:extraBins")).split(QLatin1Char(';'));
+            // Preserve GUI-only state so a headless save re-emits it
+            // instead of erasing notes/layout/bin state (spike §4).
+            m_preservedGuiProperties.clear();
+            for (const char *prop : {"kdenlive:expandedFolders", "kdenlive:extraBins", "kdenlive:binZoom", "kdenlive:documentnotes",
+                                     "kdenlive:documentnotesversion"}) {
+                if (playlistProps.property_exists(prop)) {
+                    m_preservedGuiProperties.insert(QString::fromLatin1(prop), QString(playlistProps.get(prop)));
+                }
+            }
             folderProperties.pass_values(playlistProps, "kdenlive:folder.");
             loadFolders(folderProperties, binIdCorresp);
             m_sequenceFolderId = -1;
@@ -1906,6 +1915,48 @@ void ProjectItemModel::saveDocumentProperties(const QMap<QString, QString> &prop
 void ProjectItemModel::saveProperty(const QString &name, const QString &value)
 {
     m_binPlaylist->saveProperty(name, value);
+}
+
+QString ProjectItemModel::preservedGuiProperty(const QString &name) const
+{
+    return m_preservedGuiProperties.value(name);
+}
+
+bool ProjectItemModel::hasPreservedGuiProperty(const QString &name) const
+{
+    return m_preservedGuiProperties.contains(name);
+}
+
+void ProjectItemModel::moveTimeWarpToFolder(const QDir &sequenceFolder, bool copy)
+{
+    QList<std::shared_ptr<ProjectClip>> allClips = getRootFolder()->childClips();
+    for (auto &c : allClips) {
+        c->copyTimeWarpProducers(sequenceFolder, copy);
+    }
+}
+
+void ProjectItemModel::updateSequenceClip(const QUuid &uuid, std::pair<int, int> durations)
+{
+    KdenliveDoc *doc = pCore->currentDoc();
+    const QString binId = getSequenceId(uuid);
+    if (doc == nullptr || binId.isEmpty() || !doc->isModified()) {
+        return;
+    }
+    std::shared_ptr<ProjectClip> clip = getClipByBinID(binId);
+    if (clip == nullptr) {
+        return;
+    }
+    clip->setProducerProperty(QStringLiteral("kdenlive:maxduration"), durations.first);
+    if (doc->sequenceThumbRequiresRefresh(uuid)) {
+        QMap<QString, QString> properties;
+        int duration = durations.second > 0 ? durations.second : durations.first;
+        properties.insert(QStringLiteral("length"), QString::number(duration));
+        properties.insert(QStringLiteral("out"), QString::number(duration - 1));
+        properties.insert(QStringLiteral("kdenlive:duration"), clip->framesToTime(duration));
+        clip->setProperties(properties);
+        doc->sequenceThumbUpdated(uuid);
+        clip->reloadTimeline();
+    }
 }
 
 QMap<QString, QString> ProjectItemModel::getProxies(const QString &root)

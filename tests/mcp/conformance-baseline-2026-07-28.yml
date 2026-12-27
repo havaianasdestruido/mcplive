@@ -10,11 +10,13 @@
 # shrinks; a listed scenario that passes fails the run (stale entry).
 
 server:
-  # Measured 2026-12-26. server-stateless: modern _meta validation and
-  # HTTP status mapping (400 for invalid _meta/header mismatch -32020,
-  # 404 for removed methods, unsupported-version error data) not yet
-  # implemented in the HTTP transport; discover/capabilities pass.
+  # Measured 2026-12-26, re-measured Phase 2: modern _meta validation
+  # and HTTP status mapping implemented; server-stateless remaining
+  # failures are only "not testable" fixture-tool checks
+  # (test_missing_capability/test_streaming_elicitation/test_logging_tool
+  # do not exist in a real editor).
   # Fixture tools/resources called by name do not exist in a real editor.
+  # Phase 2 (A7) closes this; remove only after a green re-run.
   - server-stateless
   - tools-call-simple-text
   - tools-call-error

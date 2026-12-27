@@ -1,0 +1,52 @@
+{
+  "name": "read-only permission denies writes",
+  "description": "Phase 2: MCPLIVE_MCP_PERMISSIONS=read-only denies write tools with actionable isError; reads still work.",
+  "restart": true,
+  "env": {
+    "MCPLIVE_MCP_PERMISSIONS": "read-only"
+  },
+  "steps": [
+    {
+      "note": "write denied",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 27,
+        "method": "tools/call",
+        "params": {
+          "name": "project",
+          "arguments": {
+            "action": "new"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true,
+          "content": [
+            {
+              "type": "text",
+              "text": "$contains:read-only"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "note": "read ok",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 28,
+        "method": "tools/call",
+        "params": {
+          "name": "app_status",
+          "arguments": {}
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      }
+    }
+  ]
+}

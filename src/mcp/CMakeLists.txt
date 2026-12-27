@@ -19,6 +19,13 @@ list(APPEND kdenlive_SRCS
     mcp/tools/readtools_project.cpp
     mcp/tools/readtools_timeline.cpp
     mcp/tools/readtools_media.cpp
+    mcp/ids.cpp
+    mcp/permissions.cpp
+    mcp/transaction.cpp
+    mcp/tools/writetools_project.cpp
+    mcp/tools/writetools_bin.cpp
+    mcp/tools/writetools_tracks.cpp
+    mcp/tools/writetools_clips.cpp
 )
 
 set(kdenlive_SRCS ${kdenlive_SRCS} PARENT_SCOPE)

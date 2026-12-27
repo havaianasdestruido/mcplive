@@ -1,0 +1,91 @@
+/*
+    SPDX-FileCopyrightText: 2026 mcplive contributors
+    SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
+*/
+
+#pragma once
+
+#include "tools/toolregistry.h"
+
+#include <QJsonObject>
+#include <QString>
+
+namespace Mcp
+{
+
+/**
+ * Permission gate for MCP tool calls (PLAN.md section 8).
+ *
+ * Modes, from the MCPLIVE_MCP_PERMISSIONS environment variable
+ * ("read-only" | "edit" | "full"; default "edit", the headless default.
+ * An unrecognized value fails closed to ReadOnly and logs a warning):
+ *
+ * - ReadOnly: read tools only. Every mutation is refused, dry_run
+ *   included, so the client learns the mode immediately instead of
+ *   planning an edit the session may never apply.
+ * - Edit: mutations allowed; file paths must stay inside the allowed
+ *   roots; destructive operations need a confirm_token.
+ * - Full: like Edit, plus paths outside the allowed roots are allowed.
+ *   Destructive operations still need a confirm_token: "full" widens
+ *   the filesystem reach, it does not waive confirmation.
+ *
+ * Allowed roots come from MCPLIVE_MCP_ROOTS (a list separated by the
+ * platform path-list separator, ':' on POSIX). MCPLIVE_MCP_READ_ROOTS /
+ * MCPLIVE_MCP_WRITE_ROOTS override it per direction when set. When no
+ * roots are configured at all, the default is the process working
+ * directory plus the user's home directory -- the headless server is
+ * launched by the client from the project area, and home covers the
+ * usual media locations, while system paths stay out of reach.
+ *
+ * Destructive confirmation flow (no elicitation needed): calling a
+ * destructive operation without a confirm_token fails with a
+ * ToolResult error whose structured payload carries
+ * {code: "confirmation_required", confirm_token, summary,
+ * expires_in_seconds}. The token is single-use, expires after
+ * MCPLIVE_MCP_CONFIRM_TTL_SECONDS (default 300), and is bound to the
+ * tool plus the exact arguments (minus confirm_token itself): the
+ * client shows the summary, then repeats the identical call with
+ * confirm_token added. Changing any argument invalidates the token.
+ * issueConfirmToken() is the same mechanism for a tool that wants to
+ * issue a token against its own summary (e.g. from a dry_run plan);
+ * such tokens are bound to the tool only, so prefer the automatic
+ * argument-bound flow where possible.
+ *
+ * Audit: auditLog() writes one compact JSON line per call to stderr
+ * (which never pollutes the stdio protocol channel) and, when
+ * MCPLIVE_MCP_AUDIT_LOG names a file, appends the same line there.
+ * Argument values under keys that look like credentials are redacted
+ * and long strings truncated; the log is a record of what was asked,
+ * not a copy of the payload.
+ *
+ * Threading: like the rest of src/mcp/, calls are expected on the main
+ * thread; internal state is mutex-guarded anyway.
+ */
+enum class PermissionMode { ReadOnly, Edit, Full };
+
+PermissionMode permissionMode();
+QString permissionModeName(PermissionMode mode);
+
+// Gate one tool call. Returns true when the call may proceed; on false
+// @p error holds an actionable ToolResult (permission_denied,
+// outside_allowed_roots or confirmation_required) for the client.
+// Known read tools/actions pass in every mode; unknown tools fail
+// closed in ReadOnly. Path-looking arguments are checked against the
+// allowed roots here so a tool that forgets still cannot escape them.
+bool checkPermission(const QString &tool, const QJsonObject &args, ToolResult &error);
+
+// True when @p path (canonicalized, symlinks of existing ancestors
+// resolved, relative paths taken from the working directory) is inside
+// the allowed roots for reading (@p write false) or writing. URLs and
+// empty paths are never allowed. Full mode allows any local path.
+bool pathAllowed(const QString &path, bool write);
+
+// Issue a single-use confirm token for a destructive @p tool call,
+// bound to the tool and expiring like the automatic flow. @p summary
+// is kept for the audit log. Returns the token to hand to the client.
+QString issueConfirmToken(const QString &tool, const QJsonObject &summary);
+
+// Append one audit record for a finished (or refused) tool call.
+void auditLog(const QString &tool, const QJsonObject &args, bool ok);
+
+} // namespace Mcp

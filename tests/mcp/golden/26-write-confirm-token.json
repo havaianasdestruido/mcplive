@@ -1,0 +1,81 @@
+{
+  "name": "destructive confirm_token flow",
+  "description": "Phase 2: project close without token returns confirmation_required + confirm_token in structuredContent; repeating with the captured token succeeds.",
+  "restart": true,
+  "steps": [
+    {
+      "note": "new",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 29,
+        "method": "tools/call",
+        "params": {
+          "name": "project",
+          "arguments": {
+            "action": "new"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      }
+    },
+    {
+      "note": "close needs confirmation",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 30,
+        "method": "tools/call",
+        "params": {
+          "name": "project",
+          "arguments": {
+            "action": "close"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true,
+          "content": [
+            {
+              "type": "text",
+              "text": "$contains:confirmation"
+            }
+          ],
+          "structuredContent": {
+            "confirmation_required": true,
+            "confirm_token": "$nonempty_string"
+          }
+        }
+      },
+      "capture": {
+        "token": "result.structuredContent.confirm_token"
+      }
+    },
+    {
+      "note": "close with token",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 31,
+        "method": "tools/call",
+        "params": {
+          "name": "project",
+          "arguments": {
+            "action": "close",
+            "confirm_token": "$capture:token"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "projectOpen": false
+          }
+        }
+      }
+    }
+  ]
+}

@@ -40,7 +40,9 @@ Negative-test flags (used by selftest.py to prove the harness bites):
 import base64
 import binascii
 import json
+import os
 import sys
+import uuid
 
 LEGACY_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26"]
 MODERN_VERSION = "2026-07-28"
@@ -96,15 +98,23 @@ def _tool(name, description, properties=None, required=None):
 
 
 _ACTION = lambda values: {"type": "string", "enum": values}  # noqa: E731
+# Phase 2 mutation conventions (PROTOCOL.md): every write accepts
+# dry_run / expected_revision / confirm_token.
+_MUTATION = {"dry_run": {"type": "boolean"},
+             "expected_revision": {"type": "integer", "minimum": 0},
+             "confirm_token": {"type": "string"}}
 TOOLS = [
     APP_STATUS_TOOL,
-    _tool("project", "Project info/settings (mock stub).",
-          {"action": _ACTION(["info", "settings"])}, ["action"]),
-    _tool("sequences", "List/get sequences (mock stub).",
-          {"action": _ACTION(["list", "get"]),
-           "sequence": {"type": "string"},
+    _tool("project", "Project info/settings/new/open/save/save_as/close/snapshot (mock).",
+          {"action": _ACTION(["info", "settings", "new", "open", "save",
+                              "save_as", "close", "snapshot"]),
+           "path": {"type": "string"}, **_MUTATION}, ["action"]),
+    _tool("sequences", "List/get/create/delete/rename/activate sequences (mock).",
+          {"action": _ACTION(["list", "get", "create", "delete",
+                              "rename", "activate"]),
+           "sequence": {"type": "string"}, "name": {"type": "string"},
            "limit": {"type": "integer", "minimum": 1},
-           "cursor": {"type": "string"}}, ["action"]),
+           "cursor": {"type": "string"}, **_MUTATION}, ["action"]),
     _tool("bin_list", "List project bin clips (mock stub).",
           {"limit": {"type": "integer", "minimum": 1},
            "cursor": {"type": "string"}}),
@@ -127,10 +137,41 @@ TOOLS = [
            "cursor": {"type": "string"}}, ["action"]),
     _tool("render", "Render presets (mock stub).",
           {"action": _ACTION(["presets"])}, ["action"]),
-    _tool("history", "Undo history labels (mock stub).",
-          {"action": _ACTION(["list"]),
+    _tool("history", "Undo history list/undo/redo (mock).",
+          {"action": _ACTION(["list", "undo", "redo"]),
            "limit": {"type": "integer", "minimum": 1},
-           "cursor": {"type": "string"}}, ["action"]),
+           "cursor": {"type": "string"}, **_MUTATION}, ["action"]),
+    _tool("bin_import", "Import media into bin (mock).",
+          {"paths": {"type": "array"}, **_MUTATION}, ["paths"]),
+    _tool("bin_edit", "Rename/move/remove bin items (mock).",
+          {"action": _ACTION(["rename", "move", "remove"]),
+           "id": {"type": "string"}, "name": {"type": "string"},
+           **_MUTATION}, ["action", "id"]),
+    _tool("track_edit", "Add/remove/rename/lock tracks (mock).",
+          {"action": _ACTION(["add", "remove", "rename", "lock"]),
+           "track": {"type": "string"}, **_MUTATION}, ["action"]),
+    _tool("guides", "Timeline guides (mock).",
+          {"action": _ACTION(["list", "add", "remove"]),
+           "frame": {"type": "integer"}, **_MUTATION}, ["action"]),
+    _tool("clip_insert", "Insert clip on timeline (mock).",
+          {"bin_id": {"type": "string"}, "track": {"type": "string"},
+           "frame": {"type": "integer"}, **_MUTATION},
+          ["bin_id", "track", "frame"]),
+    _tool("clip_move", "Move timeline clip (mock).",
+          {"id": {"type": "string"}, "frame": {"type": "integer"},
+           **_MUTATION}, ["id", "frame"]),
+    _tool("clip_trim", "Trim timeline clip (mock).",
+          {"id": {"type": "string"}, "in_frame": {"type": "integer"},
+           "out_frame": {"type": "integer"}, **_MUTATION}, ["id"]),
+    _tool("clip_split", "Split timeline clip (mock).",
+          {"id": {"type": "string"}, "frame": {"type": "integer"},
+           **_MUTATION}, ["id", "frame"]),
+    _tool("clip_remove", "Remove timeline clip (mock, destructive).",
+          {"id": {"type": "string"}, **_MUTATION}, ["id"]),
+    _tool("clip_edit", "Edit clip properties (mock).",
+          {"id": {"type": "string"}, **_MUTATION}, ["id"]),
+    _tool("timeline_batch", "Atomic batch of timeline operations (mock).",
+          {"operations": {"type": "array"}, **_MUTATION}, ["operations"]),
 ]
 TOOLS_BY_NAME = {tool["name"]: tool for tool in TOOLS}
 # Read tools that need an open project in the real server; the mock
@@ -151,6 +192,64 @@ RESOURCE_CONTENT = {
     "mcplive://project/info": {"projectOpen": False, "mock": True},
     "mcplive://sequences": {"sequences": [], "mock": True},
 }
+
+
+# --- Phase 2 mock state: one fake project, revision, undo, tokens ---
+STATE = {"projectOpen": False, "revision": 0, "undo": [], "redo": [],
+         "sequences": [], "tokens": {}}
+PERMISSIONS = os.environ.get("MCPLIVE_MCP_PERMISSIONS", "edit")
+DESTRUCTIVE = {("project", "close"), ("sequences", "delete"),
+               ("bin_edit", "remove"), ("clip_remove", None),
+               ("track_edit", "remove")}
+
+
+def _is_destructive(name, args):
+    return (name, args.get("action")) in DESTRUCTIVE or \
+        (name, None) in DESTRUCTIVE
+
+
+def run_mutation(name, args, apply_fn, needs_project=True):
+    """Mirror of runMutation + permissions contract. Returns
+    (structured, is_error, error_text)."""
+    if PERMISSIONS == "read-only":
+        return None, True, (f"permission denied: server is in read-only "
+                            f"mode (MCPLIVE_MCP_PERMISSIONS=read-only); "
+                            f"'{name}' is a write tool")
+    expected = args.get("expected_revision")
+    if expected is not None and expected != STATE["revision"]:
+        return None, True, (f"revision_conflict: expected_revision "
+                            f"{expected} but current revision is "
+                            f"{STATE['revision']}; re-read and retry")
+    if needs_project and not STATE["projectOpen"]:
+        return None, True, (f"no project is open; open a project before "
+                            f"calling '{name}'")
+    if _is_destructive(name, args) and not args.get("dry_run"):
+        token = args.get("confirm_token")
+        if token not in STATE["tokens"]:
+            issued = uuid.uuid4().hex
+            STATE["tokens"][issued] = (name, args.get("action"))
+            return ({"confirmation_required": True,
+                     "confirm_token": issued,
+                     "summary": f"{name} {args.get('action', '')} is "
+                                f"destructive; repeat the call with "
+                                f"confirm_token to proceed"},
+                    True, "confirmation_required: destructive operation; "
+                          "repeat with confirm_token from "
+                          "structuredContent")
+        del STATE["tokens"][token]
+    structured, problem = apply_fn(bool(args.get("dry_run")))
+    if problem:
+        return None, True, problem
+    if args.get("dry_run"):
+        structured = {**structured, "dry_run": True,
+                      "revision": STATE["revision"]}
+    else:
+        STATE["revision"] += 1
+        if name != "history":  # undo/redo move entries, not add them
+            STATE["undo"].append(name)
+            STATE["redo"] = []
+        structured = {**structured, "revision": STATE["revision"]}
+    return structured, False, None
 
 
 def log(message):
@@ -256,6 +355,69 @@ def validate_args(tool, args):
                         f"must be <= {spec['maximum']}, got {value}")
     return None
 
+WRITE_TOOLS = {"bin_import", "bin_edit", "track_edit", "guides",
+               "clip_insert", "clip_move", "clip_trim", "clip_split",
+               "clip_remove", "clip_edit", "timeline_batch"}
+WRITE_ACTIONS = {"project": {"new", "open", "save", "save_as", "close",
+                             "snapshot"},
+                 "sequences": {"create", "delete", "rename", "activate"},
+                 "history": {"undo", "redo"}}
+
+
+def handle_write(name, args):
+    """Phase 2 write dispatch; None means not a write call."""
+    action = args.get("action")
+    if name not in WRITE_TOOLS and action not in WRITE_ACTIONS.get(name, set()):
+        return None
+
+    def apply(dry):
+        if name == "project" and action in ("new", "open"):
+            if not dry:
+                STATE["projectOpen"] = True
+                STATE["sequences"] = [{"id": "sequence:mock-1",
+                                       "name": "Sequence 1"}]
+            return {"projectOpen": True, "action": action}, None
+        if name == "project" and action == "close":
+            if not dry:
+                STATE["projectOpen"] = False
+                STATE["sequences"] = []
+            return {"projectOpen": False}, None
+        if name == "sequences" and action == "create":
+            seq = {"id": f"sequence:{uuid.uuid4()}",
+                   "name": args.get("name", "Sequence")}
+            if not dry:
+                STATE["sequences"].append(seq)
+            return {"sequence": seq}, None
+        if name == "history" and action in ("undo", "redo"):
+            stack = STATE["undo"] if action == "undo" else STATE["redo"]
+            if not stack:
+                return None, (f"nothing to {action}: history is empty; "
+                              f"make an edit first")
+            if not dry:
+                label = stack.pop()
+                (STATE["redo"] if action == "undo"
+                 else STATE["undo"]).append(label)
+            return {"action": action}, None
+        if name == "timeline_batch":
+            ops = args.get("operations") or []
+            for index, op in enumerate(ops):
+                if not isinstance(op, dict) or \
+                        op.get("op") not in WRITE_TOOLS:
+                    return None, (f"batch operation {index} is invalid "
+                                  f"({op!r}); whole batch rolled back, "
+                                  f"nothing was applied")
+            return {"applied": 0 if dry else len(ops)}, None
+        if name in ("clip_remove", "clip_move", "clip_trim",
+                    "clip_split", "clip_edit", "bin_edit"):
+            return None, (f"stale_id: {args.get('id')!r} does not "
+                          f"resolve in this project; re-list with "
+                          f"timeline_get/bin_list and retry")
+        return {"tool": name, "action": action}, None
+
+    needs_project = not (name == "project" and action in ("new", "open"))
+    return run_mutation(name, args, apply, needs_project=needs_project)
+
+
 def handle(message):
     """Return a response dict, or None for notifications."""
     if not isinstance(message, dict) or message.get("jsonrpc") != "2.0" \
@@ -317,13 +479,37 @@ def handle(message):
         if name == "app_status":
             status = {"name": "mcplive",
                       "version": SERVER_INFO["version"],
-                      "mode": "mock", "projectOpen": False}
+                      "mode": "mock",
+                      "projectOpen": STATE["projectOpen"],
+                      "revision": STATE["revision"],
+                      "permissions": PERMISSIONS}
             return tool_result(request_id, status, modern=modern)
-        if name in NEEDS_PROJECT:
+        write = handle_write(name, args)
+        if write is not None:
+            structured, is_error, error_text = write
+            return tool_result(request_id, structured, modern=modern,
+                               is_error=is_error, error_text=error_text)
+        if name in NEEDS_PROJECT and not STATE["projectOpen"]:
             return tool_result(
                 request_id, None, modern=modern, is_error=True,
                 error_text=f"no project is open; open a project before "
                            f"calling '{name}'")
+        if name == "sequences" and args.get("action") == "list":
+            return tool_result(request_id,
+                               {"sequences": STATE["sequences"],
+                                "revision": STATE["revision"]},
+                               modern=modern)
+        if name == "history" and args.get("action") == "list":
+            return tool_result(request_id,
+                               {"entries": STATE["undo"],
+                                "canUndo": bool(STATE["undo"]),
+                                "canRedo": bool(STATE["redo"])},
+                               modern=modern)
+        if name == "project" and args.get("action") == "info":
+            return tool_result(request_id,
+                               {"projectOpen": STATE["projectOpen"],
+                                "revision": STATE["revision"]},
+                               modern=modern)
         return tool_result(request_id, {"mock": True, "tool": name},
                            modern=modern)
 

@@ -329,9 +329,31 @@ def load_cases(golden_dir, pattern=None):
     return cases
 
 
+def _dig(obj, dotted):
+    for part in dotted.split("."):
+        if not isinstance(obj, dict) or part not in obj:
+            return None
+        obj = obj[part]
+    return obj
+
+
+def _substitute(value, captures):
+    """Replace "$capture:<name>" strings in a send payload with values
+    captured from earlier responses in the same case (confirm_token
+    flow: token issued by step N is spent by step N+1)."""
+    if isinstance(value, str) and value.startswith("$capture:"):
+        return captures.get(value[len("$capture:"):])
+    if isinstance(value, dict):
+        return {k: _substitute(v, captures) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_substitute(v, captures) for v in value]
+    return value
+
+
 def run_case(server, case, default_timeout, verbose=False):
     """Run one case; return list of failure strings (empty == pass)."""
     failures = []
+    captures = {}
     for index, step in enumerate(case.get("steps", []), start=1):
         label = step.get("note") or f"step {index}"
         timeout = step.get("timeout", default_timeout)
@@ -342,7 +364,7 @@ def run_case(server, case, default_timeout, verbose=False):
                 server.send_raw(step["send_raw"])
                 sent = None
             else:
-                sent = step["send"]
+                sent = _substitute(step["send"], captures)
                 if verbose:
                     print(f"    -> {json.dumps(sent)}")
                 server.send(sent)
@@ -382,6 +404,12 @@ def run_case(server, case, default_timeout, verbose=False):
             )
         for problem in subset_mismatches(step["expect"], actual):
             failures.append(f"{label}: {problem} (full response: {json.dumps(actual)})")
+        for cap_name, dotted in step.get("capture", {}).items():
+            value = _dig(actual, dotted)
+            if value is None:
+                failures.append(f"{label}: capture {cap_name!r} found "
+                                f"nothing at {dotted}")
+            captures[cap_name] = value
     return failures
 
 
@@ -444,11 +472,13 @@ def main(argv=None):
     try:
         for case in cases:
             name = case.get("name", case["_file"])
-            if server is None or case.get("restart"):
+            if server is None or case.get("restart") or case.get("env"):
                 if server is not None:
                     server.stop()
+                case_env = dict(env_extra)
+                case_env.update(case.get("env", {}))
                 try:
-                    server = Server(command, env_extra=env_extra, cwd=args.cwd)
+                    server = Server(command, env_extra=case_env, cwd=args.cwd)
                 except ServerError as exc:
                     print(f"FAIL {name}: {exc}")
                     results.append({"case": name, "file": case["_file"],

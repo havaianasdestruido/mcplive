@@ -359,13 +359,13 @@ Estimativas em semanas de uma pessoa focada (com ajuda de agentes, menos; são o
 - [x] Resources de leitura (`mcplive://project/info`, `mcplive://sequences`) + completion (vazio).
 - **Aceite:** completo ✅ — conformance oficial 0.2.0 rodando nas duas revisões com baseline medida versionada (`tests/mcp/conformance-baseline-*.yml`, ambas verdes; legacy 9 cenários passam, falhas restantes são fixtures/prompts/MRTR fora de escopo); harness golden 22/22 e `mcptest` 481 assertions contra o binário real; leitura de projeto real (`tests/dataset/clip-ids.kdenlive`) via stdio e HTTP; MCP Inspector (legacy) listou as 11 tools; cliente modern exercitado pela suíte de conformance e golden modern. Build completo verde, `ctest` 41/42 (só `titlertest` upstream).
 
-### Fase 2 — Edição core com undo transacional (3–4 sem)
-- [ ] `IdRegistry` + IDs persistentes em produção (§5.1) + revisão de estado + `expected_revision`.
-- [ ] `Transaction`: undo agrupado em um passo nomeado, rollback em falha, `dry_run` com diff.
-- [ ] Escrita: `project` (new/open/save/save_as/close), `sequences` (CRUD), `snapshot`, `bin_import`, `bin_edit`, `track_edit`, `clip_insert/move/trim/split/remove/edit`, `guides`, `timeline_batch`, `history` (undo/redo).
-- [ ] Políticas não-interativas nos caminhos expostos (mídia faltando, perfil, sobrescrita) + estado `loading` de clips com espera/timeout.
-- [ ] Permissões `read-only`/`edit`, allowed-roots, auditoria, `confirm_token`.
-- **Aceite:** agente monta uma timeline do zero (importar → inserir → cortar → mover → salvar) headless; cada mutação desfaz com um undo; projeto abre no upstream; testes Catch2 por tool incluindo undo/redo e rollback de batch com falha no meio.
+### Fase 2 — Edição core com undo transacional (3–4 sem) — **concluída em 26/12/2026**
+- [x] IDs persistentes em produção (`kdenlive:mcp_id` preguiçoso, sem marcar modified) + revisão de estado monotônica + `expected_revision`. Gap conhecido: carry do id na carga em alguns caminhos upstream (spike §6) — ids cunhados sobrevivem ao round-trip testado; auditar na Fase 4.
+- [x] `Transaction` (`runMutation`): undo agrupado em um passo nomeado compartilhado com a GUI, rollback em falha, `dry_run` validando sem mutar.
+- [x] Escrita: `project` (info/settings/new/open/save/save_as/close), `sequences` (CRUD+activate), `snapshot`, `bin_import`, `bin_edit`, `track_edit`, `clip_insert/move/trim/split/remove/edit`, `guides`, `timeline_batch` atômico, `history` (list/undo/redo) — 22 tools no total.
+- [x] Políticas não-interativas (mídia faltando reportada, lock com pid/host, sobrescrita com confirm_token) + `loading` com espera/timeout no import; save headless sem diálogo preservando notas/layout.
+- [x] Permissões `read-only`/`edit`/`full`, allowed-roots, auditoria com redação, `confirm_token` de uso único vinculado aos args. Gap modern da Fase 1 fechado (`_meta`, status HTTP 400/404, `-32020`).
+- **Aceite:** completo ✅ — timeline montada do zero headless (new → importar → inserir → split → undo → redo → inserir → save_as → close → reabrir, 6 clips/55 frames); harness golden 30/30, `mcptest` 510 assertions, `ctest` 41/42 (só `titlertest` upstream), conformance baseline verde nas duas revisões.
 
 ### Fase 3 — Ao vivo na GUI (1–2 sem)
 - [ ] Listener `QLocalServer` opt-in + token + setting + ação de menu + indicador de cliente conectado com desconectar.

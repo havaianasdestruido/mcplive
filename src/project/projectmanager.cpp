@@ -522,24 +522,136 @@ bool ProjectManager::closeCurrentDocument(bool saveChanges, bool quit)
     return true;
 }
 
+bool ProjectManager::saveHeadless(const QString &outputFileName, bool overwrite, bool saveACopy, QString *error)
+{
+    if (m_project == nullptr || !m_activeTimelineModel) {
+        if (error) {
+            *error = i18n("No project is open. Open or create a project first.");
+        }
+        return false;
+    }
+    if (outputFileName.isEmpty()) {
+        if (error) {
+            *error = i18n("No output path given. Pass a path to save to.");
+        }
+        return false;
+    }
+    if (!overwrite && QFileInfo::exists(outputFileName)) {
+        if (error) {
+            *error = i18n("File already exists: %1. Pass overwrite with a confirm token to replace it.", outputFileName);
+        }
+        return false;
+    }
+    return writeProjectFile(outputFileName, overwrite, saveACopy, false, error);
+}
+
+bool ProjectManager::openHeadless(const QUrl &url, QString *error)
+{
+    if (m_project != nullptr) {
+        if (error) {
+            *error = i18n("A project is already open. Close it first.");
+        }
+        return false;
+    }
+    if (!url.isLocalFile() || !QFileInfo::exists(url.toLocalFile())) {
+        if (error) {
+            *error = i18n("Project file does not exist: %1", url.toLocalFile());
+        }
+        return false;
+    }
+    std::unique_ptr<QLockFile> lock;
+    if (!checkProjectLock(url, lock, false, error)) {
+        return false;
+    }
+    doOpenFileHeadless(url);
+    if (m_project != nullptr && !m_activeTimelineModel) {
+        // Timeline construction failed: do not report a broken project
+        // as open.
+        closeCurrentDocument(false);
+        if (error) {
+            *error = i18n("Could not open project file: %1 (timeline failed to load).", url.toLocalFile());
+        }
+        return false;
+    }
+    if (m_project == nullptr) {
+        if (error && error->isEmpty()) {
+            *error = i18n("Could not open project file: %1 (corrupt or unsupported format).", url.toLocalFile());
+        }
+        return false;
+    }
+    m_projectLock = std::move(lock);
+    m_lockedProjectPath = m_projectLock ? url.toLocalFile() : QString();
+    return true;
+}
+
+bool ProjectManager::newHeadless(const QString &profileName, int videoTracks, int audioTracks, QString *error)
+{
+    if (m_project != nullptr) {
+        if (error) {
+            *error = i18n("A project is already open. Close it first.");
+        }
+        return false;
+    }
+    QString profile = profileName;
+    if (profile.isEmpty()) {
+        profile = KdenliveSettings::default_profile();
+    }
+    if (profile.isEmpty() && pCore->getCurrentProfile()) {
+        profile = pCore->getCurrentProfile()->path();
+    }
+    std::pair<int, int> projectTracks{videoTracks > 0 ? videoTracks : KdenliveSettings::videotracks(),
+                                      audioTracks > 0 ? audioTracks : KdenliveSettings::audiotracks()};
+    int audioChannels = 2;
+    if (KdenliveSettings::audio_channels() == 1) {
+        audioChannels = 4;
+    } else if (KdenliveSettings::audio_channels() == 2) {
+        audioChannels = 6;
+    }
+    QMap<QString, QString> documentProperties;
+    documentProperties.insert(QStringLiteral("documentid"), QString::number(QDateTime::currentMSecsSinceEpoch()));
+    documentProperties.insert(QStringLiteral("storagetype"), QString::number(int(KdenliveSettings::defaultprojectstoragetype())));
+    QUndoGroup *undoGroup = new QUndoGroup();
+    KdenliveDoc *doc = new KdenliveDoc(QString(), undoGroup, profile, documentProperties, QMap<QString, QString>(), projectTracks, audioChannels, nullptr);
+    m_project = doc;
+    initSequenceProperties(m_project->uuid(), {projectTracks.second, projectTracks.first});
+    if (!updateTimeline(true, QString(), QString(), QDateTime(), 0)) {
+        if (error) {
+            *error = i18n("Could not create a new project with profile: %1", profile);
+        }
+        closeCurrentDocument(false);
+        return false;
+    }
+    m_project->loading = false;
+    m_lastSave.start();
+    return true;
+}
+
 bool ProjectManager::saveFileAs(const QString &outputFileName, bool saveOverExistingFile, bool saveACopy)
+{
+    QString error;
+    return writeProjectFile(outputFileName, saveOverExistingFile, saveACopy, true, &error);
+}
+
+bool ProjectManager::writeProjectFile(const QString &outputFileName, bool saveOverExistingFile, bool saveACopy, bool interactive, QString *error)
 {
     // Disable autosave while saving
     m_autoSaveTimer.stop();
     m_autoSaveChangeCount = 0;
-    pCore->monitorManager()->pauseActiveMonitor();
+    if (interactive && pCore->monitorManager()) {
+        pCore->monitorManager()->pauseActiveMonitor();
+    }
     auto previousStorageInfo = m_project->projectTempFolder();
 
     // Sync document properties
     QString lastDocumentSavePath = m_project->getDocumentProperty(QStringLiteral("lastsavefolder"));
-    if (!saveACopy && outputFileName != m_project->url().toLocalFile()) {
+    if (interactive && !saveACopy && outputFileName != m_project->url().toLocalFile()) {
         // Project filename changed
         pCore->window()->updateProjectPath(outputFileName);
     }
     // If current sequence was modified and is used in another sequence, ensure to sync it
     const QUuid activeUuid = m_activeTimelineModel->uuid();
     if (m_project->sequenceThumbRequiresRefresh(activeUuid)) {
-        pCore->bin()->updateSequenceClip(activeUuid, m_activeTimelineModel->durations(), -1);
+        pCore->projectItemModel()->updateSequenceClip(activeUuid, m_activeTimelineModel->durations());
     }
     const QString saveFolder = QFileInfo(outputFileName).absolutePath();
     m_project->setDocumentProperty(QStringLiteral("lastsavefolder"), saveFolder);
@@ -553,7 +665,7 @@ bool ProjectManager::saveFileAs(const QString &outputFileName, bool saveOverExis
         }
     }
 
-    m_project->updateWorkFilesBeforeSave(outputFileName, false, timeStamp);
+    m_project->updateWorkFilesBeforeSave(outputFileName, false, timeStamp, interactive);
     checkProjectIntegrity();
     pCore->projectItemModel()->ensureRelativeTitlerPaths(saveFolder);
     QString scene = projectSceneList(saveFolder).first;
@@ -565,8 +677,14 @@ bool ProjectManager::saveFileAs(const QString &outputFileName, bool saveOverExis
         }
     }
     m_project->updateWorkFilesAfterSave();
-    if (!m_project->saveSceneList(outputFileName, scene, saveOverExistingFile, timeStamp)) {
-        KNotification::event(QStringLiteral("ErrorMessage"), i18n("Saving project file <br><b>%1</B> failed", outputFileName), QPixmap());
+    QString saveError;
+    if (!m_project->saveSceneList(outputFileName, scene, saveOverExistingFile, timeStamp, interactive, &saveError)) {
+        if (error) {
+            *error = saveError.isEmpty() ? i18n("Saving project file %1 failed", outputFileName) : saveError;
+        }
+        if (interactive) {
+            KNotification::event(QStringLiteral("ErrorMessage"), i18n("Saving project file <br><b>%1</B> failed", outputFileName), QPixmap());
+        }
         if (!firstSave) {
             const QString projectFolder = m_project->url().adjusted(QUrl::RemoveFilename | QUrl::StripTrailingSlash).toLocalFile() + QLatin1Char('/');
             pCore->projectItemModel()->ensureRelativeTitlerPaths(projectFolder);
@@ -574,17 +692,19 @@ bool ProjectManager::saveFileAs(const QString &outputFileName, bool saveOverExis
         m_project->setDocumentProperty(QStringLiteral("lastsavefolder"), lastDocumentSavePath);
         return false;
     }
-    // Save timeline thumbnails
-    std::unordered_map<QString, std::vector<int>> thumbKeys = pCore->window()->getCurrentTimeline()->controller()->getThumbKeys();
-    pCore->projectItemModel()->updateCacheThumbnail(thumbKeys);
-    // Remove duplicates
-    for (auto p : thumbKeys) {
-        std::sort(p.second.begin(), p.second.end());
-        auto last = std::unique(p.second.begin(), p.second.end());
-        p.second.erase(last, p.second.end());
+    if (interactive) {
+        // Save timeline thumbnails (cache only; the GUI regenerates them)
+        std::unordered_map<QString, std::vector<int>> thumbKeys = pCore->window()->getCurrentTimeline()->controller()->getThumbKeys();
+        pCore->projectItemModel()->updateCacheThumbnail(thumbKeys);
+        // Remove duplicates
+        for (auto p : thumbKeys) {
+            std::sort(p.second.begin(), p.second.end());
+            auto last = std::unique(p.second.begin(), p.second.end());
+            p.second.erase(last, p.second.end());
+        }
+        ThumbnailCache::get()->saveCachedThumbs(thumbKeys);
+        pCore->bin()->saveSequenceAudioThumb();
     }
-    ThumbnailCache::get()->saveCachedThumbs(thumbKeys);
-    pCore->bin()->saveSequenceAudioThumb();
     const QUrl url = QUrl::fromLocalFile(outputFileName);
     if (saveACopy) {
         // Restore initial paths
@@ -610,20 +730,27 @@ bool ProjectManager::saveFileAs(const QString &outputFileName, bool saveOverExis
         }
 
         updateProjectLock();
-        pCore->window()->setWindowTitle(m_project->description());
+        if (interactive) {
+            pCore->window()->setWindowTitle(m_project->description());
+        }
         m_project->setModified(false);
     }
-    KNotification::event(QStringLiteral("SaveSuccess"), i18n("Saving successful"), QPixmap());
-
-    m_recentFilesAction->addUrl(url);
-    // remember folder for next project opening
-    KRecentDirs::add(QStringLiteral(":KdenliveProjectsFolder"), saveFolder);
-    saveRecentFiles();
+    if (interactive) {
+        KNotification::event(QStringLiteral("SaveSuccess"), i18n("Saving successful"), QPixmap());
+        m_recentFilesAction->addUrl(url);
+        // remember folder for next project opening
+        KRecentDirs::add(QStringLiteral(":KdenliveProjectsFolder"), saveFolder);
+        saveRecentFiles();
+    }
     qDebug() << ":::: READY TO SAVE PROJECT FROM: " << previousStorageInfo.first << "\nTO: " << saveFolder << "\n1111111111111111111111111111111111";
     if (!saveACopy) {
-        m_fileRevert->setEnabled(true);
-        pCore->window()->m_undoView->stack()->setClean();
-        if (previousStorageInfo.second == StoreWithProjectFile) {
+        if (m_fileRevert) {
+            m_fileRevert->setEnabled(true);
+        }
+        if (m_project->commandStack()) {
+            m_project->commandStack()->setClean();
+        }
+        if (interactive && previousStorageInfo.second == StoreWithProjectFile) {
             QString newProjectFolder(saveFolder + QStringLiteral("/cachefiles"));
             if (QDir::cleanPath(newProjectFolder) != QDir::cleanPath(previousStorageInfo.first)) {
                 KMessageBox::ButtonCode answer = KMessageBox::warningContinueCancel(
@@ -723,10 +850,14 @@ bool ProjectManager::saveFile()
         return false;
     }
     if (m_project->url().isEmpty()) {
+        if (!pCore->window()) {
+            qCWarning(KDENLIVE_LOG) << "saveFile called headless on an untitled project; use saveHeadless with a path";
+            return false;
+        }
         return saveFileAs();
     }
-    bool result = saveFileAs(m_project->url().toLocalFile());
-    if (result) {
+    bool result = pCore->window() ? saveFileAs(m_project->url().toLocalFile()) : saveHeadless(m_project->url().toLocalFile());
+    if (result && m_project->m_autosave) {
         // Only discard the autosave once the project was safely written, it might be the only copy otherwise
         m_project->m_autosave->resize(0);
     }
@@ -1507,6 +1638,11 @@ void ProjectManager::setDocumentNotes(QString &notes, QStringList deprecatedBinI
 
 QString ProjectManager::documentNotes() const
 {
+    if (m_notesPlugin == nullptr) {
+        // Headless: re-emit the notes loaded from the file instead of
+        // erasing the user's notes on save.
+        return pCore->projectItemModel()->preservedGuiProperty(QStringLiteral("kdenlive:documentnotes"));
+    }
     QString text = m_notesPlugin->widget()->toPlainText().simplified();
     if (text.isEmpty()) {
         return QString();
@@ -1531,13 +1667,29 @@ void ProjectManager::slotAddTextNote(const QString &text)
 void ProjectManager::prepareSave()
 {
     pCore->projectItemModel()->saveDocumentProperties(pCore->currentDoc()->documentProperties(), m_project->metadata());
-    pCore->bin()->saveFolderState();
+    if (pCore->bin()) {
+        pCore->bin()->saveFolderState();
+    } else {
+        // Headless: re-emit bin GUI state captured at load.
+        for (const QString &prop :
+             {QStringLiteral("kdenlive:expandedFolders"), QStringLiteral("kdenlive:binZoom"), QStringLiteral("kdenlive:extraBins")}) {
+            if (pCore->projectItemModel()->hasPreservedGuiProperty(prop)) {
+                pCore->projectItemModel()->saveProperty(prop, pCore->projectItemModel()->preservedGuiProperty(prop));
+            }
+        }
+    }
     pCore->projectItemModel()->saveProperty(QStringLiteral("kdenlive:documentnotes"), documentNotes());
     pCore->projectItemModel()->saveProperty(QStringLiteral("kdenlive:documentnotesversion"), QStringLiteral("2"));
-    pCore->projectItemModel()->saveProperty(QStringLiteral("kdenlive:docproperties.opensequences"), pCore->window()->openedSequences().join(QLatin1Char(';')));
+    if (pCore->window()) {
+        pCore->projectItemModel()->saveProperty(QStringLiteral("kdenlive:docproperties.opensequences"),
+                                                pCore->window()->openedSequences().join(QLatin1Char(';')));
+        KDDockWidgets::LayoutSaver dockLayout(KDDockWidgets::RestoreOption_AbsoluteFloatingDockWindows);
+        pCore->projectItemModel()->saveProperty(QStringLiteral("kdenlive:docproperties.layout"), QString(dockLayout.serializeLayout()));
+    }
+    // Headless: opensequences/layout already rode along in
+    // documentProperties() (captured at load); activetimeline always
+    // reflects the real active sequence.
     pCore->projectItemModel()->saveProperty(QStringLiteral("kdenlive:docproperties.activetimeline"), m_activeTimelineModel->uuid().toString());
-    KDDockWidgets::LayoutSaver dockLayout(KDDockWidgets::RestoreOption_AbsoluteFloatingDockWindows);
-    pCore->projectItemModel()->saveProperty(QStringLiteral("kdenlive:docproperties.layout"), QString(dockLayout.serializeLayout()));
 }
 
 void ProjectManager::slotResetProfiles(bool reloadThumbs)
@@ -1929,7 +2081,8 @@ std::shared_ptr<MarkerListModel> ProjectManager::getGuideModel()
 
 std::shared_ptr<DocUndoStack> ProjectManager::undoStack()
 {
-    return current()->commandStack();
+    // Headless MCP can ask before any project exists; current() is null then.
+    return current() ? current()->commandStack() : nullptr;
 }
 
 const QDir ProjectManager::cacheDir(bool audio, bool *ok) const
@@ -2685,7 +2838,7 @@ static QString projectLockFilePath(const QString &projectPath)
     return projectPath + QStringLiteral(".lock");
 }
 
-bool ProjectManager::checkProjectLock(const QUrl &url, std::unique_ptr<QLockFile> &lock)
+bool ProjectManager::checkProjectLock(const QUrl &url, std::unique_ptr<QLockFile> &lock, bool interactive, QString *error)
 {
     lock.reset();
     if (!url.isLocalFile()) {
@@ -2709,6 +2862,13 @@ bool ProjectManager::checkProjectLock(const QUrl &url, std::unique_ptr<QLockFile
     QString details;
     if (candidate->getLockInfo(&pid, &hostname, &appname)) {
         details = i18n("<br>Lock owner: process %1 on %2.", pid, hostname);
+    }
+    if (!interactive) {
+        if (error) {
+            *error = i18n("Project is already open in another Kdenlive session (lock owner: process %1 on %2). Close it there first, or open a copy.",
+                          pid, hostname);
+        }
+        return false;
     }
     Q_EMIT pCore->GUISetupDone();
     const QString message = i18n("The project <b>\"%1\"</b> seems to be already opened in another Kdenlive session.%2<br><br>"

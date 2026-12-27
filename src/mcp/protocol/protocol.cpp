@@ -99,11 +99,101 @@ bool isModernRequest(const QJsonObject &message)
     return requestedProtocolVersion(message) == modernProtocolVersion();
 }
 
+bool validateModernMeta(const QJsonObject &message, QString &problem)
+{
+    const QJsonValue paramsValue = message.value(QStringLiteral("params"));
+    if (!paramsValue.isObject()) {
+        problem = QStringLiteral("params must be an object carrying _meta with "
+                                 "io.modelcontextprotocol/protocolVersion and "
+                                 "io.modelcontextprotocol/clientCapabilities.");
+        return false;
+    }
+    const QJsonValue metaValue = paramsValue.toObject().value(QStringLiteral("_meta"));
+    if (!metaValue.isObject()) {
+        problem = QStringLiteral("params._meta is required in protocol version %1 and must be an object carrying "
+                                 "io.modelcontextprotocol/protocolVersion and "
+                                 "io.modelcontextprotocol/clientCapabilities.")
+                      .arg(modernProtocolVersion());
+        return false;
+    }
+    const QJsonObject meta = metaValue.toObject();
+    const QString version = requestedProtocolVersion(message);
+    if (version.isEmpty()) {
+        problem = QStringLiteral("params._meta is missing io.modelcontextprotocol/protocolVersion "
+                                 "(expected \"%1\").")
+                      .arg(modernProtocolVersion());
+        return false;
+    }
+    if (version != modernProtocolVersion()) {
+        problem = QStringLiteral("params._meta io.modelcontextprotocol/protocolVersion is \"%1\", but this "
+                                 "request uses the modern envelope; expected \"%2\". Legacy revisions use the "
+                                 "initialize handshake instead.")
+                      .arg(version, modernProtocolVersion());
+        return false;
+    }
+    const QJsonValue capabilities = meta.value(QStringLiteral("io.modelcontextprotocol/clientCapabilities"));
+    if (!capabilities.isObject()) {
+        problem = QStringLiteral("params._meta is missing io.modelcontextprotocol/clientCapabilities "
+                                 "(an object, possibly empty, declaring the client's capabilities).");
+        return false;
+    }
+    const QJsonValue clientInfo = meta.value(QStringLiteral("io.modelcontextprotocol/clientInfo"));
+    if (!clientInfo.isUndefined()) {
+        if (!clientInfo.isObject()) {
+            problem = QStringLiteral("params._meta io.modelcontextprotocol/clientInfo must be an object.");
+            return false;
+        }
+        const QJsonObject info = clientInfo.toObject();
+        const QJsonValue name = info.value(QStringLiteral("name"));
+        const QJsonValue versionValue = info.value(QStringLiteral("version"));
+        if ((!name.isUndefined() && !name.isString()) || (!versionValue.isUndefined() && !versionValue.isString())) {
+            problem = QStringLiteral("params._meta io.modelcontextprotocol/clientInfo name and version "
+                                     "must be strings when present.");
+            return false;
+        }
+    }
+    problem.clear();
+    return true;
+}
+
+bool isRemovedInModern(const QString &method)
+{
+    static const QStringList removed = {
+        QStringLiteral("initialize"),          QStringLiteral("ping"),
+        QStringLiteral("logging/setLevel"),    QStringLiteral("resources/subscribe"),
+        QStringLiteral("resources/unsubscribe"),
+    };
+    return removed.contains(method);
+}
+
+QJsonObject unsupportedVersionData(const QString &requestedVersion)
+{
+    QJsonArray supported;
+    const QStringList versions = supportedProtocolVersions();
+    for (const QString &version : versions) {
+        supported.append(version);
+    }
+    QJsonObject data;
+    data.insert(QStringLiteral("supported"), supported);
+    data.insert(QStringLiteral("requested"), requestedVersion);
+    return data;
+}
+
 QJsonObject makeResultResponse(const QJsonValue &id, const QJsonObject &result, bool modern)
 {
     QJsonObject finalResult = result;
     if (modern && !finalResult.contains(QStringLiteral("resultType"))) {
         finalResult.insert(QStringLiteral("resultType"), QStringLiteral("complete"));
+    }
+    if (modern) {
+        // Modern results identify the server in result _meta (spec PR
+        // #3002); serverInfo in the result body stays for discover and
+        // for clients that predate the _meta form.
+        QJsonObject meta = finalResult.value(QStringLiteral("_meta")).toObject();
+        if (!meta.contains(QStringLiteral("io.modelcontextprotocol/serverInfo"))) {
+            meta.insert(QStringLiteral("io.modelcontextprotocol/serverInfo"), serverInfo());
+            finalResult.insert(QStringLiteral("_meta"), meta);
+        }
     }
 
     QJsonObject response;

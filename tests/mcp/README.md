@@ -3,7 +3,7 @@ SPDX-FileCopyrightText: 2026 mcplive contributors
 SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 -->
 
-# MCP protocol harness (Phase 0+1)
+# MCP protocol harness (Phase 0+1+2)
 
 Golden-case tests for the mcplive MCP stdio server. Python 3 standard
 library only — no pip, no build needed for the self-test.
@@ -39,6 +39,14 @@ sets `"restart": true` for a fresh connection):
 | `20-tools-call-invalid-args` | enum + unknown-arg validation → `isError` naming argument |
 | `21-notifications-cancelled` | cancelled notification unanswered, server alive |
 | `22-resources-modern` | modern list `resultType`/`ttlMs`/`cacheScope`; unknown uri → `-32602` |
+| `23-write-dry-run` | `dry_run:true` plans without mutating, returns revision |
+| `24-write-expected-revision` | stale `expected_revision` → `revision_conflict` isError |
+| `25-write-read-only-permission` | `MCPLIVE_MCP_PERMISSIONS=read-only` (case `env`) denies writes |
+| `26-write-confirm-token` | destructive close: `confirmation_required` + token, captured and spent |
+| `27-write-undo-redo` | edit → `history undo` → `history redo`, revision each time |
+| `28-write-batch-atomic-failure` | invalid batch op → isError, nothing applied |
+| `29-tools-list-write` | Phase 2 write tools listed |
+| `30-write-stale-id` | unknown clip id → `stale_id` isError, re-list hint |
 
 On top of the golden expectations, every run enforces:
 
@@ -71,7 +79,7 @@ python3 tests/mcp/harness.py            # defaults to mock_server.py
 python3 tests/mcp/selftest.py           # + negative tests (pollution, bad id)
 ```
 
-Against the real server (Phase 1 cases 19–20 assume it was launched
+Against the real server (cases 19–20 assume it was launched
 with **no project argument**, so read tools hit the no-project path):
 
 ```sh
@@ -105,13 +113,17 @@ flags of the installed version; the Inspector is not vendored here.)
 ## Files
 
 - `harness.py` — the runner (stdlib only).
-- `mock_server.py` — minimal reference implementation of the Phase 0+1
-  contract (read-tool stubs, resources, pagination, validation), for
+- `mock_server.py` — minimal reference implementation of the Phase 0+1+2
+  contract (read stubs, stateful write tools with dry_run/revision/
+  confirm_token/undo/batch semantics, resources, pagination), for
   self-testing before/without the C++ server. Supports
   `--pollute` / `--bad-id` negative-test modes. Not the product.
 - `selftest.py` — harness vs. mock, positive and negative.
 - `golden/*.json` — versioned cases: `send` (or `send_raw`) +
-  `expect` (subset) or `expect_none`, optional `restart`, `timeout`.
+  `expect` (subset) or `expect_none`, optional `restart`, `timeout`,
+  per-case `env` (implies restart), and step `capture`
+  (`{"token": "result.structuredContent.confirm_token"}`) spent later
+  as `"$capture:token"` in a send payload.
 
 ## Adding a case
 

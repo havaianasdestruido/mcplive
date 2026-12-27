@@ -27,6 +27,12 @@ const int ErrorResourceNotFound = -32002;
 // MCP-specific: the client asked for a protocol revision this server does
 // not speak (modern era, version carried in _meta).
 const int ErrorUnsupportedProtocolVersion = -32022;
+// Modern era: an HTTP mirror header (MCP-Protocol-Version, Mcp-Method,
+// Mcp-Name) disagrees with the JSON-RPC body it mirrors.
+const int ErrorHeaderMismatch = -32020;
+// Modern era: processing needs a client capability the client did not
+// declare in _meta clientCapabilities.
+const int ErrorMissingClientCapability = -32021;
 
 // The one modern (stateless) revision this server speaks.
 QString modernProtocolVersion();
@@ -54,6 +60,28 @@ QString requestedProtocolVersion(const QJsonObject &message);
 // switch for modern result fields (resultType, ttlMs, cacheScope): legacy
 // clients never see them.
 bool isModernRequest(const QJsonObject &message);
+
+// Validates the modern per-request _meta envelope: params._meta must be
+// an object carrying io.modelcontextprotocol/protocolVersion (the plain
+// "protocolVersion" key is still accepted) naming the modern revision
+// and io.modelcontextprotocol/clientCapabilities as an object.
+// io.modelcontextprotocol/clientInfo is optional; when present it must
+// be an object whose name/version, when present, are strings. Returns
+// false with an actionable @p problem otherwise; the caller answers
+// ErrorInvalidParams (-32602), over HTTP with status 400. Callers check
+// for an unsupported version first (ErrorUnsupportedProtocolVersion),
+// so a version that is present but not modern is reported here as a
+// mismatch with the modern envelope.
+bool validateModernMeta(const QJsonObject &message, QString &problem);
+
+// Methods removed in the modern revision (initialize, ping,
+// logging/setLevel, resources/subscribe, resources/unsubscribe).
+// A modern request for one is ErrorMethodNotFound, HTTP 404.
+bool isRemovedInModern(const QString &method);
+
+// error.data for ErrorUnsupportedProtocolVersion:
+// {supported: [...every revision spoken...], requested: <version>}.
+QJsonObject unsupportedVersionData(const QString &requestedVersion);
 
 // Builds a JSON-RPC success response. When @p modern is true, the result
 // gains resultType: "complete" unless it already carries a resultType.

@@ -302,7 +302,10 @@ DocOpenResult KdenliveDoc::Open(const QUrl &url, const QString &projectFolder, Q
     QDir folder(storageInfo.first);
     if (!folder.mkpath(QStringLiteral("."))) {
         // Project folder is not writable
-        if (folder.exists()) {
+        if (parent == nullptr) {
+            // Headless: never block on a dialog, just fall back below.
+            qCWarning(KDENLIVE_LOG) << "Project directory not writable, defaulting to system folders:" << storageInfo.first;
+        } else if (folder.exists()) {
             KMessageBox::error(
                 parent, i18n("The project directory %1, is not writable.\nPlease check the permissions.\nDefaulting to system folders", storageInfo.first));
         } else {
@@ -757,12 +760,26 @@ QDomDocument KdenliveDoc::xmlSceneList(const QString &scene)
     return sceneList;
 }
 
-bool KdenliveDoc::saveSceneList(const QString &path, const QString &scene, bool saveOverExistingFile, const QString &backupTimeStamp)
+bool KdenliveDoc::saveSceneList(const QString &path, const QString &scene, bool saveOverExistingFile, const QString &backupTimeStamp, bool interactive,
+                                QString *error, QString *backupCreated)
 {
+    auto report = [interactive, error](const QString &message, bool isError) {
+        if (interactive) {
+            if (isError) {
+                KMessageBox::error(QApplication::activeWindow(), message);
+            } else {
+                KMessageBox::information(QApplication::activeWindow(), message);
+            }
+        } else if (error && isError) {
+            *error = message;
+        } else {
+            qCWarning(KDENLIVE_LOG) << message;
+        }
+    };
     QDomDocument sceneList = xmlSceneList(scene);
     if (sceneList.isNull()) {
         // Make sure we don't save if scenelist is corrupted
-        KMessageBox::error(QApplication::activeWindow(), i18n("Cannot write to file %1, scene list is corrupted.", path));
+        report(i18n("Cannot write to file %1, scene list is corrupted.", path), true);
         return false;
     }
     const QByteArray sceneData = sceneList.toString().toUtf8();
@@ -770,7 +787,7 @@ bool KdenliveDoc::saveSceneList(const QString &path, const QString &scene, bool 
 
     // Backup current version
     if (!backupTimeStamp.isEmpty()) {
-        backupLastSavedVersion(path, backupTimeStamp);
+        backupLastSavedVersion(path, backupTimeStamp, interactive);
     }
     if (m_documentOpenStatus != CleanProject && saveOverExistingFile) {
         // create visible backup file and warn user
@@ -793,25 +810,27 @@ bool KdenliveDoc::saveSceneList(const QString &path, const QString &scene, bool 
 
         KIO::FileCopyJob *copyjob = KIO::file_copy(QUrl::fromLocalFile(path), QUrl::fromLocalFile(backupFile));
         if (copyjob->exec()) {
-            KMessageBox::information(QApplication::activeWindow(), message);
+            report(message, false);
+            if (backupCreated) {
+                *backupCreated = backupFile;
+            }
             m_documentOpenStatus = CleanProject;
         } else {
-            KMessageBox::information(
-                QApplication::activeWindow(),
-                i18n("Your project file was upgraded to the latest Kdenlive document version, but it was not possible to create the backup copy %1.",
-                     backupFile));
+            report(i18n("Your project file was upgraded to the latest Kdenlive document version, but it was not possible to create the backup copy %1.",
+                        backupFile),
+                   false);
         }
     }
     QSaveFile file(path);
     if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) {
         qCWarning(KDENLIVE_LOG) << "//////  ERROR writing to file: " << path;
-        KMessageBox::error(QApplication::activeWindow(), i18n("Cannot write to file %1", path));
+        report(i18n("Cannot write to file %1: %2", path, file.errorString()), true);
         return false;
     }
 
     file.write(sceneData);
     if (!file.commit()) {
-        KMessageBox::error(QApplication::activeWindow(), i18n("Cannot write to file %1", path));
+        report(i18n("Cannot write to file %1: %2", path, file.errorString()), true);
         return false;
     }
     (void)QtConcurrent::run(&KdenliveDoc::cleanupBackupFiles, this);
@@ -820,8 +839,10 @@ bool KdenliveDoc::saveSceneList(const QString &path, const QString &scene, bool 
     const QString timeStamp = info.lastModified().toString(QStringLiteral("yyyy-MM-dd-hh-mm"));
     fileName.append(QLatin1Char('-') + m_documentProperties.value(QStringLiteral("documentid")));
     fileName.append(QStringLiteral("-%1.kdenlive.jpg").arg(timeStamp));
-    QDir backupFolder(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + QStringLiteral("/.backup"));
-    Q_EMIT pCore->saveTimelinePreview(backupFolder.absoluteFilePath(fileName));
+    if (interactive) {
+        QDir backupFolder(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + QStringLiteral("/.backup"));
+        Q_EMIT pCore->saveTimelinePreview(backupFolder.absoluteFilePath(fileName));
+    }
     return true;
 }
 
@@ -1099,7 +1120,7 @@ void KdenliveDoc::restoreRenderAssets()
     updateWorkFilesAfterSave();
 }
 
-void KdenliveDoc::updateWorkFilesBeforeSave(const QString &newUrl, bool onRender, const QString &timeStamp)
+void KdenliveDoc::updateWorkFilesBeforeSave(const QString &newUrl, bool onRender, const QString &timeStamp, bool interactive)
 {
     if (!onRender && !timeStamp.isEmpty()) {
         // First backup last saved subtitles
@@ -1119,7 +1140,11 @@ void KdenliveDoc::updateWorkFilesBeforeSave(const QString &newUrl, bool onRender
                         QFile::remove(targetPath);
                     }
                     if (!QFile::copy(s, targetPath)) {
-                        KMessageBox::information(QApplication::activeWindow(), i18n("Cannot create backup copy:\n%1", targetPath));
+                        if (interactive) {
+                            KMessageBox::information(QApplication::activeWindow(), i18n("Cannot create backup copy:\n%1", targetPath));
+                        } else {
+                            qCWarning(KDENLIVE_LOG) << "Cannot create backup copy:" << targetPath;
+                        }
                     }
                 }
             }
@@ -1163,7 +1188,7 @@ void KdenliveDoc::updateWorkFilesBeforeSave(const QString &newUrl, bool onRender
             qWarning() << "Cannot write to cache folder: " << sequenceFolder.absolutePath();
         }
     }
-    pCore->bin()->moveTimeWarpToFolder(sequenceFolder, true);
+    pCore->projectItemModel()->moveTimeWarpToFolder(sequenceFolder, true);
 }
 
 void KdenliveDoc::updateWorkFilesAfterSave()
@@ -1179,7 +1204,7 @@ void KdenliveDoc::updateWorkFilesAfterSave()
 
     bool ok;
     QDir sequenceFolder = getCacheDir(CacheTmpWorkFiles, &ok);
-    pCore->bin()->moveTimeWarpToFolder(sequenceFolder, false);
+    pCore->projectItemModel()->moveTimeWarpToFolder(sequenceFolder, false);
 }
 
 void KdenliveDoc::slotModified()
@@ -1521,7 +1546,7 @@ double KdenliveDoc::getDisplayRatio(const QString &path)
     return 0;
 }
 
-void KdenliveDoc::backupLastSavedVersion(const QString &path, const QString &backupTimeStamp)
+void KdenliveDoc::backupLastSavedVersion(const QString &path, const QString &backupTimeStamp, bool interactive)
 {
     // Ensure backup folder exists
     if (path.isEmpty()) {
@@ -1538,7 +1563,11 @@ void KdenliveDoc::backupLastSavedVersion(const QString &path, const QString &bac
         // delete previous backup if it was done less than 60 seconds ago
         QFile::remove(backupFile);
         if (!QFile::copy(path, backupFile)) {
-            KMessageBox::information(QApplication::activeWindow(), i18n("Cannot create backup copy:\n%1", backupFile));
+            if (interactive) {
+                KMessageBox::information(QApplication::activeWindow(), i18n("Cannot create backup copy:\n%1", backupFile));
+            } else {
+                qCWarning(KDENLIVE_LOG) << "Cannot create backup copy:" << backupFile;
+            }
         }
     }
 }
@@ -1925,7 +1954,10 @@ bool KdenliveDoc::loadDocumentProperties()
             if (name == QLatin1String("layout")) {
                 const QString layoutData = e.firstChild().nodeValue();
                 Q_EMIT pCore->loadLayoutFromData(layoutData);
-                // clear layout
+                // Keep the loaded layout in document properties: the GUI
+                // overwrites it from the docks at save time, a headless
+                // save re-emits it unchanged instead of erasing it.
+                m_documentProperties.insert(name, layoutData);
                 e.firstChild().clear();
                 continue;
             }
@@ -2016,6 +2048,13 @@ bool KdenliveDoc::loadDocumentProperties()
                         proxyparams.insert(start, "<span style=\"background-color:darkred;color:white\">");
                     }
                 }
+                if (!pCore->window()) {
+                    // Headless: discard unexpected proxy parameters, the
+                    // safe default, instead of blocking on a dialog.
+                    qCWarning(KDENLIVE_LOG) << "Discarding unexpected proxy parameters in headless mode";
+                    m_documentProperties.remove(QStringLiteral("proxyparams"));
+                    m_documentProperties.remove(QStringLiteral("proxyextension"));
+                } else {
                 QScopedPointer<QDialog> dia(new QDialog(qApp->activeWindow()));
                 Ui::ProxyWarn_UI dia_ui;
                 dia_ui.setupUi(dia.data());
@@ -2053,6 +2092,7 @@ bool KdenliveDoc::loadDocumentProperties()
                 if (dia_ui.allowAlways->isChecked()) {
                     // update safe params list
                     UiUtils::addSafeParameters(unknownParams);
+                }
                 }
             }
         }

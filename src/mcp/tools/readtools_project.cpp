@@ -624,6 +624,11 @@ ToolResult binListTool(const QJsonObject &args)
 
 } // namespace
 
+ToolResult projectReadTool(const QJsonObject &args)
+{
+    return projectTool(args);
+}
+
 void registerProjectReadTools(ToolRegistry &registry)
 {
     {

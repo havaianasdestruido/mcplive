@@ -1,0 +1,58 @@
+{
+  "name": "timeline_batch failure rolls back",
+  "description": "Phase 2: a batch with an invalid operation fails as isError naming the batch/operation; nothing is applied (atomic).",
+  "restart": true,
+  "steps": [
+    {
+      "note": "new",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 36,
+        "method": "tools/call",
+        "params": {
+          "name": "project",
+          "arguments": {
+            "action": "new"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      }
+    },
+    {
+      "note": "batch with bogus op",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 37,
+        "method": "tools/call",
+        "params": {
+          "name": "timeline_batch",
+          "arguments": {
+            "operations": [
+              {
+                "op": "clip_insert"
+              },
+              {
+                "op": "bogus_op"
+              }
+            ]
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true,
+          "content": [
+            {
+              "type": "text",
+              "text": "$contains:batch"
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

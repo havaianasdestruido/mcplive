@@ -1,0 +1,52 @@
+{
+  "name": "stale_id is actionable",
+  "description": "Phase 2: editing a clip id that does not resolve returns stale_id isError telling the agent to re-list, not a generic failure.",
+  "restart": true,
+  "steps": [
+    {
+      "note": "new",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 39,
+        "method": "tools/call",
+        "params": {
+          "name": "project",
+          "arguments": {
+            "action": "new"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      }
+    },
+    {
+      "note": "move unknown clip",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 40,
+        "method": "tools/call",
+        "params": {
+          "name": "clip_move",
+          "arguments": {
+            "clip_id": "clip:00000000-0000-4000-8000-000000000000",
+            "frame": 0
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true,
+          "content": [
+            {
+              "type": "text",
+              "text": "$contains:stale"
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

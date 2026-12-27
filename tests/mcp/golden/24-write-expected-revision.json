@@ -1,0 +1,55 @@
+{
+  "name": "expected_revision mismatch -> revision_conflict",
+  "description": "Phase 2: stale expected_revision is an actionable isError naming the revision, nothing applied; correct flow then succeeds.",
+  "restart": true,
+  "steps": [
+    {
+      "note": "wrong revision",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 25,
+        "method": "tools/call",
+        "params": {
+          "name": "project",
+          "arguments": {
+            "action": "new",
+            "expected_revision": 999999
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true,
+          "content": [
+            {
+              "type": "text",
+              "text": "$contains:revision"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "note": "no revision guard passes",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 26,
+        "method": "tools/call",
+        "params": {
+          "name": "project",
+          "arguments": {
+            "action": "new"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "revision": "$type:integer"
+          }
+        }
+      }
+    }
+  ]
+}

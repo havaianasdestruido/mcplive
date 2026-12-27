@@ -12,6 +12,10 @@
 #include "mcp/tools/readtools_project.h"
 #include "mcp/tools/readtools_timeline.h"
 #include "mcp/tools/toolregistry.h"
+#include "mcp/tools/writetools_bin.h"
+#include "mcp/tools/writetools_clips.h"
+#include "mcp/tools/writetools_project.h"
+#include "mcp/tools/writetools_tracks.h"
 #include "mcp/transport/httptransport.h"
 #include "mcp/transport/mcplog.h"
 #include "mcp/transport/stdiotransport.h"
@@ -89,6 +93,10 @@ std::unique_ptr<Server> makeServer()
     registerProjectReadTools(server->registry());
     registerTimelineReadTools(server->registry());
     registerMediaReadTools(server->registry());
+    registerProjectWriteTools(server->registry());
+    registerBinWriteTools(server->registry());
+    registerTrackWriteTools(server->registry());
+    registerClipWriteTools(server->registry());
     return server;
 }
 

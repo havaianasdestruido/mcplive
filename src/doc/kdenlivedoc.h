@@ -100,7 +100,7 @@ public:
     const QString description(const QString suffix = QString()) const;
     void setUrl(const QUrl &url);
     /** @brief Update path of subtitle url and timewarp sequence playlists. */
-    void updateWorkFilesBeforeSave(const QString &newUrl = QString(), bool onRender = false, const QString &timeStamp = QString());
+    void updateWorkFilesBeforeSave(const QString &newUrl = QString(), bool onRender = false, const QString &timeStamp = QString(), bool interactive = true);
     /** @brief Restore tmp work path for subtitle filters after saving. */
     void updateWorkFilesAfterSave();
 
@@ -136,7 +136,11 @@ public:
     /** @brief Returns the project file xml. */
     QDomDocument xmlSceneList(const QString &scene);
     /** @brief Saves the project file xml to a file. */
-    bool saveSceneList(const QString &path, const QString &scene, bool saveOverExistingFile = true, const QString &backupTimeStamp = QString());
+    /** With @p interactive=false no dialog is shown; the message that
+     *  would have been displayed is returned through @p error instead.
+     *  A created upgrade backup is reported through @p backupCreated. */
+    bool saveSceneList(const QString &path, const QString &scene, bool saveOverExistingFile = true, const QString &backupTimeStamp = QString(),
+                       bool interactive = true, QString *error = nullptr, QString *backupCreated = nullptr);
     void setProjectFolder(const QUrl &url);
     void setZone(const QUuid &uuid, int start, int end);
     QPoint zone(const QUuid &uuid) const;
@@ -175,7 +179,7 @@ public:
     /** @brief Read the display ratio from an xml project file. */
     static double getDisplayRatio(const QString &path);
     /** @brief Backup the project file */
-    void backupLastSavedVersion(const QString &path, const QString &backupTimeStamp);
+    void backupLastSavedVersion(const QString &path, const QString &backupTimeStamp, bool interactive = true);
     /** @brief Returns the document metadata (author, copyright, ...) */
     const QMap<QString, QString> metadata() const;
     /** @brief Set the document metadata (author, copyright, ...) */

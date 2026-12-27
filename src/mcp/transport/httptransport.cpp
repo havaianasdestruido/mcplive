@@ -5,6 +5,8 @@
 
 #include "httptransport.h"
 
+#include "../protocol/protocol.h"
+
 #include <QHostAddress>
 #include <QJsonDocument>
 #include <QJsonValue>
@@ -339,7 +341,7 @@ bool HttpTransport::processBuffer(QTcpSocket *socket, Connection &connection)
             if (connection.headers.contains(name) && (name == "host" || name == "origin" || name == "authorization"
                                                       || name == "content-length" || name == "content-type"
                                                       || name == "transfer-encoding" || name == "mcp-session-id"
-                                                      || name == "mcp-protocol-version")) {
+                                                      || name == "mcp-protocol-version" || name == "mcp-method" || name == "mcp-name")) {
                 sendError(socket, 400, "Bad Request", "duplicate header: " + name);
                 return true;
             }
@@ -381,14 +383,103 @@ bool HttpTransport::processBuffer(QTcpSocket *socket, Connection &connection)
         return true;
     }
 
+    const QJsonObject message = document.object();
+
+    // Modern-era envelope validation. This lives in the transport
+    // because only here can the HTTP status be chosen (400/404) and
+    // only here are the mirror headers visible; the Server dispatch
+    // itself stays era-agnostic apart from result shaping. Legacy
+    // requests (no modern header/_meta, not server/discover) skip all
+    // of it and keep the Phase 1 behaviour byte for byte.
+    const QString method = message.value(QStringLiteral("method")).toString();
+    const bool hasId = message.contains(QStringLiteral("id"));
+    const QJsonValue requestIdValue = hasId ? message.value(QStringLiteral("id")) : QJsonValue(QJsonValue::Null);
+    const QJsonValue echoId = (requestIdValue.isString() || requestIdValue.isDouble())
+        ? requestIdValue
+        : QJsonValue(QJsonValue::Null);
+    const QByteArray headerVersion = connection.headers.value("mcp-protocol-version").trimmed();
+    const QString metaVersion = Protocol::requestedProtocolVersion(message);
+    const bool modernIndicated = headerVersion == Protocol::modernProtocolVersion().toUtf8()
+        || metaVersion == Protocol::modernProtocolVersion()
+        || method == QStringLiteral("server/discover");
+    if (hasId) {
+        auto headerMismatch = [this, socket, echoId](const QByteArray &header, const QString &headerValue,
+                                                     const QString &bodyValue) {
+            QJsonObject data;
+            data.insert(QStringLiteral("header"), QString::fromUtf8(header));
+            data.insert(QStringLiteral("headerValue"), headerValue);
+            data.insert(QStringLiteral("bodyValue"), bodyValue);
+            sendJsonRpcError(socket, 400, Protocol::ErrorHeaderMismatch,
+                             QStringLiteral("Header mismatch: %1 header value '%2' does not match the "
+                                            "request body value '%3'.")
+                                 .arg(QString::fromUtf8(header), headerValue, bodyValue),
+                             echoId, data);
+        };
+        // Mirror headers must agree with the body they mirror.
+        const QByteArray methodHeader = connection.headers.value("mcp-method").trimmed();
+        if (!methodHeader.isEmpty() && QString::fromUtf8(methodHeader) != method) {
+            headerMismatch("Mcp-Method", QString::fromUtf8(methodHeader), method);
+            return true;
+        }
+        const QByteArray nameHeader = connection.headers.value("mcp-name").trimmed();
+        if (!nameHeader.isEmpty()) {
+            const QJsonObject params = message.value(QStringLiteral("params")).toObject();
+            QString expectedName;
+            if (method == QStringLiteral("tools/call") || method == QStringLiteral("prompts/get")) {
+                expectedName = params.value(QStringLiteral("name")).toString();
+            } else if (method == QStringLiteral("resources/read")) {
+                expectedName = params.value(QStringLiteral("uri")).toString();
+            }
+            if (!expectedName.isEmpty() && QString::fromUtf8(nameHeader) != expectedName) {
+                headerMismatch("Mcp-Name", QString::fromUtf8(nameHeader), expectedName);
+                return true;
+            }
+        }
+        if (!headerVersion.isEmpty() && !metaVersion.isEmpty()
+            && QString::fromUtf8(headerVersion) != metaVersion) {
+            headerMismatch("MCP-Protocol-Version", QString::fromUtf8(headerVersion), metaVersion);
+            return true;
+        }
+        // Unsupported revision, from whichever side declared it: the
+        // error carries the supported list and echoes the request id.
+        const QString declaredVersion = !metaVersion.isEmpty() ? metaVersion
+                                                               : QString::fromUtf8(headerVersion);
+        if (!declaredVersion.isEmpty()
+            && !Protocol::supportedProtocolVersions().contains(declaredVersion)) {
+            sendJsonRpcError(socket, 400, Protocol::ErrorUnsupportedProtocolVersion,
+                             QStringLiteral("Unsupported protocol version: %1").arg(declaredVersion), echoId,
+                             Protocol::unsupportedVersionData(declaredVersion));
+            return true;
+        }
+        if (modernIndicated && Protocol::isRemovedInModern(method)) {
+            QJsonObject data;
+            data.insert(QStringLiteral("method"), method);
+            sendJsonRpcError(socket, 404, Protocol::ErrorMethodNotFound,
+                             QStringLiteral("Method not found: %1 was removed in protocol version %2.")
+                                 .arg(method, Protocol::modernProtocolVersion()),
+                             echoId, data);
+            return true;
+        }
+        if (modernIndicated) {
+            QString problem;
+            if (!Protocol::validateModernMeta(message, problem)) {
+                QJsonObject data;
+                data.insert(QStringLiteral("field"), QStringLiteral("params._meta"));
+                sendJsonRpcError(socket, 400, Protocol::ErrorInvalidParams,
+                                 QStringLiteral("Invalid params: %1").arg(problem), echoId, data);
+                return true;
+            }
+        }
+    }
+
     // Legacy session bookkeeping, decided here because it depends on the
     // JSON-RPC method in the body. The transport owns this so the Server
     // stays transport-agnostic (stdio has no sessions).
-    const QJsonObject message = document.object();
     const QByteArray sessionHeader = connection.headers.value("mcp-session-id").trimmed();
     Pending pending;
     pending.socket = socket;
-    pending.protocolVersion = connection.headers.value("mcp-protocol-version").trimmed();
+    pending.protocolVersion = isSupportedProtocolVersion(headerVersion) ? headerVersion : QByteArray();
+    pending.modern = modernIndicated;
     if (message.value(QStringLiteral("method")).toString() == QStringLiteral("initialize")) {
         // Mint a session for this initialize. It is only announced (and
         // kept) if the integrator answers with a result, not an error:
@@ -451,12 +542,10 @@ bool HttpTransport::validateHeaders(QTcpSocket *socket, Connection &connection)
         return false;
     }
 
-    if (headers.contains("mcp-protocol-version")
-        && !isSupportedProtocolVersion(headers.value("mcp-protocol-version").trimmed())) {
-        sendError(socket, 400, "Bad Request",
-                  "unsupported MCP-Protocol-Version; supported: 2025-03-26, 2025-06-18, 2025-11-25, 2026-07-28");
-        return false;
-    }
+    // MCP-Protocol-Version is validated in processBuffer(), after the
+    // body is parsed: the modern revision wants a JSON-RPC error that
+    // echoes the request id (and header/body mismatch is -32020, not a
+    // plain 400), which header-only validation cannot produce.
 
     const QByteArray path = connection.target.split('?').first();
     if (path != "/mcp" && path != "/") {
@@ -577,7 +666,26 @@ void HttpTransport::sendResponse(quint64 requestId, const QJsonObject &message,
         writeResponse(socket, 202, "Accepted", QByteArray(), owned);
         return;
     }
-    writeResponse(socket, 200, "OK", QJsonDocument(message).toJson(QJsonDocument::Compact), owned);
+    // Modern revision: certain JSON-RPC errors also carry an HTTP
+    // status. Unknown/removed method is 404; version, header-mismatch
+    // and missing-capability errors are 400. Everything else (results,
+    // tool isError payloads, legacy errors) stays 200.
+    int status = 200;
+    QByteArray reason = "OK";
+    const QJsonObject errorObject = message.value(QStringLiteral("error")).toObject();
+    if (!errorObject.isEmpty()) {
+        const int code = errorObject.value(QStringLiteral("code")).toInt(0);
+        if (pending.modern && code == Protocol::ErrorMethodNotFound) {
+            status = 404;
+            reason = "Not Found";
+        } else if (code == Protocol::ErrorUnsupportedProtocolVersion
+                   || code == Protocol::ErrorHeaderMismatch
+                   || code == Protocol::ErrorMissingClientCapability) {
+            status = 400;
+            reason = "Bad Request";
+        }
+    }
+    writeResponse(socket, status, reason, QJsonDocument(message).toJson(QJsonDocument::Compact), owned);
 }
 
 void HttpTransport::sendError(QTcpSocket *socket, int status, const QByteArray &reason, const QByteArray &detail,
@@ -598,6 +706,19 @@ void HttpTransport::sendJsonRpcError(QTcpSocket *socket, int status, int code, c
     body.insert(QStringLiteral("id"), QJsonValue::Null);
     body.insert(QStringLiteral("error"), error);
     writeResponse(socket, status, "Bad Request", QJsonDocument(body).toJson(QJsonDocument::Compact));
+}
+
+void HttpTransport::sendJsonRpcError(QTcpSocket *socket, int status, int code, const QString &message,
+                                     const QJsonValue &id, const QJsonValue &data)
+{
+    const QJsonObject body = Protocol::makeErrorResponse(id, code, message, data);
+    QByteArray reason = "Bad Request";
+    if (status == 404) {
+        reason = "Not Found";
+    } else if (status == 200) {
+        reason = "OK";
+    }
+    writeResponse(socket, status, reason, QJsonDocument(body).toJson(QJsonDocument::Compact));
 }
 
 void HttpTransport::writeResponse(QTcpSocket *socket, int status, const QByteArray &reason, const QByteArray &body,

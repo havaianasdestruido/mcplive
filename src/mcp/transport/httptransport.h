@@ -8,6 +8,7 @@
 #include <QByteArray>
 #include <QHash>
 #include <QJsonObject>
+#include <QJsonValue>
 #include <QList>
 #include <QObject>
 #include <QPair>
@@ -45,8 +46,17 @@ namespace Mcp {
  *   Requests without the header are accepted (modern era is stateless and
  *   never initializes); the bearer token remains the authentication gate;
  * - `MCP-Protocol-Version`, when present, must name a revision this server
- *   speaks (2025-03-26, 2025-06-18, 2025-11-25, 2026-07-28), else `400`.
- *   A valid value is echoed on the response;
+ *   speaks (2025-03-26, 2025-06-18, 2025-11-25, 2026-07-28) and agree
+ *   with the version in the body's `_meta`; a valid value is echoed on
+ *   the response. Modern-era requests (header or `_meta` naming
+ *   2026-07-28, or `server/discover`) are validated here, where the
+ *   HTTP status can still be chosen: mirror-header mismatch
+ *   (`MCP-Protocol-Version`/`Mcp-Method`/`Mcp-Name` vs body) is
+ *   `400` + `-32020`, an unsupported version is `400` + `-32022` with
+ *   `{supported, requested}` data, a missing/invalid `_meta` envelope
+ *   is `400` + `-32602`, and a method removed in the modern revision
+ *   (or any unknown method) is `404` + `-32601`. All such errors echo
+ *   the request's JSON-RPC id;
  * - `Host` and `Origin` are validated (DNS-rebinding protection), answering
  *   `403 Forbidden` for anything that is not a loopback name;
  * - a bearer token is mandatory: requests without
@@ -134,6 +144,9 @@ private:
         QByteArray newSessionId;
         // Validated MCP-Protocol-Version request header, echoed back.
         QByteArray protocolVersion;
+        // Modern-era request: sendResponse() maps JSON-RPC error codes
+        // to the HTTP statuses the modern revision mandates.
+        bool modern = false;
     };
 
     void onNewConnection();
@@ -146,6 +159,10 @@ private:
     void sendError(QTcpSocket *socket, int status, const QByteArray &reason, const QByteArray &detail,
                    const QByteArray &extraHeaders = QByteArray());
     void sendJsonRpcError(QTcpSocket *socket, int status, int code, const QByteArray &message);
+    // JSON-RPC error echoing the request id (and optional error.data),
+    // with the HTTP reason phrase derived from @p status.
+    void sendJsonRpcError(QTcpSocket *socket, int status, int code, const QString &message,
+                          const QJsonValue &id, const QJsonValue &data);
     void writeResponse(QTcpSocket *socket, int status, const QByteArray &reason, const QByteArray &body,
                        const QByteArray &extraHeaders = QByteArray());
     void dropConnection(QTcpSocket *socket);

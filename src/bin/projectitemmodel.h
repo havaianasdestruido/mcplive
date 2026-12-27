@@ -13,6 +13,7 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include "bin/abstractprojectitem.h"
 #include "definitions.h"
 #include "undohelper.hpp"
+#include <QDir>
 #include <QDomElement>
 #include <QFileInfo>
 #include <QIcon>
@@ -129,6 +130,18 @@ public:
 
     /** @brief Save a property to main bin */
     void saveProperty(const QString &name, const QString &value);
+
+    /** @brief GUI-only bin properties captured at load (document notes,
+     *  expanded folders, bin zoom, extra bins). A headless save re-emits
+     *  them unchanged; the GUI overwrites them from its widgets. */
+    QString preservedGuiProperty(const QString &name) const;
+    bool hasPreservedGuiProperty(const QString &name) const;
+
+    /** @brief Model-level timewarp producer relocation (was Bin-only, so
+     *  headless save crashed on it). */
+    void moveTimeWarpToFolder(const QDir &sequenceFolder, bool copy);
+    /** @brief Model-level sequence clip duration/thumb sync (was Bin-only). */
+    void updateSequenceClip(const QUuid &uuid, std::pair<int, int> durations);
 
     /** @brief Returns item data depending on role requested */
     QVariant data(const QModelIndex &index, int role) const override;
@@ -327,6 +340,7 @@ private:
     mutable QReadWriteLock m_lock; // This is a lock that ensures safety in case of concurrent access
 
     std::unique_ptr<BinPlaylist> m_binPlaylist;
+    QMap<QString, QString> m_preservedGuiProperties;
 
     std::unique_ptr<FileWatcher> m_fileWatcher;
     std::unordered_map<QString, std::shared_ptr<Mlt::Tractor>> m_extraPlaylists;

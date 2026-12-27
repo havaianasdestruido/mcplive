@@ -1,0 +1,51 @@
+{
+  "name": "write dry_run does not mutate",
+  "description": "Phase 2: project new with dry_run:true returns dry_run:true + revision and creates nothing (app_status still projectOpen:false).",
+  "restart": true,
+  "steps": [
+    {
+      "note": "project new dry_run",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 23,
+        "method": "tools/call",
+        "params": {
+          "name": "project",
+          "arguments": {
+            "action": "new",
+            "dry_run": true
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "dry_run": true,
+            "revision": "$type:integer"
+          }
+        }
+      }
+    },
+    {
+      "note": "still no project",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 24,
+        "method": "tools/call",
+        "params": {
+          "name": "app_status",
+          "arguments": {}
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "projectOpen": false
+          }
+        }
+      }
+    }
+  ]
+}

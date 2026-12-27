@@ -8,6 +8,7 @@
 #include "core.h"
 #include "definitions.h"
 #include "doc/kdenlivedoc.h"
+#include "mcp/ids.h"
 #include "mcp/tools/toolregistry.h"
 #include "profiles/profilemodel.hpp"
 #include "timeline2/model/timelineitemmodel.hpp"
@@ -33,6 +34,14 @@ namespace {
 QString prefixedId(const char *kind, int sessionId)
 {
     return QString::fromLatin1(kind) + QLatin1Char(':') + QString::number(sessionId);
+}
+
+/** Display id: persistent UUID form when the entity already has one
+ *  (Phase 2), session form otherwise. Reads never mint. */
+QString displayId(const char *kind, int sessionId)
+{
+    const QString uuid = existingPersistentId(QLatin1String(kind), sessionId);
+    return uuid.isEmpty() ? prefixedId(kind, sessionId) : QString(QLatin1String(kind) + QLatin1Char(':') + uuid);
 }
 
 /** Parse "clip:123" (kind must match expectedKind when given) or a bare
@@ -269,13 +278,13 @@ QString trackKind(const TimelineItemModel &model, int trackId)
 QJsonObject clipJson(const TimelineItemModel &model, int clipId, const TrackRef &track, bool includeEffects)
 {
     QJsonObject clip;
-    clip.insert(QStringLiteral("id"), prefixedId("clip", clipId));
+    clip.insert(QStringLiteral("id"), displayId("clip", clipId));
     clip.insert(QStringLiteral("kind"), QStringLiteral("clip"));
     clip.insert(QStringLiteral("name"), model.getClipName(clipId));
     clip.insert(QStringLiteral("type"), clipTypeName(model.getClipState(clipId).second));
     const QString binId = model.getClipBinId(clipId);
     clip.insert(QStringLiteral("bin_id"), binId.isEmpty() ? QJsonValue::Null : QJsonValue(QString(QLatin1String("bin:") + binId)));
-    clip.insert(QStringLiteral("track_id"), prefixedId("track", track.id));
+    clip.insert(QStringLiteral("track_id"), displayId("track", track.id));
     clip.insert(QStringLiteral("track_index"), track.index);
     clip.insert(QStringLiteral("track_kind"), trackKind(model, track.id));
     const int start = model.getClipPosition(clipId);
@@ -299,10 +308,10 @@ QJsonObject clipJson(const TimelineItemModel &model, int clipId, const TrackRef 
 QJsonObject compositionJson(const TimelineItemModel &model, int compoId, const TrackRef &track)
 {
     QJsonObject compo;
-    compo.insert(QStringLiteral("id"), prefixedId("composition", compoId));
+    compo.insert(QStringLiteral("id"), displayId("composition", compoId));
     compo.insert(QStringLiteral("kind"), QStringLiteral("composition"));
     compo.insert(QStringLiteral("name"), model.data(model.makeCompositionIndexFromID(compoId), TimelineModel::NameRole).toString());
-    compo.insert(QStringLiteral("track_id"), prefixedId("track", track.id));
+    compo.insert(QStringLiteral("track_id"), displayId("track", track.id));
     compo.insert(QStringLiteral("track_index"), track.index);
     compo.insert(QStringLiteral("track_kind"), trackKind(model, track.id));
     compo.insert(QStringLiteral("start_frame"), model.getCompositionPosition(compoId));
@@ -356,7 +365,7 @@ QJsonObject sequenceHeader(const ResolvedTimeline &resolved)
     header.insert(QStringLiteral("sequence_name"), resolved.model->property("visibleSequenceName").toString());
     header.insert(QStringLiteral("duration_frames"), resolved.model->duration());
     header.insert(QStringLiteral("fps"), fpsJson());
-    header.insert(QStringLiteral("id_note"), QStringLiteral("clip:/track:/composition: ids are session ids, valid only for this running instance and sequence; persistent UUIDs arrive in Phase 2."));
+    header.insert(QStringLiteral("id_note"), QStringLiteral("clip:/track:/composition: ids are persistent UUIDs when the entity has one (kdenlive:mcp_id, minted lazily by write tools and saved with the project); the numeric form is a session id valid only for this running instance. Both forms are accepted as input."));
     return header;
 }
 
@@ -460,6 +469,11 @@ ToolResult timelineGet(const QJsonObject &args)
     const QString trackArg = args.value(QStringLiteral("track_id")).toString().trimmed();
     if (!trackArg.isEmpty()) {
         onlyTrackId = parsePrefixedId(trackArg, "track");
+        if (onlyTrackId < 0) {
+            if (const auto resolvedId = resolveId(trackArg); resolvedId && resolvedId->kind == QLatin1String("track")) {
+                onlyTrackId = resolvedId->sessionId;
+            }
+        }
         if (onlyTrackId < 0 || !model.isTrack(onlyTrackId)) {
             return ToolResult::error(QStringLiteral("track_id '%1' does not exist in this sequence. Call timeline_get without track_id to list tracks and their ids.").arg(trackArg));
         }
@@ -487,7 +501,7 @@ ToolResult timelineGet(const QJsonObject &args)
             continue;
         }
         QJsonObject trackObject;
-        trackObject.insert(QStringLiteral("id"), prefixedId("track", track.id));
+        trackObject.insert(QStringLiteral("id"), displayId("track", track.id));
         trackObject.insert(QStringLiteral("kind"), trackKind(model, track.id));
         trackObject.insert(QStringLiteral("index"), track.index);
         trackObject.insert(QStringLiteral("name"), model.getTrackFullName(track.id));
@@ -506,7 +520,7 @@ ToolResult timelineGet(const QJsonObject &args)
         QJsonArray compositions;
         for (const QJsonValue &value : pageItems) {
             const QJsonObject item = value.toObject();
-            if (item.value(QStringLiteral("track_id")).toString() != prefixedId("track", track.id)) {
+            if (item.value(QStringLiteral("track_id")).toString() != displayId("track", track.id)) {
                 continue;
             }
             if (item.value(QStringLiteral("kind")).toString() == QLatin1String("composition")) {
@@ -540,15 +554,21 @@ ToolResult clipGet(const QJsonObject &args)
     const QString idArg = args.value(QStringLiteral("id")).toString().trimmed();
     const QString nameArg = args.value(QStringLiteral("name")).toString().trimmed();
     if (idArg.isEmpty() == nameArg.isEmpty()) {
-        return ToolResult::error(QStringLiteral("Pass exactly one of id (e.g. clip:123 or composition:7, from timeline_get/timeline_find) or name (substring search)."));
+        return ToolResult::error(QStringLiteral("Pass exactly one of id (e.g. clip:<uuid>, clip:123 or composition:7, from timeline_get/timeline_find) or name (substring search)."));
     }
 
     QJsonObject result = sequenceHeader(resolved);
     if (!idArg.isEmpty()) {
         const bool wantComposition = idArg.startsWith(QLatin1String("composition:"));
-        const int sessionId = parsePrefixedId(idArg, wantComposition ? "composition" : "clip");
+        int sessionId = parsePrefixedId(idArg, wantComposition ? "composition" : "clip");
         if (sessionId < 0) {
-            return ToolResult::error(QStringLiteral("id '%1' is malformed. Use clip:<sessionId> or composition:<sessionId> exactly as returned by timeline_get/timeline_find.").arg(idArg));
+            if (const auto resolvedId = resolveId(idArg);
+                resolvedId && resolvedId->kind == (wantComposition ? QLatin1String("composition") : QLatin1String("clip"))) {
+                sessionId = resolvedId->sessionId;
+            }
+        }
+        if (sessionId < 0) {
+            return ToolResult::error(QStringLiteral("id '%1' is malformed or stale. Use clip:<uuid>/clip:<sessionId> or composition:<uuid>/composition:<sessionId> exactly as returned by timeline_get/timeline_find.").arg(idArg));
         }
         for (const ItemRef &item : allItems(model)) {
             if (item.id == sessionId && item.isComposition == wantComposition) {
@@ -556,7 +576,7 @@ ToolResult clipGet(const QJsonObject &args)
                 return ToolResult::ok(result);
             }
         }
-        return ToolResult::error(QStringLiteral("%1 was not found in this sequence (ids are session ids and change between runs). Use timeline_find to locate the item by name, then retry with its current id.").arg(idArg));
+        return ToolResult::error(QStringLiteral("%1 was not found in this sequence. Use timeline_find to locate the item by name, then retry with its current id.").arg(idArg));
     }
 
     std::vector<QJsonObject> matches;

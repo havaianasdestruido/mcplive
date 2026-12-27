@@ -1,0 +1,36 @@
+{
+  "name": "tools/list contains Phase 2 write tools",
+  "description": "Phase 2 write tools are listed alongside read tools (contains semantics).",
+  "steps": [
+    {
+      "note": "tools/list",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 38,
+        "method": "tools/list",
+        "params": {}
+      },
+      "expect": {
+        "result": {
+          "tools": [
+            {
+              "name": "clip_insert"
+            },
+            {
+              "name": "clip_remove"
+            },
+            {
+              "name": "timeline_batch"
+            },
+            {
+              "name": "bin_import"
+            },
+            {
+              "name": "track_edit"
+            }
+          ]
+        }
+      }
+    }
+  ]
+}
