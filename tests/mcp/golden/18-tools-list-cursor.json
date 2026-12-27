@@ -1,0 +1,60 @@
+{
+  "name": "tools/list cursor pagination",
+  "description": "Cursor is an opaque base64 offset (PROTOCOL.md). Page size is server-chosen, so this pins the deterministic edges: a cursor past the end yields an empty page (not an error, not a repeat of page 1), and a garbage cursor is -32602 Invalid params. Following nextCursor through all pages is covered adaptively in mcptest.",
+  "steps": [
+    {
+      "note": "tools/list first page",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 10,
+        "method": "tools/list",
+        "params": {}
+      },
+      "expect": {
+        "jsonrpc": "2.0",
+        "result": {
+          "tools": [
+            {
+              "name": "app_status"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "note": "tools/list cursor past end",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 11,
+        "method": "tools/list",
+        "params": {
+          "cursor": "OTk5OTk5"
+        }
+      },
+      "expect": {
+        "jsonrpc": "2.0",
+        "result": {
+          "tools": "$empty_array"
+        }
+      }
+    },
+    {
+      "note": "tools/list garbage cursor",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 12,
+        "method": "tools/list",
+        "params": {
+          "cursor": "!!!not-base64!!!"
+        }
+      },
+      "expect": {
+        "jsonrpc": "2.0",
+        "error": {
+          "code": -32602,
+          "message": "$nonempty_string"
+        }
+      }
+    }
+  ]
+}

@@ -257,6 +257,13 @@ void StdioTransport::sendMessage(const QJsonObject &message)
     }
 }
 
+void StdioTransport::setOutputFd(int fd)
+{
+    if (fd >= 0) {
+        m_outputFd = fd;
+    }
+}
+
 bool StdioTransport::writeAll(const QByteArray &data)
 {
 #ifdef Q_OS_WIN
@@ -266,7 +273,7 @@ bool StdioTransport::writeAll(const QByteArray &data)
 #else
     int offset = 0;
     while (offset < data.size()) {
-        const ssize_t count = ::write(STDOUT_FILENO, data.constData() + offset,
+        const ssize_t count = ::write(m_outputFd, data.constData() + offset,
                                       static_cast<std::size_t>(data.size() - offset));
         if (count > 0) {
             offset += static_cast<int>(count);

@@ -1,0 +1,24 @@
+{
+  "name": "resources/read unknown uri -> -32002 (legacy)",
+  "description": "Legacy resource-not-found code is -32002 (2025-11-25); modern uses -32602 (case 22). Dual-era server must emit the era-correct code.",
+  "steps": [
+    {
+      "note": "resources/read unknown",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 4,
+        "method": "resources/read",
+        "params": {
+          "uri": "mcplive://no/such/resource"
+        }
+      },
+      "expect": {
+        "jsonrpc": "2.0",
+        "error": {
+          "code": -32002,
+          "message": "$nonempty_string"
+        }
+      }
+    }
+  ]
+}

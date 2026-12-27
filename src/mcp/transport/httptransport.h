@@ -8,7 +8,9 @@
 #include <QByteArray>
 #include <QHash>
 #include <QJsonObject>
+#include <QList>
 #include <QObject>
+#include <QPair>
 #include <QPointer>
 #include <QString>
 
@@ -19,7 +21,7 @@ class QTimer;
 namespace Mcp {
 
 /**
- * @brief Minimal Streamable HTTP transport for the MCP server (Phase 0 skeleton).
+ * @brief Minimal Streamable HTTP transport for the MCP server.
  *
  * Deliberately hand-rolled on top of QTcpServer instead of the Qt HttpServer
  * module; see dev-docs/mcp/spike-http-transport.md for the comparison and the
@@ -32,8 +34,19 @@ namespace Mcp {
  *   is NOT implemented in this phase: a request is answered with one JSON
  *   object, or with `202 Accepted` and no body when the integrator answers
  *   with an empty QJsonObject (the convention for JSON-RPC notifications);
- * - GET and DELETE are answered `405 Method Not Allowed` (modern era has no
- *   standalone SSE stream and no session termination request);
+ * - GET is answered `405 Method Not Allowed` (no standalone SSE stream yet;
+ *   SSE responses are a later phase). DELETE terminates a legacy session
+ *   (see below);
+ * - legacy sessions: a POST whose JSON-RPC method is `initialize` is
+ *   assigned a session id (UUID) returned in the `Mcp-Session-Id` response
+ *   header. Later POSTs carrying an unknown/terminated `Mcp-Session-Id`
+ *   get `404 Not Found` (the client must re-initialize, per spec); a
+ *   DELETE with a valid `Mcp-Session-Id` ends that session (`202`).
+ *   Requests without the header are accepted (modern era is stateless and
+ *   never initializes); the bearer token remains the authentication gate;
+ * - `MCP-Protocol-Version`, when present, must name a revision this server
+ *   speaks (2025-03-26, 2025-06-18, 2025-11-25, 2026-07-28), else `400`.
+ *   A valid value is echoed on the response;
  * - `Host` and `Origin` are validated (DNS-rebinding protection), answering
  *   `403 Forbidden` for anything that is not a loopback name;
  * - a bearer token is mandatory: requests without
@@ -83,6 +96,20 @@ public Q_SLOTS:
     /// Answer the request identified by @p requestId. Unknown ids are ignored.
     void sendResponse(quint64 requestId, const QJsonObject &message);
 
+    /**
+     * @brief Answer with extra response headers.
+     *
+     * @p extraHeaders are emitted verbatim after the transport-owned
+     * headers. Entries with malformed names/values (CR/LF, controls) or
+     * names the transport owns (`Content-Length`, `Content-Type`,
+     * `Connection`, `Cache-Control`, `Mcp-Session-Id`,
+     * `MCP-Protocol-Version`) are dropped: only the transport announces
+     * a session id or echoes a protocol version, since those are what
+     * its own validation checks.
+     */
+    void sendResponse(quint64 requestId, const QJsonObject &message,
+                      const QList<QPair<QByteArray, QByteArray>> &extraHeaders);
+
 private:
     struct Connection {
         QByteArray buffer;
@@ -96,6 +123,17 @@ private:
         QByteArray method;
         QByteArray target;
         QHash<QByteArray, QByteArray> headers;
+    };
+
+    // A dispatched POST waiting for the integrator's sendResponse().
+    struct Pending {
+        QPointer<QTcpSocket> socket;
+        // Session id minted for an `initialize` request, emitted as
+        // Mcp-Session-Id on the response unless the response is a
+        // JSON-RPC error (then the session is discarded, not announced).
+        QByteArray newSessionId;
+        // Validated MCP-Protocol-Version request header, echoed back.
+        QByteArray protocolVersion;
     };
 
     void onNewConnection();
@@ -115,7 +153,10 @@ private:
     QTcpServer *m_server = nullptr;
     QByteArray m_bearerToken;
     QHash<QTcpSocket *, Connection> m_connections;
-    QHash<quint64, QPointer<QTcpSocket>> m_pending;
+    QHash<quint64, Pending> m_pending;
+    // Live legacy session ids, oldest first (bounded; see .cpp). Cleared
+    // by close(); a session also ends via DELETE or eviction.
+    QList<QByteArray> m_sessions;
     quint64 m_nextRequestId = 1;
 };
 

@@ -56,8 +56,19 @@ QJsonObject serverCapabilities()
     QJsonObject tools;
     tools.insert(QStringLiteral("listChanged"), false);
 
+    QJsonObject resources;
+    resources.insert(QStringLiteral("subscribe"), false);
+    resources.insert(QStringLiteral("listChanged"), false);
+
+    QJsonObject prompts;
+    prompts.insert(QStringLiteral("listChanged"), false);
+
     QJsonObject capabilities;
     capabilities.insert(QStringLiteral("tools"), tools);
+    capabilities.insert(QStringLiteral("resources"), resources);
+    capabilities.insert(QStringLiteral("prompts"), prompts);
+    capabilities.insert(QStringLiteral("completions"), QJsonObject());
+    capabilities.insert(QStringLiteral("logging"), QJsonObject());
     return capabilities;
 }
 

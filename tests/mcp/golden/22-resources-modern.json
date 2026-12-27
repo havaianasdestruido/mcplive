@@ -1,0 +1,64 @@
+{
+  "name": "resources/list+read modern (2026-07-28)",
+  "description": "Modern era, fresh connection: resources/list carries resultType complete plus ttlMs/cacheScope cache hints (PROTOCOL.md), and unknown-uri read uses -32602 (not legacy -32002).",
+  "restart": true,
+  "steps": [
+    {
+      "note": "resources/list (modern)",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "resources/list",
+        "params": {
+          "_meta": {
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientInfo": {
+              "name": "mcplive-harness",
+              "version": "0.1.0"
+            },
+            "io.modelcontextprotocol/clientCapabilities": {}
+          }
+        }
+      },
+      "expect": {
+        "jsonrpc": "2.0",
+        "result": {
+          "resultType": "complete",
+          "ttlMs": "$type:integer",
+          "cacheScope": "$nonempty_string",
+          "resources": [
+            {
+              "uri": "mcplive://project/info"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "note": "resources/read unknown (modern)",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "resources/read",
+        "params": {
+          "uri": "mcplive://no/such/resource",
+          "_meta": {
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientInfo": {
+              "name": "mcplive-harness",
+              "version": "0.1.0"
+            },
+            "io.modelcontextprotocol/clientCapabilities": {}
+          }
+        }
+      },
+      "expect": {
+        "jsonrpc": "2.0",
+        "error": {
+          "code": -32602,
+          "message": "$nonempty_string"
+        }
+      }
+    }
+  ]
+}

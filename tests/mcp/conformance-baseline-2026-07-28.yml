@@ -1,0 +1,50 @@
+# SPDX-FileCopyrightText: 2026 mcplive contributors
+# SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
+#
+# Expected conformance failures for mcplive at spec revision
+# 2026-07-28 (modern stateless wire), suite
+# @modelcontextprotocol/conformance 0.2.0. See
+# dev-docs/mcp/conformance.md for how to run and why each group is
+# acceptable in Phase 1. PREDICTED baseline: replace with
+# checks.json evidence at the first integrated run. This file only
+# shrinks; a listed scenario that passes fails the run (stale entry).
+
+server:
+  # Measured 2026-12-26. server-stateless: modern _meta validation and
+  # HTTP status mapping (400 for invalid _meta/header mismatch -32020,
+  # 404 for removed methods, unsupported-version error data) not yet
+  # implemented in the HTTP transport; discover/capabilities pass.
+  # Fixture tools/resources called by name do not exist in a real editor.
+  - server-stateless
+  - tools-call-simple-text
+  - tools-call-error
+  - resources-read-text
+  # Fixture content types we do not produce yet (Phase 5).
+  - tools-call-image
+  - tools-call-audio
+  - tools-call-embedded-resource
+  - tools-call-mixed-content
+  - resources-read-binary
+  # Prompts are Phase 5 (prompts-list already answers empty).
+  - prompts-get-simple
+  - prompts-get-with-args
+  - prompts-get-embedded-resource
+  - prompts-get-with-image
+  # No resource templates yet (templates list is empty).
+  - resources-templates-read
+  # MRTR / server-to-client requests not in v1 (no Sampling).
+  - input-required-result-basic-elicitation
+  - input-required-result-basic-sampling
+  - input-required-result-basic-list-roots
+  - input-required-result-request-state
+  - input-required-result-multiple-input-requests
+  - input-required-result-multi-round
+  - input-required-result-missing-input-response
+  - input-required-result-non-tool-request
+  - input-required-result-result-type
+  - input-required-result-tampered-state
+  - input-required-result-capability-check
+  - input-required-result-ignore-extra-params
+  # Progress during a call: Phase 2+ long operations.
+  - tools-call-with-progress
+  # SSE streams: GET is 405 by design in Phase 1.

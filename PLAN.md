@@ -351,13 +351,13 @@ Estimativas em semanas de uma pessoa focada (com ajuda de agentes, menos; são o
 - [x] Harness de teste de protocolo com golden JSON (`tests/mcp/`): **10/10 contra o binário real** `kdenlive --mcp`, stdout puro. MCP Inspector (CLI) conectou, listou `app_status` e chamou a tool com sucesso (`mode: headless`, protocolo 2025-11-25).
 - **Aceite:** completo ✅ — spikes com decisão escrita; build do app inteiro verde; `kdenlive --mcp` respondendo no MCP Inspector e no harness golden (10/10) sem poluir stdout; `ctest` 41/42 com a única falha sendo `titlertest` upstream neste ambiente.
 
-### Fase 1 — Protocolo dual-era + leitura (2–3 sem)
-- [ ] Fachadas modern (2026-07-28: `server/discover`, `_meta`, `resultType`, `ttlMs`/`cacheScope`, headers HTTP) e legacy (`initialize` 2025-11-25/06-18/03-26, sessão, notificações).
-- [ ] Transportes stdio e HTTP loopback (token, `Origin`/`Host`); fila serial na thread principal; cancelamento e progress básicos.
-- [ ] `ToolRegistry` + validação tipada + erros acionáveis + paginação.
-- [ ] Tools de leitura: `app_status`, `project` (info/settings), `sequences` (list), `bin_list`, `media_probe`, `timeline_get`, `clip_get`, `timeline_find`, `effects_catalog`, `render` (presets), `history` (list).
-- [ ] Resources de leitura + completion.
-- **Aceite:** suíte `modelcontextprotocol/conformance` rodando nas duas revisões com baseline versionada; leitura completa de um projeto real nos dois modos de transporte; teste com pelo menos um cliente modern e um legacy reais.
+### Fase 1 — Protocolo dual-era + leitura (2–3 sem) — **concluída em 26/12/2026**
+- [x] Fachadas modern (2026-07-28: `server/discover`, `_meta`, `resultType`, `ttlMs`/`cacheScope`, headers HTTP) e legacy (`initialize` 2025-11-25/06-18/03-26, sessão `Mcp-Session-Id`, notificações, `logging/setLevel`, `notifications/cancelled`). Gap conhecido: validação de `_meta` modern e mapeamento de status HTTP (400/404, `-32020`) — registrado no baseline de conformance, fechar no início da Fase 2.
+- [x] Transportes stdio e HTTP loopback (`--mcp-http`, token via `MCPLIVE_MCP_TOKEN`, `Origin`/`Host`); fila serial na thread principal; stdout reservado ao protocolo via dup/dup2 (printf de biblioteca, ex. dump YAML do MLT, cai em stderr); shutdown headless ordenado sem segfault com projeto aberto.
+- [x] `ToolRegistry` + validação tipada + erros acionáveis + paginação por cursor.
+- [x] Tools de leitura: `app_status`, `project` (info/settings), `sequences` (list/get), `bin_list`, `media_probe`, `timeline_get`, `clip_get`, `timeline_find`, `effects_catalog`, `render` (presets), `history` (list) — 11 tools, leitura pura, frames inteiros + fps racional, ids prefixados por kind.
+- [x] Resources de leitura (`mcplive://project/info`, `mcplive://sequences`) + completion (vazio).
+- **Aceite:** completo ✅ — conformance oficial 0.2.0 rodando nas duas revisões com baseline medida versionada (`tests/mcp/conformance-baseline-*.yml`, ambas verdes; legacy 9 cenários passam, falhas restantes são fixtures/prompts/MRTR fora de escopo); harness golden 22/22 e `mcptest` 481 assertions contra o binário real; leitura de projeto real (`tests/dataset/clip-ids.kdenlive`) via stdio e HTTP; MCP Inspector (legacy) listou as 11 tools; cliente modern exercitado pela suíte de conformance e golden modern. Build completo verde, `ctest` 41/42 (só `titlertest` upstream).
 
 ### Fase 2 — Edição core com undo transacional (3–4 sem)
 - [ ] `IdRegistry` + IDs persistentes em produção (§5.1) + revisão de estado + `expected_revision`.

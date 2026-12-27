@@ -207,7 +207,10 @@ std::shared_ptr<ProjectClip> ProjectClip::construct(const QString &id, const QDo
 
 ProjectClip::~ProjectClip()
 {
-    if (pCore->closing || pCore->currentDoc()->closing) {
+    // Headless (MCP) shutdown reaches here with the document already gone
+    // and possibly no effect stack on sequence clips; guard both instead
+    // of dereferencing null (GUI shutdown order masked this upstream).
+    if (m_effectStack && pCore && (pCore->closing || (pCore->currentDoc() && pCore->currentDoc()->closing))) {
         for (auto &p : m_audioProducers) {
             m_effectStack->removeService(p.second);
         }

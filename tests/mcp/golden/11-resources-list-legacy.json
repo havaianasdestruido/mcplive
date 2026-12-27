@@ -1,0 +1,70 @@
+{
+  "name": "resources/list (legacy) contains project resources",
+  "description": "Phase 1, fresh legacy connection: initialize must advertise resources capability; resources/list contains the two frozen URIs from PROTOCOL.md (A3) with name and application/json mimeType. Contains-semantics: more resources later do not break this.",
+  "restart": true,
+  "steps": [
+    {
+      "note": "initialize",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+          "protocolVersion": "2025-11-25",
+          "capabilities": {},
+          "clientInfo": {
+            "name": "mcplive-harness",
+            "version": "0.1.0"
+          }
+        }
+      },
+      "expect": {
+        "jsonrpc": "2.0",
+        "result": {
+          "protocolVersion": "2025-11-25",
+          "capabilities": {
+            "tools": "$any",
+            "resources": "$any"
+          },
+          "serverInfo": {
+            "name": "mcplive"
+          }
+        }
+      }
+    },
+    {
+      "note": "notifications/initialized",
+      "send": {
+        "jsonrpc": "2.0",
+        "method": "notifications/initialized"
+      },
+      "expect_none": true
+    },
+    {
+      "note": "resources/list",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "resources/list",
+        "params": {}
+      },
+      "expect": {
+        "jsonrpc": "2.0",
+        "result": {
+          "resources": [
+            {
+              "uri": "mcplive://project/info",
+              "name": "$nonempty_string",
+              "mimeType": "application/json"
+            },
+            {
+              "uri": "mcplive://sequences",
+              "name": "$nonempty_string",
+              "mimeType": "application/json"
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

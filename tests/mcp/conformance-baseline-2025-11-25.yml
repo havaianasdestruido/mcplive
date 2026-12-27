@@ -1,0 +1,44 @@
+# SPDX-FileCopyrightText: 2026 mcplive contributors
+# SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
+#
+# Expected conformance failures for mcplive at spec revision
+# 2025-11-25 (legacy wire), suite @modelcontextprotocol/conformance
+# 0.2.0. See dev-docs/mcp/conformance.md for how to run and why each
+# group is acceptable in Phase 1. Measured 2026-12-26 against the real
+# server (9 scenarios pass: initialize, session-lifecycle, ping,
+# tools-list, resources-list, prompts-list, completion-complete,
+# logging-set-level, dns-rebinding-protection). This file only
+# shrinks; a listed scenario that passes fails the run (stale entry).
+
+server:
+  # Fixture tools/resources the suite calls by name (test_simple_text,
+  # test_error_handling, test://static-text) do not exist in a real
+  # editor; our own tools/resources are covered by the golden harness.
+  - tools-call-simple-text
+  - tools-call-error
+  - resources-read-text
+  # Fixture content types we do not produce yet (Phase 5).
+  - tools-call-image
+  - tools-call-audio
+  - tools-call-embedded-resource
+  - tools-call-mixed-content
+  - resources-read-binary
+  # Prompts are Phase 5 (prompts-list already answers empty).
+  - prompts-get-simple
+  - prompts-get-with-args
+  - prompts-get-embedded-resource
+  - prompts-get-with-image
+  # No resource templates/subscriptions yet (templates list is empty).
+  - resources-templates-read
+  - resources-subscribe
+  - resources-unsubscribe
+  # Server-to-client requests not in v1 (no Sampling per PLAN.md).
+  - tools-call-sampling
+  - tools-call-elicitation
+  - elicitation-sep1034-defaults
+  - elicitation-sep1330-enums
+  # Progress/logging during a call: Phase 2+ long operations.
+  - tools-call-with-progress
+  - tools-call-with-logging
+  # SSE streams: GET is 405 by design in Phase 1.
+  - server-sse-polling

@@ -1,0 +1,29 @@
+{
+  "name": "resources/read mcplive://project/info",
+  "description": "Reading the project-info resource without a project open succeeds (mirrors app_status: projectOpen false is data, not an error) and returns contents[] with uri, mimeType and JSON text. Payload fields are A3-defined, so only shape is pinned.",
+  "steps": [
+    {
+      "note": "resources/read project/info",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 3,
+        "method": "resources/read",
+        "params": {
+          "uri": "mcplive://project/info"
+        }
+      },
+      "expect": {
+        "jsonrpc": "2.0",
+        "result": {
+          "contents": [
+            {
+              "uri": "mcplive://project/info",
+              "mimeType": "application/json",
+              "text": "$nonempty_string"
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

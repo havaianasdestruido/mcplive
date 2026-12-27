@@ -55,6 +55,14 @@ public:
     /** @brief Write one compact JSON line to stdout and flush it. */
     void sendMessage(const QJsonObject &message);
 
+    /** @brief POSIX: write to this fd instead of STDOUT_FILENO.
+     * Used with reserveStdoutForMcp() so library printf()s that hit fd 1
+     * (redirected to stderr) cannot pollute the protocol channel. */
+    void setOutputFd(int fd);
+
+    /** @brief True once stdin EOF was seen (closed() already emitted). */
+    bool isClosed() const { return m_closed; }
+
     /** @brief Maximum accepted input line size in bytes (without the '\n'). */
     static int maxLineSize();
 
@@ -71,6 +79,7 @@ private:
     bool writeAll(const QByteArray &data);
 
     QSocketNotifier *m_notifier = nullptr;
+    int m_outputFd = 1; // STDOUT_FILENO unless reserveStdoutForMcp() ran
     QByteArray m_buffer;
     bool m_started = false;
     bool m_closed = false;

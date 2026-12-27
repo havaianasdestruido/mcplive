@@ -21,6 +21,9 @@ namespace Protocol
 const int ErrorInvalidRequest = -32600;
 const int ErrorMethodNotFound = -32601;
 const int ErrorInvalidParams = -32602;
+const int ErrorInternal = -32603;
+// MCP-specific: resources/read for a URI this server does not expose.
+const int ErrorResourceNotFound = -32002;
 // MCP-specific: the client asked for a protocol revision this server does
 // not speak (modern era, version carried in _meta).
 const int ErrorUnsupportedProtocolVersion = -32022;
@@ -35,9 +38,10 @@ QStringList supportedProtocolVersions();
 QString serverName();
 QString serverVersion();
 QJsonObject serverInfo();
-// Capabilities advertised in initialize / server/discover. Phase 0 exposes
-// tools only; resources and prompts are deliberately not advertised until
-// they exist, so clients do not probe for them.
+// Capabilities advertised in initialize / server/discover: tools and
+// resources from the registry, prompts and completion (both honestly
+// empty for now) and logging/setLevel. No listChanged/subscribe: the
+// server never pushes notifications in this phase.
 QJsonObject serverCapabilities();
 
 // Protocol version declared by the client in params._meta, accepting both
@@ -59,7 +63,9 @@ QJsonObject makeResultResponse(const QJsonValue &id, const QJsonObject &result, 
 QJsonObject makeErrorResponse(const QJsonValue &id, int code, const QString &message,
                               const QJsonValue &data = QJsonValue(QJsonValue::Undefined));
 
-// The single tool exposed in Phase 0, as returned by tools/list.
+// The app_status tool definition, as returned by tools/list. The server
+// registers it in its ToolRegistry at construction; the definition lives
+// here so the Phase 0 shape stays pinned in one place.
 QJsonObject appStatusToolDefinition();
 
 // Status payload used when no app status provider is installed, and as the

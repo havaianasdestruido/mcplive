@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 mcplive contributors
 # SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
-"""Golden-case harness for an MCP stdio server (mcplive Phase 0).
+"""Golden-case harness for an MCP stdio server (mcplive Phase 0+1).
 
 Launches any MCP server command, speaks newline-delimited JSON-RPC 2.0
 over its stdin/stdout, and replays the versioned cases in golden/*.json.
@@ -27,6 +27,10 @@ freezing incidental fields:
 - scalar: exact equality (bool is not int).
 - "$any": key present, any value. "$nonempty_string": str, len > 0.
   "$type:string|number|integer|boolean|object|array|null": type check.
+  "$empty_array" / "$empty_object": exactly empty (a plain [] / {} in a
+  case would subset-match anything, so emptiness needs its own matcher).
+  "$contains:<text>": string containing <text>, case-insensitive (for
+  actionable error messages that must name the offending argument).
 
 Python 3 standard library only. See README.md for usage.
 """
@@ -80,6 +84,19 @@ def subset_mismatches(expected, actual, path="$"):
             if isinstance(actual, str) and actual:
                 return []
             return [f"{path}: expected non-empty string, got {actual!r}"]
+        if expected == "$empty_array":
+            if isinstance(actual, list) and not actual:
+                return []
+            return [f"{path}: expected empty array, got {actual!r}"]
+        if expected == "$empty_object":
+            if isinstance(actual, dict) and not actual:
+                return []
+            return [f"{path}: expected empty object, got {actual!r}"]
+        if expected.startswith("$contains:"):
+            needle = expected[len("$contains:"):]
+            if isinstance(actual, str) and needle.lower() in actual.lower():
+                return []
+            return [f"{path}: expected string containing {needle!r}, got {actual!r}"]
         if expected.startswith("$type:"):
             want = expected[len("$type:"):]
             got = _type_name(actual)

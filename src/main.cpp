@@ -226,10 +226,13 @@ int main(int argc, char *argv[])
 #ifdef BUILD_MCP
     // In --mcp mode stdout is the MCP protocol channel, so divert Qt/KF/MLT
     // logging to stderr as early as possible, before the QApplication and
-    // the command line parser exist. Exact-match scan of the raw argv; the
-    // option itself is registered with the parser below.
+    // the command line parser exist. Scan of the raw argv (exact --mcp, or
+    // --mcp-http with its value attached or separate); the options
+    // themselves are registered with the parser below. --mcp-http alone
+    // does not use stdout as a protocol channel, but gets the same redirect
+    // so MCP logs always land on stderr.
     for (int i = 1; i < argc; ++i) {
-        if (qstrcmp(argv[i], "--mcp") == 0) {
+        if (qstrcmp(argv[i], "--mcp") == 0 || qstrcmp(argv[i], "--mcp-http") == 0 || qstrncmp(argv[i], "--mcp-http=", 11) == 0) {
             Mcp::installStderrLogRedirect();
             break;
         }
@@ -407,10 +410,17 @@ int main(int argc, char *argv[])
     parser.addOption(verifyOption);
 
     // MCP server mode. Registered even when built without MCP support so
-    // that --mcp fails with a clear message instead of "unknown option".
+    // that --mcp/--mcp-http fail with a clear message instead of "unknown
+    // option".
     QCommandLineOption mcpOption(QStringLiteral("mcp"),
                                  i18n("Run as an MCP (Model Context Protocol) server over stdio. An optional project file may be given as positional argument."));
     parser.addOption(mcpOption);
+    QCommandLineOption mcpHttpOption(
+        QStringLiteral("mcp-http"),
+        i18n("Also serve MCP over Streamable HTTP on 127.0.0.1:<port> (requires a bearer token in the MCPLIVE_MCP_TOKEN environment variable). "
+             "Without --mcp, HTTP is the only transport and the server runs until SIGINT/SIGTERM."),
+        QStringLiteral("port"));
+    parser.addOption(mcpHttpOption);
 
     parser.addPositionalArgument(QStringLiteral("file"), i18n("Kdenlive document to open."));
     parser.addPositionalArgument(QStringLiteral("rendering"), i18n("Output file for rendered video."));
@@ -419,14 +429,33 @@ int main(int argc, char *argv[])
     parser.process(app);
     aboutData.processCommandLine(&parser);
 
-    if (parser.isSet(mcpOption)) {
+    if (parser.isSet(mcpOption) || parser.isSet(mcpHttpOption)) {
 #ifdef BUILD_MCP
-        // Headless MCP server over stdio. The optional positional argument
-        // is the project to open; stdout belongs to the protocol from here.
-        const QString projectPath = parser.positionalArguments().isEmpty() ? QString() : parser.positionalArguments().constFirst();
-        return Mcp::runHeadless(projectPath);
+        // Headless MCP server. The optional positional argument is the
+        // project to open; stdout belongs to the protocol from here (in
+        // stdio mode). --mcp selects stdio, --mcp-http <port> selects
+        // HTTP; both together serve both transports, --mcp-http alone is
+        // HTTP-only. See Mcp::HeadlessOptions for lifecycle/token rules.
+        if (parser.positionalArguments().count() > 1) {
+            fprintf(stderr, "MCP mode takes at most one positional argument (the project file to open).\n");
+            return EXIT_FAILURE;
+        }
+        Mcp::HeadlessOptions mcpOptions;
+        mcpOptions.projectPath = parser.positionalArguments().isEmpty() ? QString() : parser.positionalArguments().constFirst();
+        mcpOptions.stdio = parser.isSet(mcpOption);
+        if (parser.isSet(mcpHttpOption)) {
+            bool portOk = false;
+            const uint port = parser.value(mcpHttpOption).toUInt(&portOk);
+            if (!portOk || port == 0 || port > 65535) {
+                fprintf(stderr, "Invalid --mcp-http port \"%s\": expected an integer between 1 and 65535.\n",
+                        qPrintable(parser.value(mcpHttpOption)));
+                return EXIT_FAILURE;
+            }
+            mcpOptions.httpPort = static_cast<quint16>(port);
+        }
+        return Mcp::runHeadless(mcpOptions);
 #else
-        fprintf(stderr, "This build has no MCP support (built with BUILD_MCP=OFF); --mcp is unavailable.\n");
+        fprintf(stderr, "This build has no MCP support (built with BUILD_MCP=OFF); --mcp/--mcp-http are unavailable.\n");
         return EXIT_FAILURE;
 #endif
     }

@@ -1,0 +1,21 @@
+{
+  "name": "prompts/list is empty",
+  "description": "No prompts in Phase 1 (prompts are Phase 5), but prompts/list must answer an empty array so clients that probe it do not error.",
+  "steps": [
+    {
+      "note": "prompts/list",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 6,
+        "method": "prompts/list",
+        "params": {}
+      },
+      "expect": {
+        "jsonrpc": "2.0",
+        "result": {
+          "prompts": "$empty_array"
+        }
+      }
+    }
+  ]
+}

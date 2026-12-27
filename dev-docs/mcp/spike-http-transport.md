@@ -23,7 +23,47 @@ runtime Flatpak KDE), para entregar principalmente coisas que não usamos
 escolha: trocar depois é reescrever um arquivo, não o transporte inteiro.
 Gatilhos para revisitar estão no fim deste documento.
 
-## O que foi implementado (esqueleto, não ligado no main)
+## Atualização Fase 1 (sessão legacy + versão + headers de resposta)
+
+Implementado sobre o esqueleto da Fase 0, sem acoplar ao `Server` (stdio não
+tem sessão; quem decide é o transporte ao ver o método no corpo do POST):
+
+- **Sessão legacy**: POST com método JSON-RPC `initialize` cunha um UUID,
+  devolvido no header `Mcp-Session-Id` da resposta — só se a resposta for
+  resultado; erro JSON-RPC (ou notificação) descarta a sessão sem anunciar.
+  POST seguinte com `Mcp-Session-Id` desconhecido/terminado → `404` (spec:
+  cliente deve re-inicializar; um novo `initialize` carregando o id morto é
+  aceito e cunha id novo). POST **sem** o header é aceito: a era modern
+  (2026-07-28) é stateless e nunca inicializa, e a autenticação continua
+  sendo o bearer token — session id é correlação, não credencial.
+- **DELETE** com `Mcp-Session-Id` válido encerra a sessão → `202` sem
+  corpo, sem despachar ao Server. Sem header → `400`; id
+  desconhecido/terminado → `404`. **GET continua `405`** (`Allow: POST,
+  DELETE`): stream SSE standalone segue fora, é fase posterior.
+- **`MCP-Protocol-Version`** presente é validado contra as revisões
+  faladas (`2025-03-26`, `2025-06-18`, `2025-11-25`, `2026-07-28`);
+  qualquer outra → `400` listando as suportadas. Valor válido é ecoado na
+  resposta. Duplicados de `Mcp-Session-Id`/`MCP-Protocol-Version` entram
+  na lista de headers duplicados recusados (`400`).
+- **`sendResponse` ganhou overload com headers extras**
+  (`QList<QPair<QByteArray,QByteArray>>`), mantendo o original. Headers
+  malformados (nome não-token, CR/LF/controles no valor, valor > 4 KiB) e
+  nomes do transporte (`Content-Length`, `Content-Type`, `Connection`,
+  `Cache-Control`, `Mcp-Session-Id`, `MCP-Protocol-Version`) são
+  descartados com `qWarning` — só o transporte anuncia sessão/versão.
+- Sessões vivas são limitadas a 64 (a mais antiga é despejada; o próximo
+  request dela recebe o `404` da spec e re-inicializa). Sem expiração por
+  tempo: sessão morre por DELETE, despejo ou `close()` do transporte.
+  Sessão cunhada para um `initialize` cuja resposta nunca saiu (timeout/
+  desconexão) é removida sem ter sido anunciada.
+
+Validação: compile-check isolado (Qt 6.12.1 do container Arch,
+`-fno-exceptions -DQT_NO_KEYWORDS -Wall -Wextra`, só QtCore/Network) e
+smoke test standalone (servidor mínimo + cliente Python, 19 casos:
+401/403/405, ciclo de vida completo da sessão, versões, headers extras
+sanitizados, duplicados) — tudo verde.
+
+## O que foi implementado (esqueleto da Fase 0)
 
 `Mcp::HttpTransport` sobre `QTcpServer`, conforme o contrato da Fase 0
 (`listen(port, bearerToken)`, sinal `messageReceived(message, requestId)`,
@@ -39,7 +79,11 @@ Comportamento:
 | `Host` ausente ou não-loopback (`localhost`, `127.0.0.1`, `[::1]`, porta opcional) | `403` (anti-DNS-rebinding) |
 | `Origin` presente e não-loopback, ou `Origin: null` | `403` |
 | Sem `Authorization: Bearer <token>` válido (comparação em tempo constante) | `401` + `WWW-Authenticate: Bearer` |
-| Método ≠ POST (GET, DELETE, …) | `405` + `Allow: POST` — era modern não tem stream SSE standalone nem sessão para encerrar |
+| GET (stream SSE standalone) e demais métodos ≠ POST/DELETE | `405` + `Allow: POST, DELETE` — SSE é fase posterior |
+| DELETE com `Mcp-Session-Id` válido / sem header / id morto | `202` (encerra a sessão) / `400` / `404` |
+| POST `initialize` | cunha sessão UUID, header `Mcp-Session-Id` na resposta de sucesso |
+| POST com `Mcp-Session-Id` desconhecido/terminado | `404` (cliente re-inicializa) |
+| `MCP-Protocol-Version` presente e não suportada | `400` listando as revisões suportadas |
 | Path ≠ `/mcp` e ≠ `/` | `404` |
 | `Content-Type` ≠ `application/json` | `415` |
 | `Accept` sem `application/json`/`*/*` | `406` |
@@ -66,17 +110,26 @@ SSE (ver abaixo).
 
 Limitações conhecidas do esqueleto, para a integração resolver:
 
-1. **Headers de resposta customizados não cabem no contrato atual.**
-   `sendResponse(requestId, message)` não permite ao integrador mandar
-   `Mcp-Session-Id` (legacy) nem ecoar `MCP-Protocol-Version` (modern).
-   Sugestão para a Fase 1: estender o contrato com um parâmetro opcional de
-   headers (`QHash<QByteArray, QByteArray>`), mantendo este transporte dono
-   de `Content-Length`/`Connection`/`Cache-Control`.
-2. **Só IPv4 loopback.** Cliente que resolve `localhost` para `::1` primeiro
-   pode falhar antes de tentar `127.0.0.1`. O `PLAN.md` §3.2C fala em
-   `127.0.0.1`/`::1`: dual-bind com um segundo `QTcpServer` é trivial, mas
-   ficou fora do contrato da Fase 0 ("só 127.0.0.1").
-3. Sem TLS (loopback + token é o desenho; HTTPS local exigiria certificado
+1. ~~Headers de resposta customizados não cabem no contrato atual.~~
+   **Resolvido na Fase 1**: overload de `sendResponse` com headers extras
+   sanitizados e sessão/versão anunciadas pelo próprio transporte (ver
+   atualização no topo).
+2. **Só IPv4 loopback (dual-bind `::1` continua pendente).** Cliente que
+   resolve `localhost` para `::1` primeiro pode falhar antes de tentar
+   `127.0.0.1`. O `PLAN.md` §3.2C fala em `127.0.0.1`/`::1`: dual-bind com
+   um segundo `QTcpServer` é trivial, mas segue fora do contrato
+   ("só 127.0.0.1") — decidir na integração da Fase 1 ou depois. Nota: o
+   `Host: [::1]` já é aceito na validação; só falta escutar em `::1`.
+3. **SSE continua fora**: nem stream standalone (GET → `405`) nem resposta
+   `text/event-stream` a um POST (progresso/notificações durante uma tool
+   longa). Entra quando uma fase precisar de streaming de verdade; sobre
+   `QTcpSocket` é chunked escrito à mão, como já registrado abaixo.
+4. **Sessão sem expiração e sem vínculo com o Server**: sessões são só do
+   transporte (correlação legacy); o Server não sabe qual sessão chamou.
+   Se uma fase futura precisar de estado por sessão (ex.: subscriptions),
+   o `messageReceived` vai precisar carregar o session id — mudança de
+   contrato a combinar, não fazer por conta própria.
+5. Sem TLS (loopback + token é o desenho; HTTPS local exigiria certificado
    que cliente nenhum aceita sem configuração manual), sem HTTP/2, sem
    chunked de request, sem compressão. Nenhum cliente MCP local precisa
    disso hoje; a suíte de conformidade fala HTTP/1.1 simples.

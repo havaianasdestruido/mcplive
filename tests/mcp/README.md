@@ -3,7 +3,7 @@ SPDX-FileCopyrightText: 2026 mcplive contributors
 SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 -->
 
-# MCP protocol harness (Phase 0)
+# MCP protocol harness (Phase 0+1)
 
 Golden-case tests for the mcplive MCP stdio server. Python 3 standard
 library only — no pip, no build needed for the self-test.
@@ -27,6 +27,18 @@ sets `"restart": true` for a fresh connection):
 | `08-invalid-request` | missing `method` → `-32600` |
 | `09-server-discover-modern` | 2026-07-28 `_meta`, `resultType: "complete"` (fresh connection) |
 | `10-tools-list-modern` | modern `tools/list` carries `resultType` |
+| `11-resources-list-legacy` | fresh legacy conn.; resources capability + frozen URIs |
+| `12-resources-read-project-info` | read without project succeeds, `contents[]` shape |
+| `13-resources-read-unknown-legacy` | unknown uri → `-32002` (legacy code) |
+| `14-resources-templates-list-empty` | templates method exists, empty array |
+| `15-prompts-list-empty` | prompts method exists, empty array |
+| `16-completion-complete-empty` | completion values `[]`, total 0 (both ref kinds) |
+| `17-logging-set-level` | legacy `logging/setLevel` accepted |
+| `18-tools-list-cursor` | cursor past end → empty page; garbage cursor → `-32602` |
+| `19-tools-call-read-no-project` | read tool, no project → `isError` naming project |
+| `20-tools-call-invalid-args` | enum + unknown-arg validation → `isError` naming argument |
+| `21-notifications-cancelled` | cancelled notification unanswered, server alive |
+| `22-resources-modern` | modern list `resultType`/`ttlMs`/`cacheScope`; unknown uri → `-32602` |
 
 On top of the golden expectations, every run enforces:
 
@@ -40,7 +52,11 @@ On top of the golden expectations, every run enforces:
 Golden matching is by **subset**: dicts match key-by-key (extra actual
 keys ignored), lists use contains-semantics (extra actual elements
 ignored, so new tools don't break old cases), scalars are exact, and
-`"$any"` / `"$nonempty_string"` / `"$type:<t>"` are wildcards. Cases
+`"$any"` / `"$nonempty_string"` / `"$type:<t>"` are wildcards.
+`"$empty_array"` / `"$empty_object"` pin exact emptiness (a plain
+`[]`/`{}` would subset-match anything) and `"$contains:<text>"`
+(case-insensitive) pins that an actionable error message names the
+offending argument/project without freezing its wording. Cases
 pin the contract, not incidental fields. Where the 2026-07-28 spec
 details still need checking against the dated schema (exact
 `server/discover` fields, `ttlMs`/`cacheScope`), the cases deliberately
@@ -55,7 +71,8 @@ python3 tests/mcp/harness.py            # defaults to mock_server.py
 python3 tests/mcp/selftest.py           # + negative tests (pollution, bad id)
 ```
 
-Against the real server (once `src/mcp/` is built):
+Against the real server (Phase 1 cases 19–20 assume it was launched
+with **no project argument**, so read tools hit the no-project path):
 
 ```sh
 python3 tests/mcp/harness.py -- ./build/bin/kdenlive --mcp
@@ -88,8 +105,9 @@ flags of the installed version; the Inspector is not vendored here.)
 ## Files
 
 - `harness.py` — the runner (stdlib only).
-- `mock_server.py` — minimal reference implementation of the Phase 0
-  contract, for self-testing before/without the C++ server. Supports
+- `mock_server.py` — minimal reference implementation of the Phase 0+1
+  contract (read-tool stubs, resources, pagination, validation), for
+  self-testing before/without the C++ server. Supports
   `--pollute` / `--bad-id` negative-test modes. Not the product.
 - `selftest.py` — harness vs. mock, positive and negative.
 - `golden/*.json` — versioned cases: `send` (or `send_raw`) +

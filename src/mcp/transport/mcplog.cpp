@@ -12,6 +12,9 @@
 
 #include <atomic>
 #include <cstdio>
+#ifndef Q_OS_WIN
+#include <unistd.h>
+#endif
 
 namespace {
 
@@ -65,6 +68,26 @@ void installStderrLogRedirect()
         return; // already installed
     }
     qInstallMessageHandler(stderrMessageHandler);
+}
+
+int reserveStdoutForMcp()
+{
+#ifdef Q_OS_WIN
+    return -1;
+#else
+    static int reserved = -2;
+    if (reserved != -2) {
+        return reserved;
+    }
+    std::fflush(stdout);
+    const int dupFd = ::dup(STDOUT_FILENO);
+    if (dupFd < 0 || ::dup2(STDERR_FILENO, STDOUT_FILENO) < 0) {
+        reserved = -1;
+        return reserved;
+    }
+    reserved = dupFd;
+    return reserved;
+#endif
 }
 
 } // namespace Mcp

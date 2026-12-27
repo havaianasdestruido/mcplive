@@ -15,6 +15,10 @@ list(APPEND kdenlive_SRCS
     mcp/transport/mcplog.cpp
     mcp/transport/httptransport.cpp
     mcp/session/idregistry.cpp
+    mcp/tools/toolregistry.cpp
+    mcp/tools/readtools_project.cpp
+    mcp/tools/readtools_timeline.cpp
+    mcp/tools/readtools_media.cpp
 )
 
 set(kdenlive_SRCS ${kdenlive_SRCS} PARENT_SCOPE)

@@ -1,0 +1,21 @@
+{
+  "name": "logging/setLevel accepted (legacy)",
+  "description": "Legacy logging/setLevel with a valid syslog level is accepted and stored (PROTOCOL.md); result is an (empty) object. Modern era deprecates it, so only legacy is pinned.",
+  "steps": [
+    {
+      "note": "logging/setLevel warning",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 9,
+        "method": "logging/setLevel",
+        "params": {
+          "level": "warning"
+        }
+      },
+      "expect": {
+        "jsonrpc": "2.0",
+        "result": "$type:object"
+      }
+    }
+  ]
+}

@@ -1,0 +1,30 @@
+{
+  "name": "notifications/cancelled is not answered, server stays alive",
+  "description": "Cancellation notification (unknown requestId) produces no response (PROTOCOL.md: aceita e ignora; real cancellation is Phase 2+); a following ping proves the server kept serving.",
+  "steps": [
+    {
+      "note": "notifications/cancelled",
+      "send": {
+        "jsonrpc": "2.0",
+        "method": "notifications/cancelled",
+        "params": {
+          "requestId": 999,
+          "reason": "harness test"
+        }
+      },
+      "expect_none": true
+    },
+    {
+      "note": "ping after cancelled",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 16,
+        "method": "ping"
+      },
+      "expect": {
+        "jsonrpc": "2.0",
+        "result": "$type:object"
+      }
+    }
+  ]
+}

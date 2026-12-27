@@ -1,0 +1,30 @@
+{
+  "name": "tools/call timeline_get without project -> isError",
+  "description": "Read tool with no project open (harness launches kdenlive --mcp with no project argument) fails as a tool result isError:true with an actionable message mentioning the project, NOT a JSON-RPC error (PROTOCOL.md error rule).",
+  "steps": [
+    {
+      "note": "tools/call timeline_get",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 13,
+        "method": "tools/call",
+        "params": {
+          "name": "timeline_get",
+          "arguments": {}
+        }
+      },
+      "expect": {
+        "jsonrpc": "2.0",
+        "result": {
+          "isError": true,
+          "content": [
+            {
+              "type": "text",
+              "text": "$contains:project"
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

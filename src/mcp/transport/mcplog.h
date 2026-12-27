@@ -21,4 +21,17 @@ namespace Mcp {
  */
 void installStderrLogRedirect();
 
+/**
+ * @brief Reserve the real stdout for MCP and point fd 1 at stderr (POSIX).
+ *
+ * Qt logging is not the only stdout polluter: MLT/FFmpeg print directly
+ * (the avformat format/codec query dumps YAML to stdout, discovered when
+ * the render-presets tool first ran). Duplicating the original stdout and
+ * dup2()ing stderr over fd 1 makes every stray printf in any library land
+ * in the log instead of the protocol channel. Returns the reserved fd to
+ * hand to StdioTransport::setOutputFd(), or -1 on Windows/failure (caller
+ * then keeps plain stdout). Call once, before Core/MLT initialization.
+ */
+int reserveStdoutForMcp();
+
 } // namespace Mcp

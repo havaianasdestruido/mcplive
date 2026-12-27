@@ -12,6 +12,7 @@
 #include <QTcpSocket>
 #include <QTimer>
 #include <QUrl>
+#include <QUuid>
 
 namespace {
 
@@ -26,6 +27,51 @@ const int kMaxHeaders = 100;
 const int kMaxConnections = 32;
 const int kRequestTimeoutMs = 30 * 1000;
 const int kResponseTimeoutMs = 300 * 1000;
+// Bound on live legacy sessions. This is a single-user local endpoint and
+// the bearer token already gates access; the cap only stops an
+// authenticated-but-buggy client minting sessions forever. The oldest
+// session is evicted (its next request gets the spec's 404 and it
+// re-initializes).
+const int kMaxSessions = 64;
+
+// Revisions this server speaks, both eras. An MCP-Protocol-Version header
+// naming anything else is refused with 400 instead of being silently
+// misinterpreted.
+bool isSupportedProtocolVersion(const QByteArray &version)
+{
+    return version == "2025-03-26" || version == "2025-06-18" || version == "2025-11-25"
+        || version == "2026-07-28";
+}
+
+// Extra response headers come from the integrator, but a stray CR/LF in a
+// name or value would split the response (header injection into our own
+// framing). Names must be HTTP tokens; values must not carry controls.
+bool isValidExtraHeader(const QByteArray &name, const QByteArray &value)
+{
+    if (name.isEmpty() || value.size() > 4096) {
+        return false;
+    }
+    for (const char c : name) {
+        const bool token = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+            || QByteArray("!#$%&'*+-.^_`|~").contains(c);
+        if (!token) {
+            return false;
+        }
+    }
+    for (const char c : value) {
+        const unsigned char u = static_cast<unsigned char>(c);
+        if ((u < 0x20 && c != '\t') || u == 0x7f) {
+            return false;
+        }
+    }
+    // Framing/cache headers are owned by the transport, and so are the
+    // MCP session/version headers: only the transport may announce a
+    // session id (it is what later validation checks) or echo a protocol
+    // version.
+    const QByteArray lower = name.toLower();
+    return lower != "content-length" && lower != "content-type" && lower != "connection"
+        && lower != "cache-control" && lower != "mcp-session-id" && lower != "mcp-protocol-version";
+}
 
 bool isLoopbackName(const QByteArray &host)
 {
@@ -157,6 +203,7 @@ bool HttpTransport::listen(quint16 port, const QString &bearerToken)
         return false;
     }
     m_bearerToken = bearerToken.toUtf8();
+    m_sessions.clear();
     return true;
 }
 
@@ -168,6 +215,7 @@ void HttpTransport::close()
         dropConnection(socket);
     }
     m_pending.clear();
+    m_sessions.clear();
     m_bearerToken.clear();
 }
 
@@ -290,7 +338,8 @@ bool HttpTransport::processBuffer(QTcpSocket *socket, Connection &connection)
             // refuse instead of guessing which one wins.
             if (connection.headers.contains(name) && (name == "host" || name == "origin" || name == "authorization"
                                                       || name == "content-length" || name == "content-type"
-                                                      || name == "transfer-encoding")) {
+                                                      || name == "transfer-encoding" || name == "mcp-session-id"
+                                                      || name == "mcp-protocol-version")) {
                 sendError(socket, 400, "Bad Request", "duplicate header: " + name);
                 return true;
             }
@@ -332,15 +381,45 @@ bool HttpTransport::processBuffer(QTcpSocket *socket, Connection &connection)
         return true;
     }
 
+    // Legacy session bookkeeping, decided here because it depends on the
+    // JSON-RPC method in the body. The transport owns this so the Server
+    // stays transport-agnostic (stdio has no sessions).
+    const QJsonObject message = document.object();
+    const QByteArray sessionHeader = connection.headers.value("mcp-session-id").trimmed();
+    Pending pending;
+    pending.socket = socket;
+    pending.protocolVersion = connection.headers.value("mcp-protocol-version").trimmed();
+    if (message.value(QStringLiteral("method")).toString() == QStringLiteral("initialize")) {
+        // Mint a session for this initialize. It is only announced (and
+        // kept) if the integrator answers with a result, not an error:
+        // see sendResponse(). A stale session id on the initialize itself
+        // is ignored: re-initializing after a 404 is exactly how a client
+        // recovers, and it may still be carrying the dead id.
+        pending.newSessionId = QUuid::createUuid().toString(QUuid::WithoutBraces).toUtf8();
+        m_sessions.append(pending.newSessionId);
+        while (m_sessions.size() > kMaxSessions) {
+            m_sessions.removeFirst();
+        }
+    } else if (!sessionHeader.isEmpty() && !m_sessions.contains(sessionHeader)) {
+        // Unknown or terminated session: spec says 404, and the client
+        // must start over with a fresh initialize.
+        sendError(socket, 404, "Not Found", "unknown or terminated Mcp-Session-Id; send a new initialize request");
+        return true;
+    }
+    // No session header on a non-initialize request is accepted: the
+    // modern era is stateless and never initializes. Authentication is
+    // the bearer token either way; the session id is correlation, not a
+    // credential.
+
     const quint64 requestId = m_nextRequestId++;
     connection.requestId = requestId;
     connection.awaitingResponse = true;
     connection.buffer.clear();
-    m_pending.insert(requestId, QPointer<QTcpSocket>(socket));
+    m_pending.insert(requestId, pending);
     connection.timer->start(kResponseTimeoutMs);
     // Last action: the integrator may answer synchronously from the slot,
     // which drops this connection and invalidates the reference.
-    Q_EMIT messageReceived(document.object(), requestId);
+    Q_EMIT messageReceived(message, requestId);
     return true;
 }
 
@@ -372,17 +451,40 @@ bool HttpTransport::validateHeaders(QTcpSocket *socket, Connection &connection)
         return false;
     }
 
-    if (connection.method != "POST") {
-        // Modern MCP over HTTP is POST-only: no standalone SSE stream (GET)
-        // and no session to terminate (DELETE). SSE responses to a POST are
-        // a later phase; see dev-docs/mcp/spike-http-transport.md.
-        sendError(socket, 405, "Method Not Allowed", "only POST is supported on this endpoint", "Allow: POST\r\n");
+    if (headers.contains("mcp-protocol-version")
+        && !isSupportedProtocolVersion(headers.value("mcp-protocol-version").trimmed())) {
+        sendError(socket, 400, "Bad Request",
+                  "unsupported MCP-Protocol-Version; supported: 2025-03-26, 2025-06-18, 2025-11-25, 2026-07-28");
         return false;
     }
 
     const QByteArray path = connection.target.split('?').first();
     if (path != "/mcp" && path != "/") {
         sendError(socket, 404, "Not Found", "the MCP endpoint is /mcp");
+        return false;
+    }
+
+    if (connection.method == "DELETE") {
+        // Legacy session termination. Answered here, never dispatched:
+        // the Server has no session concept.
+        const QByteArray sessionHeader = headers.value("mcp-session-id").trimmed();
+        if (sessionHeader.isEmpty()) {
+            sendError(socket, 400, "Bad Request", "DELETE requires an Mcp-Session-Id header");
+            return false;
+        }
+        if (!m_sessions.removeOne(sessionHeader)) {
+            sendError(socket, 404, "Not Found", "unknown or terminated Mcp-Session-Id");
+            return false;
+        }
+        writeResponse(socket, 202, "Accepted", QByteArray());
+        return false;
+    }
+    if (connection.method != "POST") {
+        // GET would open the standalone SSE stream; that is a later phase
+        // (see dev-docs/mcp/spike-http-transport.md). Everything else is
+        // simply not part of Streamable HTTP.
+        sendError(socket, 405, "Method Not Allowed", "only POST (and DELETE to end a session) is supported on this endpoint",
+                  "Allow: POST, DELETE\r\n");
         return false;
     }
 
@@ -423,23 +525,59 @@ bool HttpTransport::validateHeaders(QTcpSocket *socket, Connection &connection)
 
 void HttpTransport::sendResponse(quint64 requestId, const QJsonObject &message)
 {
-    QHash<quint64, QPointer<QTcpSocket>>::iterator it = m_pending.find(requestId);
+    sendResponse(requestId, message, QList<QPair<QByteArray, QByteArray>>());
+}
+
+void HttpTransport::sendResponse(quint64 requestId, const QJsonObject &message,
+                                 const QList<QPair<QByteArray, QByteArray>> &extraHeaders)
+{
+    QHash<quint64, Pending>::iterator it = m_pending.find(requestId);
     if (it == m_pending.end()) {
         qWarning("Mcp::HttpTransport: response for unknown request %llu ignored",
                  static_cast<unsigned long long>(requestId));
         return;
     }
-    QTcpSocket *socket = it.value().data();
+    const Pending pending = it.value();
     m_pending.erase(it);
+
+    // Transport-owned headers for this response. A minted session is
+    // announced only on a successful initialize result; on a JSON-RPC
+    // error (or an empty/notification answer) the session is discarded
+    // silently so a failed handshake leaves nothing behind.
+    QByteArray owned;
+    QList<QByteArray> ownedNames;
+    if (!pending.newSessionId.isEmpty()) {
+        if (!message.isEmpty() && !message.contains(QStringLiteral("error"))) {
+            owned += "Mcp-Session-Id: " + pending.newSessionId + "\r\n";
+            ownedNames.append("mcp-session-id");
+        } else {
+            m_sessions.removeOne(pending.newSessionId);
+        }
+    }
+    if (!pending.protocolVersion.isEmpty()) {
+        owned += "MCP-Protocol-Version: " + pending.protocolVersion + "\r\n";
+        ownedNames.append("mcp-protocol-version");
+    }
+    for (const QPair<QByteArray, QByteArray> &header : extraHeaders) {
+        if (!isValidExtraHeader(header.first, header.second)
+            || ownedNames.contains(header.first.toLower())) {
+            qWarning("Mcp::HttpTransport: dropped invalid or transport-owned extra response header");
+            continue;
+        }
+        owned += header.first + ": " + header.second.trimmed() + "\r\n";
+        ownedNames.append(header.first.toLower());
+    }
+
+    QTcpSocket *socket = pending.socket.data();
     if (!socket) {
         return; // Client went away while the handler was working.
     }
     if (message.isEmpty()) {
         // Convention: empty object = JSON-RPC notification, no reply body.
-        writeResponse(socket, 202, "Accepted", QByteArray());
+        writeResponse(socket, 202, "Accepted", QByteArray(), owned);
         return;
     }
-    writeResponse(socket, 200, "OK", QJsonDocument(message).toJson(QJsonDocument::Compact));
+    writeResponse(socket, 200, "OK", QJsonDocument(message).toJson(QJsonDocument::Compact), owned);
 }
 
 void HttpTransport::sendError(QTcpSocket *socket, int status, const QByteArray &reason, const QByteArray &detail,
@@ -489,9 +627,14 @@ void HttpTransport::dropConnection(QTcpSocket *socket)
         m_connections.erase(it);
     }
     // Any pending request on this socket can no longer be answered.
-    QHash<quint64, QPointer<QTcpSocket>>::iterator pending = m_pending.begin();
+    QHash<quint64, Pending>::iterator pending = m_pending.begin();
     while (pending != m_pending.end()) {
-        if (pending.value().data() == socket) {
+        if (pending.value().socket.data() == socket) {
+            // A session minted for an initialize that never got its
+            // response was never announced: do not leave it live.
+            if (!pending.value().newSessionId.isEmpty()) {
+                m_sessions.removeOne(pending.value().newSessionId);
+            }
             pending = m_pending.erase(pending);
         } else {
             ++pending;

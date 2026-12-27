@@ -1,0 +1,60 @@
+{
+  "name": "completion/complete returns no values",
+  "description": "Completion endpoint exists in Phase 1 with empty values and total 0 (PROTOCOL.md), for both ref kinds; real completions come with prompts/templates later.",
+  "steps": [
+    {
+      "note": "completion ref/prompt",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "completion/complete",
+        "params": {
+          "ref": {
+            "type": "ref/prompt",
+            "name": "no_such_prompt"
+          },
+          "argument": {
+            "name": "x",
+            "value": ""
+          }
+        }
+      },
+      "expect": {
+        "jsonrpc": "2.0",
+        "result": {
+          "completion": {
+            "values": "$empty_array",
+            "total": 0
+          }
+        }
+      }
+    },
+    {
+      "note": "completion ref/resource",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8,
+        "method": "completion/complete",
+        "params": {
+          "ref": {
+            "type": "ref/resource",
+            "uri": "mcplive://project/info"
+          },
+          "argument": {
+            "name": "x",
+            "value": "a"
+          }
+        }
+      },
+      "expect": {
+        "jsonrpc": "2.0",
+        "result": {
+          "completion": {
+            "values": "$empty_array",
+            "total": 0
+          }
+        }
+      }
+    }
+  ]
+}

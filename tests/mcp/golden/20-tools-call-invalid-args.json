@@ -1,0 +1,58 @@
+{
+  "name": "tools/call invalid arguments -> isError acionável",
+  "description": "Argument validation failures are tool results isError:true naming the offending argument so the model can self-correct: enum violation (project action) and unknown argument (app_status additionalProperties:false). Not JSON-RPC errors.",
+  "steps": [
+    {
+      "note": "project action bogus",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 14,
+        "method": "tools/call",
+        "params": {
+          "name": "project",
+          "arguments": {
+            "action": "bogus"
+          }
+        }
+      },
+      "expect": {
+        "jsonrpc": "2.0",
+        "result": {
+          "isError": true,
+          "content": [
+            {
+              "type": "text",
+              "text": "$contains:action"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "note": "app_status unknown argument",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 15,
+        "method": "tools/call",
+        "params": {
+          "name": "app_status",
+          "arguments": {
+            "bogus": 1
+          }
+        }
+      },
+      "expect": {
+        "jsonrpc": "2.0",
+        "result": {
+          "isError": true,
+          "content": [
+            {
+              "type": "text",
+              "text": "$contains:bogus"
+            }
+          ]
+        }
+      }
+    }
+  ]
+}
