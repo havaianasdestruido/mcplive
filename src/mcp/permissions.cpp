@@ -19,6 +19,9 @@
 #include <QRandomGenerator>
 #include <QStringList>
 
+#include <KConfigGroup>
+#include <KSharedConfig>
+
 namespace
 {
 
@@ -377,10 +380,24 @@ QJsonObject summarizeArgs(const QJsonObject &args)
 namespace Mcp
 {
 
-PermissionMode permissionMode()
+namespace
 {
-    const QString value = qEnvironmentVariable("MCPLIVE_MCP_PERMISSIONS").trimmed().toLower();
-    if (value.isEmpty() || value == QStringLiteral("edit")) {
+
+std::optional<PermissionMode> &modeOverride()
+{
+    static std::optional<PermissionMode> overrideMode;
+    return overrideMode;
+}
+
+// Parse a mode string from env/setting. Empty means "not configured"
+// (nullopt); a non-empty unrecognized value fails closed to ReadOnly.
+std::optional<PermissionMode> parsePermissionMode(const QString &rawValue, const char *source)
+{
+    const QString value = rawValue.trimmed().toLower();
+    if (value.isEmpty()) {
+        return std::nullopt;
+    }
+    if (value == QStringLiteral("edit")) {
         return PermissionMode::Edit;
     }
     if (value == QStringLiteral("read-only") || value == QStringLiteral("readonly")
@@ -392,12 +409,61 @@ PermissionMode permissionMode()
     }
     // Fail closed: a typo in the mode must never widen access.
     static QString lastWarned;
-    if (lastWarned != value) {
-        lastWarned = value;
-        qWarning("mcplive MCP: unknown MCPLIVE_MCP_PERMISSIONS value '%s'; falling back to read-only",
-                 qPrintable(value));
+    const QString warningKey = QString::fromLatin1(source) + QLatin1Char(':') + value;
+    if (lastWarned != warningKey) {
+        lastWarned = warningKey;
+        qWarning("mcplive MCP: unknown permission mode '%s' from %s; falling back to read-only",
+                 qPrintable(value), source);
     }
     return PermissionMode::ReadOnly;
+}
+
+} // namespace
+
+namespace
+{
+thread_local bool g_elicitationConfirmed = false;
+} // namespace
+
+bool elicitationConfirmedForCurrentCall()
+{
+    return g_elicitationConfirmed;
+}
+
+void setElicitationConfirmedForCurrentCall(bool confirmed)
+{
+    g_elicitationConfirmed = confirmed;
+}
+
+void setPermissionModeOverride(std::optional<PermissionMode> mode)
+{
+    QMutexLocker locker(&stateMutex());
+    modeOverride() = mode;
+}
+
+PermissionMode permissionMode()
+{
+    // 1. Environment (headless/CI) always wins.
+    if (const auto fromEnv = parsePermissionMode(qEnvironmentVariable("MCPLIVE_MCP_PERMISSIONS"),
+                                                 "MCPLIVE_MCP_PERMISSIONS")) {
+        return *fromEnv;
+    }
+    // 2. In-process override (GUI menu toggle).
+    {
+        QMutexLocker locker(&stateMutex());
+        if (modeOverride().has_value()) {
+            return *modeOverride();
+        }
+    }
+    // 3. Persisted GUI setting: KConfig group "mcp", entry
+    //    "mcpPermissionMode" (A3 defines the kcfg entry / writes it).
+    const KConfigGroup group(KSharedConfig::openConfig(), QStringLiteral("mcp"));
+    if (const auto fromSetting = parsePermissionMode(group.readEntry(QStringLiteral("mcpPermissionMode"), QString()),
+                                                     "the mcpPermissionMode setting")) {
+        return *fromSetting;
+    }
+    // 4. Headless default.
+    return PermissionMode::Edit;
 }
 
 QString permissionModeName(PermissionMode mode)
@@ -441,6 +507,40 @@ bool pathAllowed(const QString &path, bool write)
 QString issueConfirmToken(const QString &tool, const QJsonObject &summary)
 {
     return mintToken(tool, QByteArray(), summary);
+}
+
+namespace
+{
+ConfirmationHook &confirmationHook()
+{
+    static ConfirmationHook hook;
+    return hook;
+}
+} // namespace
+
+void setConfirmationHook(ConfirmationHook hook)
+{
+    confirmationHook() = std::move(hook);
+}
+
+bool confirmationWouldBeRequired(const QString &tool, const QJsonObject &args)
+{
+    if (permissionMode() == PermissionMode::ReadOnly) {
+        return false; // refused as permission_denied; never elicit for it
+    }
+    const QString action = args.value(QStringLiteral("action")).toString();
+    if (isReadTool(tool, action) || !isDestructive(tool, action, args)) {
+        return false;
+    }
+    if (args.value(QStringLiteral("dry_run")).toBool(false)) {
+        return false; // a dry run mutates nothing; never ask the user
+    }
+    return args.value(QStringLiteral("confirm_token")).toString().isEmpty();
+}
+
+QJsonObject confirmationSummary(const QJsonObject &args)
+{
+    return summarizeArgs(args);
 }
 
 bool checkPermission(const QString &tool, const QJsonObject &args, ToolResult &error)
@@ -490,6 +590,26 @@ bool checkPermission(const QString &tool, const QJsonObject &args, ToolResult &e
 
     if (destructive) {
         const QString presented = args.value(QStringLiteral("confirm_token")).toString();
+        if (presented.isEmpty() && confirmationHook() && !args.value(QStringLiteral("dry_run")).toBool(false)) {
+            const QJsonObject summary = summarizeArgs(args);
+            const ConfirmationOutcome outcome = confirmationHook()(tool, args, summary);
+            if (outcome == ConfirmationOutcome::Confirmed) {
+                setElicitationConfirmedForCurrentCall(true);
+                return true;
+            }
+            if (outcome == ConfirmationOutcome::Declined) {
+                QJsonObject structured;
+                structured.insert(QStringLiteral("confirmation_declined"), true);
+                structured.insert(QStringLiteral("summary"), summary);
+                return refuse(QStringLiteral("confirmation_declined"),
+                              QStringLiteral("Confirmation declined: the user did not approve the destructive "
+                                             "'%1' operation, so nothing was changed. Do not retry without "
+                                             "the user asking for it again.")
+                                  .arg(tool),
+                              structured);
+            }
+            // Unavailable: fall through to the confirm_token flow below.
+        }
         if (presented.isEmpty()) {
             // First call: issue the token plus the summary to show the
             // user. Nothing has been mutated.

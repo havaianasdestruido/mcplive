@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 mcplive contributors
 # SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
-"""Minimal mock MCP stdio server implementing the Phase 0+1 contract.
+"""Minimal mock MCP stdio server implementing the Phase 0-3 contract.
 
 This is NOT the product. It exists so harness.py can self-test today,
 before the C++ server (src/mcp/, agents A1/A2/A3) is built, and so the
@@ -28,6 +28,11 @@ Behaviour mirrors PROTOCOL.md "Comportamento mínimo do protocolo":
 - unknown method: -32601; invalid request: -32600;
   unparseable line: -32700 with id null.
 - legacy results have no resultType; modern results do.
+- Phase 3: app_status mode/clients/revision; resources/subscribe +
+  unsubscribe (legacy) and subscriptions/listen (modern) with
+  notifications/resources/updated on revision change; destructive
+  confirmation via elicitation/create when the client declared the
+  elicitation capability, confirm_token fallback otherwise.
 
 Logs go to stderr only. Stdout carries NDJSON JSON-RPC and nothing
 else -- the same discipline the real server must keep.
@@ -49,7 +54,7 @@ MODERN_VERSION = "2026-07-28"
 SERVER_INFO = {"name": "mcplive", "version": "0.1.0-mock"}
 CAPABILITIES = {
     "tools": {"listChanged": False},
-    "resources": {"subscribe": False, "listChanged": False},
+    "resources": {"subscribe": True, "listChanged": False},
     "prompts": {"listChanged": False},
     "completions": {},
     "logging": {},
@@ -73,9 +78,12 @@ APP_STATUS_TOOL = {
             "name": {"type": "string"},
             "version": {"type": "string"},
             "mode": {"type": "string"},
+            "clients": {"type": "integer"},
+            "revision": {"type": "integer"},
             "projectOpen": {"type": "boolean"},
         },
-        "required": ["name", "version", "mode", "projectOpen"],
+        "required": ["name", "version", "mode", "clients", "revision",
+                     "projectOpen"],
     },
     "annotations": {
         "readOnlyHint": True,
@@ -154,22 +162,29 @@ TOOLS = [
           {"action": _ACTION(["list", "add", "remove"]),
            "frame": {"type": "integer"}, **_MUTATION}, ["action"]),
     _tool("clip_insert", "Insert clip on timeline (mock).",
-          {"bin_id": {"type": "string"}, "track": {"type": "string"},
-           "frame": {"type": "integer"}, **_MUTATION},
-          ["bin_id", "track", "frame"]),
+          {"bin_id": {"type": "string"}, "track_id": {"type": "string"},
+           "frame": {"type": "integer"}, "mode": {"type": "string"},
+           "sequence_id": {"type": "string"}, **_MUTATION},
+          ["bin_id", "track_id", "frame"]),
     _tool("clip_move", "Move timeline clip (mock).",
-          {"id": {"type": "string"}, "frame": {"type": "integer"},
-           **_MUTATION}, ["id", "frame"]),
+          {"clip_id": {"type": "string"}, "frame": {"type": "integer"},
+           "track_id": {"type": "string"}, "mode": {"type": "string"},
+           "sequence_id": {"type": "string"}, **_MUTATION},
+          ["clip_id", "frame"]),
     _tool("clip_trim", "Trim timeline clip (mock).",
-          {"id": {"type": "string"}, "in_frame": {"type": "integer"},
-           "out_frame": {"type": "integer"}, **_MUTATION}, ["id"]),
+          {"clip_id": {"type": "string"}, "in_frame": {"type": "integer"},
+           "out_frame": {"type": "integer"}, **_MUTATION}, ["clip_id"]),
     _tool("clip_split", "Split timeline clip (mock).",
-          {"id": {"type": "string"}, "frame": {"type": "integer"},
-           **_MUTATION}, ["id", "frame"]),
+          {"clip_id": {"type": "string"}, "frame": {"type": "integer"},
+           **_MUTATION}, ["clip_id", "frame"]),
     _tool("clip_remove", "Remove timeline clip (mock, destructive).",
-          {"id": {"type": "string"}, **_MUTATION}, ["id"]),
+          {"clip_id": {"type": "string"}, **_MUTATION}, ["clip_id"]),
     _tool("clip_edit", "Edit clip properties (mock).",
-          {"id": {"type": "string"}, **_MUTATION}, ["id"]),
+          {"clip_id": {"type": "string"}, **_MUTATION}, ["clip_id"]),
+    _tool("snapshot", "Project snapshots (mock).",
+          {"action": _ACTION(["create", "list", "restore", "delete"]),
+           "label": {"type": "string"}, "id": {"type": "string"},
+           **_MUTATION}, ["action"]),
     _tool("timeline_batch", "Atomic batch of timeline operations (mock).",
           {"operations": {"type": "array"}, **_MUTATION}, ["operations"]),
 ]
@@ -196,7 +211,19 @@ RESOURCE_CONTENT = {
 
 # --- Phase 2 mock state: one fake project, revision, undo, tokens ---
 STATE = {"projectOpen": False, "revision": 0, "undo": [], "redo": [],
-         "sequences": [], "tokens": {}}
+         "sequences": [], "tokens": {}, "subscriptions": set(),
+         "elicitation": False, "clients": 1}
+PENDING_NOTIFICATIONS = []  # flushed after the current response
+MODE = os.environ.get("MCPLIVE_MCP_MODE", "headless")
+
+
+def notify_revision_changed():
+    for uri in sorted(STATE["subscriptions"]):
+        PENDING_NOTIFICATIONS.append({
+            "jsonrpc": "2.0",
+            "method": "notifications/resources/updated",
+            "params": {"uri": uri, "revision": STATE["revision"]},
+        })
 PERMISSIONS = os.environ.get("MCPLIVE_MCP_PERMISSIONS", "edit")
 DESTRUCTIVE = {("project", "close"), ("sequences", "delete"),
                ("bin_edit", "remove"), ("clip_remove", None),
@@ -224,8 +251,24 @@ def run_mutation(name, args, apply_fn, needs_project=True):
         return None, True, (f"no project is open; open a project before "
                             f"calling '{name}'")
     if _is_destructive(name, args) and not args.get("dry_run"):
+        if STATE["elicitation"] and not args.get("confirm_token"):
+            # Server->client elicitation; main loop performs the
+            # round-trip and re-enters with _elicitation_accepted set.
+            if not args.get("_elicitation_accepted"):
+                return ({"_elicitation_request": {
+                            "message": f"Confirm destructive operation "
+                                       f"'{name}' "
+                                       f"{args.get('action', '')}?",
+                            "requestedSchema": {
+                                "type": "object",
+                                "properties": {"confirm": {
+                                    "type": "boolean"}},
+                                "required": ["confirm"]}}},
+                        False, None)
         token = args.get("confirm_token")
-        if token not in STATE["tokens"]:
+        if args.get("_elicitation_accepted"):
+            pass  # human confirmed via elicitation; no token needed
+        elif token not in STATE["tokens"]:
             issued = uuid.uuid4().hex
             STATE["tokens"][issued] = (name, args.get("action"))
             return ({"confirmation_required": True,
@@ -236,7 +279,7 @@ def run_mutation(name, args, apply_fn, needs_project=True):
                     True, "confirmation_required: destructive operation; "
                           "repeat with confirm_token from "
                           "structuredContent")
-        del STATE["tokens"][token]
+        STATE["tokens"].pop(token, None)
     structured, problem = apply_fn(bool(args.get("dry_run")))
     if problem:
         return None, True, problem
@@ -245,6 +288,7 @@ def run_mutation(name, args, apply_fn, needs_project=True):
                       "revision": STATE["revision"]}
     else:
         STATE["revision"] += 1
+        notify_revision_changed()
         if name != "history":  # undo/redo move entries, not add them
             STATE["undo"].append(name)
             STATE["redo"] = []
@@ -409,7 +453,9 @@ def handle_write(name, args):
             return {"applied": 0 if dry else len(ops)}, None
         if name in ("clip_remove", "clip_move", "clip_trim",
                     "clip_split", "clip_edit", "bin_edit"):
-            return None, (f"stale_id: {args.get('id')!r} does not "
+            return None, (f"stale_id: "
+                          f"{args.get('clip_id') or args.get('id')!r} "
+                          f"does not "
                           f"resolve in this project; re-list with "
                           f"timeline_get/bin_list and retry")
         return {"tool": name, "action": action}, None
@@ -428,12 +474,20 @@ def handle(message):
     method = message["method"]
     params = message.get("params")
     modern = is_modern(params)
+    if modern and isinstance(params, dict):
+        meta = params.get("_meta") or {}
+        caps = meta.get("io.modelcontextprotocol/clientCapabilities")
+        if isinstance(caps, dict) and "elicitation" in caps:
+            STATE["elicitation"] = True
 
     if "id" not in message:  # notification: never answered
         return None
     request_id = message["id"]
 
     if method == "initialize":
+        caps = params.get("capabilities") if isinstance(params, dict) else None
+        STATE["elicitation"] = bool(
+            isinstance(caps, dict) and "elicitation" in caps)
         requested = params.get("protocolVersion") if isinstance(params, dict) else None
         negotiated = requested if requested in LEGACY_VERSIONS else LEGACY_VERSIONS[0]
         return result_response(request_id, {
@@ -472,14 +526,18 @@ def handle(message):
         if tool is None:
             return error_response(request_id, -32602,
                                   f"Unknown tool: {name}")
+        elicitation_accepted = args.pop("_elicitation_accepted", False)
         problem = validate_args(tool, args)
+        if elicitation_accepted:
+            args["_elicitation_accepted"] = True
         if problem:
             return tool_result(request_id, None, modern=modern,
                                is_error=True, error_text=problem)
         if name == "app_status":
             status = {"name": "mcplive",
                       "version": SERVER_INFO["version"],
-                      "mode": "mock",
+                      "mode": MODE,
+                      "clients": STATE["clients"],
                       "projectOpen": STATE["projectOpen"],
                       "revision": STATE["revision"],
                       "permissions": PERMISSIONS}
@@ -559,6 +617,33 @@ def handle(message):
         log(f"logging level set to {level}")
         return result_response(request_id, {}, modern=modern)
 
+    if method in ("resources/subscribe", "resources/unsubscribe",
+                  "subscriptions/listen"):
+        uris = []
+        if isinstance(params, dict):
+            if isinstance(params.get("uri"), str):
+                uris = [params["uri"]]
+            for key in ("uris", "resources"):
+                if isinstance(params.get(key), list):
+                    uris.extend(u for u in params[key]
+                                if isinstance(u, str))
+        known = {r["uri"] for r in RESOURCES}
+        unknown = [u for u in uris if u not in known]
+        if not uris or unknown:
+            return error_response(
+                request_id, -32602,
+                f"Invalid params: unknown resource uri(s) "
+                f"{unknown or uris}; subscribe to one of "
+                f"{sorted(known)}")
+        if method == "resources/unsubscribe":
+            STATE["subscriptions"].difference_update(uris)
+        else:
+            STATE["subscriptions"].update(uris)
+        return result_response(
+            request_id,
+            {"subscribed": sorted(STATE["subscriptions"])},
+            modern=modern)
+
     if method == "ping":
         if modern:  # removed in 2026-07-28
             return error_response(request_id, -32601,
@@ -587,11 +672,45 @@ def main(argv):
             sys.stdout.flush()
             continue
         response = handle(message)
+        # Elicitation round-trip: destructive call asked for human
+        # confirmation; send elicitation/create and read the client's
+        # response before answering the original request.
+        structured = ((response or {}).get("result") or {}).get(
+            "structuredContent") or {}
+        if "_elicitation_request" in structured:
+            sys.stdout.write(json.dumps({
+                "jsonrpc": "2.0", "id": "elicitation-1",
+                "method": "elicitation/create",
+                "params": structured["_elicitation_request"],
+            }) + "\n")
+            sys.stdout.flush()
+            accepted = False
+            for reply_line in sys.stdin:
+                try:
+                    reply = json.loads(reply_line)
+                except json.JSONDecodeError:
+                    continue
+                result = reply.get("result") or {}
+                accepted = result.get("action") == "accept" and \
+                    (result.get("content") or {}).get("confirm") is True
+                break
+            if accepted:
+                message["params"]["arguments"][
+                    "_elicitation_accepted"] = True
+                response = handle(message)
+            else:
+                response = tool_result(
+                    message.get("id"), None, is_error=True,
+                    error_text="confirmation declined via elicitation; "
+                               "nothing was changed")
         if response is None:
             continue
         if bad_id and "id" in response:
             response["id"] = "wrong-id"
         sys.stdout.write(json.dumps(response) + "\n")
+        while PENDING_NOTIFICATIONS:
+            sys.stdout.write(
+                json.dumps(PENDING_NOTIFICATIONS.pop(0)) + "\n")
         sys.stdout.flush()
     log("stdin EOF, exiting")
     return 0

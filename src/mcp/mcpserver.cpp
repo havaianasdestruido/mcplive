@@ -5,7 +5,12 @@
 
 #include "mcpserver.h"
 
+#include "permissions.h"
 #include "protocol/protocol.h"
+#if __has_include("notifications.h")
+#include "notifications.h"
+#define MCPLIVE_HAS_NOTIFICATIONS 1
+#endif
 
 #include <QByteArray>
 #include <QDebug>
@@ -171,6 +176,31 @@ QJsonObject toolCallResultJson(const Mcp::ToolResult &toolResult)
     return result;
 }
 
+bool elicitationEnabled()
+{
+    const QString value = qEnvironmentVariable("MCPLIVE_MCP_ELICITATION").trimmed().toLower();
+    return value != QStringLiteral("off") && value != QStringLiteral("token") && value != QStringLiteral("false");
+}
+
+int elicitationTimeoutMs()
+{
+    bool ok = false;
+    const int ms = qEnvironmentVariableIntValue("MCPLIVE_MCP_ELICITATION_TIMEOUT_MS", &ok);
+    return ok && ms > 0 ? qBound(1000, ms, 600000) : 120000;
+}
+
+QString pendingResponseKey(const QJsonValue &id)
+{
+    return QString::fromUtf8(QJsonDocument(QJsonArray{id}).toJson(QJsonDocument::Compact));
+}
+
+QString confirmationMessage(const QString &tool, const QJsonObject &summary)
+{
+    return QStringLiteral("mcplive wants to run the destructive operation '%1' with arguments %2. "
+                          "This cannot be undone by the agent alone (the editor undo history still applies). Approve?")
+        .arg(tool, QString::fromUtf8(QJsonDocument(summary).toJson(QJsonDocument::Compact)));
+}
+
 QString instructions()
 {
     return QStringLiteral("mcplive is a video editor. Call app_status first to confirm the connection "
@@ -220,6 +250,77 @@ QString Server::logLevel() const
     return m_logLevel;
 }
 
+void Server::setElicitationHandler(ElicitationHandler handler)
+{
+    m_elicitationHandler = std::move(handler);
+}
+
+void Server::setNotificationsClientId(quint64 clientId)
+{
+    m_notificationsClientId = clientId;
+}
+
+bool Server::clientSupportsElicitation() const
+{
+    return Protocol::clientDeclaresElicitation(m_clientCapabilities);
+}
+
+std::optional<QJsonObject> Server::takePendingResponse(const QJsonValue &id)
+{
+    const auto it = m_pendingResponses.find(pendingResponseKey(id));
+    if (it == m_pendingResponses.end()) {
+        return std::nullopt;
+    }
+    const QJsonObject response = it.value();
+    m_pendingResponses.erase(it);
+    return response;
+}
+
+ConfirmationOutcome Server::confirmViaElicitation(const QString &tool, const QJsonObject &args, const QJsonObject &summary)
+{
+    Q_UNUSED(args);
+    if (!m_elicitationHandler || m_elicitationInFlight) {
+        return ConfirmationOutcome::Unavailable;
+    }
+    const QString id = QStringLiteral("mcplive-elicit-%1").arg(m_nextServerRequestId++);
+    const QJsonObject request = Protocol::makeElicitationCreateRequest(id, confirmationMessage(tool, summary), summary);
+    m_elicitationInFlight = true;
+    std::optional<QJsonObject> response = m_elicitationHandler(request, elicitationTimeoutMs());
+    m_elicitationInFlight = false;
+    if (!response.has_value()) {
+        // The handler may have pumped the response through
+        // handleMessage() and left it in the pending table.
+        response = takePendingResponse(id);
+    }
+    if (!response.has_value()) {
+        qInfo("mcplive MCP: elicitation for '%s' timed out or disconnected; falling back to confirm_token",
+              qPrintable(tool));
+        return ConfirmationOutcome::Unavailable;
+    }
+    if (response->value(QStringLiteral("id")).toString() != id) {
+        qWarning("mcplive MCP: elicitation response id mismatch for '%s'; falling back to confirm_token",
+                 qPrintable(tool));
+        return ConfirmationOutcome::Unavailable;
+    }
+    if (response->contains(QStringLiteral("error"))) {
+        qInfo("mcplive MCP: client refused elicitation for '%s'; falling back to confirm_token", qPrintable(tool));
+        return ConfirmationOutcome::Unavailable;
+    }
+    const QJsonValue result = response->value(QStringLiteral("result"));
+    if (!result.isObject()) {
+        return ConfirmationOutcome::Unavailable;
+    }
+    switch (Protocol::parseElicitationResult(result.toObject())) {
+    case Protocol::ElicitationOutcome::Confirmed:
+        return ConfirmationOutcome::Confirmed;
+    case Protocol::ElicitationOutcome::Declined:
+        return ConfirmationOutcome::Declined;
+    case Protocol::ElicitationOutcome::Unavailable:
+        return ConfirmationOutcome::Unavailable;
+    }
+    return ConfirmationOutcome::Unavailable;
+}
+
 QJsonObject Server::appStatus() const
 {
     const QString effectiveVersion = !m_currentRequestedVersion.isEmpty() ? m_currentRequestedVersion : m_negotiatedProtocolVersion;
@@ -259,6 +360,19 @@ std::optional<QJsonObject> Server::handleMessage(const QJsonObject &message)
     const QJsonValue jsonrpc = message.value(QStringLiteral("jsonrpc"));
     const QJsonValue methodValue = message.value(QStringLiteral("method"));
 
+    // Responses to server->client requests (legacy elicitation/create)
+    // carry an id and result/error but no method. Correlate by id into
+    // the pending table for the elicitation wait; never answer them.
+    if (jsonrpc.isString() && jsonrpc.toString() == QStringLiteral("2.0") && !methodValue.isString() && hasId
+        && isValidId(id)
+        && (message.contains(QStringLiteral("result")) != message.contains(QStringLiteral("error")))) {
+        if (m_pendingResponses.size() >= 64) {
+            m_pendingResponses.erase(m_pendingResponses.begin());
+        }
+        m_pendingResponses.insert(pendingResponseKey(id), message);
+        return std::nullopt;
+    }
+
     // Structural validation first: a message that is not JSON-RPC 2.0 gets
     // -32600 even when it carries no id, because it cannot be told apart
     // from a malformed request. Well-formed notifications (below) are the
@@ -295,6 +409,11 @@ std::optional<QJsonObject> Server::handleMessage(const QJsonObject &message)
                 }
                 reason = params.value(QStringLiteral("reason")).toString();
             }
+#ifdef MCPLIVE_HAS_NOTIFICATIONS
+            if (Notifications::handleCancelled(m_notificationsClientId, message)) {
+                return std::nullopt; // ended a subscriptions/listen
+            }
+#endif
             qInfo("mcplive MCP: notifications/cancelled for request %s (%s); nothing in flight to cancel",
                   qPrintable(requestId.isEmpty() ? QStringLiteral("<unknown>") : requestId),
                   qPrintable(reason.isEmpty() ? QStringLiteral("no reason given") : reason));
@@ -344,6 +463,7 @@ std::optional<QJsonObject> Server::handleMessage(const QJsonObject &message)
         const QString requested = versionValue.toString();
         m_negotiatedProtocolVersion = legacyProtocolVersions().contains(requested) ? requested : legacyProtocolVersions().first();
         m_initialized = false;
+        m_clientCapabilities = capabilitiesValue.isObject() ? capabilitiesValue.toObject() : QJsonObject();
 
         QJsonObject result;
         result.insert(QStringLiteral("protocolVersion"), m_negotiatedProtocolVersion);
@@ -414,11 +534,84 @@ std::optional<QJsonObject> Server::handleMessage(const QJsonObject &message)
             }
             arguments = argumentsValue.toObject();
         }
+        // Modern MRTR confirmation: a destructive call from a client
+        // that declared elicitation is answered input_required instead
+        // of executing; the client retries with inputResponses +
+        // requestState. Without the capability (or with
+        // MCPLIVE_MCP_ELICITATION=off) the confirm_token flow inside
+        // checkPermission is untouched.
+        if (modern && elicitationEnabled() && clientDeclaresElicitation(modernClientCapabilities(message))
+            && m_registry.findTool(name) != nullptr && confirmationWouldBeRequired(name, arguments)) {
+            const QJsonObject summary = confirmationSummary(arguments);
+            const QJsonValue inputResponsesValue = params.value(QStringLiteral("inputResponses"));
+            const QJsonObject inputResponses = inputResponsesValue.isObject() ? inputResponsesValue.toObject() : QJsonObject();
+            if (inputResponses.contains(confirmationInputKey())) {
+                const QString state = params.value(QStringLiteral("requestState")).toString();
+                if (!verifyRequestState(state, name, arguments)) {
+                    return makeErrorResponse(id, ErrorInvalidParams,
+                                             QStringLiteral("Invalid params: requestState is missing, expired or does "
+                                                            "not match this call. Re-issue the destructive call "
+                                                            "without inputResponses to start confirmation again."));
+                }
+                const QJsonValue answer = inputResponses.value(confirmationInputKey());
+                const ElicitationOutcome outcome =
+                    answer.isObject() ? parseElicitationResult(answer.toObject()) : ElicitationOutcome::Unavailable;
+                if (outcome == ElicitationOutcome::Declined) {
+                    QJsonObject structured;
+                    structured.insert(QStringLiteral("code"), QStringLiteral("confirmation_declined"));
+                    structured.insert(QStringLiteral("confirmation_declined"), true);
+                    structured.insert(QStringLiteral("tool"), name);
+                    structured.insert(QStringLiteral("summary"), summary);
+                    return makeResultResponse(
+                        id,
+                        toolCallResultJson(ToolResult::error(
+                            QStringLiteral("Confirmation declined: the user did not approve the destructive '%1' "
+                                           "operation, so nothing was changed. Do not retry without the user "
+                                           "asking for it again.")
+                                .arg(name),
+                            structured)),
+                        modern);
+                }
+                if (outcome == ElicitationOutcome::Confirmed) {
+                    // Consent proven by the verified requestState; hand
+                    // the gate a tool-bound token so the rest of the
+                    // permission flow (paths, audit) runs unchanged.
+                    arguments.insert(QStringLiteral("confirm_token"), issueConfirmToken(name, summary));
+                } else {
+                    // Malformed answer: re-request rather than guess.
+                    return makeResultResponse(id,
+                                              makeInputRequiredResult(confirmationMessage(name, summary), summary,
+                                                                      mintRequestState(name, arguments)),
+                                              modern);
+                }
+            } else {
+                return makeResultResponse(id,
+                                          makeInputRequiredResult(confirmationMessage(name, summary), summary,
+                                                                  mintRequestState(name, arguments)),
+                                          modern);
+            }
+        }
+
         // Argument validation is the registry's job and comes back as an
         // isError tool result the model can read and self-correct; only
         // an unknown tool is a protocol error.
         m_currentRequestedVersion = requestedVersion;
+        // Legacy elicitation: install the confirmation hook for this
+        // dispatch only. Dispatch is serial on the main thread, so the
+        // process-wide hook cannot leak into another client's call
+        // except through the elicitation wait's message pumping, which
+        // m_elicitationInFlight guards.
+        const bool legacyElicitation = !modern && elicitationEnabled() && m_elicitationHandler
+            && clientDeclaresElicitation(m_clientCapabilities) && !m_elicitationInFlight;
+        if (legacyElicitation) {
+            setConfirmationHook([this](const QString &tool, const QJsonObject &args, const QJsonObject &summary) {
+                return confirmViaElicitation(tool, args, summary);
+            });
+        }
         const std::optional<ToolResult> toolResult = m_registry.callTool(name, arguments);
+        if (legacyElicitation) {
+            setConfirmationHook(ConfirmationHook());
+        }
         m_currentRequestedVersion.clear();
         if (!toolResult.has_value()) {
             QJsonObject data;
@@ -549,6 +742,31 @@ std::optional<QJsonObject> Server::handleMessage(const QJsonObject &message)
         // not emit log notifications yet.
         m_logLevel = levelValue.toString();
         return makeResultResponse(id, QJsonObject(), modern);
+    }
+
+    if (method == QStringLiteral("subscriptions/listen") || method == QStringLiteral("resources/subscribe")
+        || method == QStringLiteral("resources/unsubscribe")) {
+#ifdef MCPLIVE_HAS_NOTIFICATIONS
+        // A5 contract: full message in, full response out (nullopt for
+        // an accepted subscriptions/listen, which stays open). Era
+        // mismatches and unregistered clients are answered there.
+        if (method == QStringLiteral("subscriptions/listen")) {
+            return Notifications::handleListen(m_notificationsClientId, message);
+        }
+        if (method == QStringLiteral("resources/subscribe")) {
+            return Notifications::handleSubscribe(m_notificationsClientId, message);
+        }
+        return Notifications::handleUnsubscribe(m_notificationsClientId, message);
+#else
+        // notifications.h (A5) not in this build yet: honest stub, the
+        // dispatch shape is final. Integration picks the real handler
+        // up via __has_include with no further server changes.
+        QJsonObject data;
+        data.insert(QStringLiteral("method"), method);
+        return makeErrorResponse(id, ErrorMethodNotFound,
+                                 QStringLiteral("Method not found: %1 (notifications layer not in this build).").arg(method),
+                                 data);
+#endif
     }
 
     QJsonObject data;

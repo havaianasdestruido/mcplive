@@ -5,9 +5,12 @@
 
 #pragma once
 
+#include "permissions.h"
 #include "tools/toolregistry.h"
 
+#include <QHash>
 #include <QJsonObject>
+#include <QJsonValue>
 #include <QObject>
 #include <QString>
 
@@ -79,9 +82,48 @@ public:
     /** Level last set via logging/setLevel ("info" until changed). */
     QString logLevel() const;
 
+    /**
+     * Legacy elicitation transport (Phase 3). When a legacy client
+     * declared the elicitation capability in initialize and a handler
+     * is installed, destructive tool calls without a confirm_token ask
+     * the user via a server->client elicitation/create request instead
+     * of minting a token. The handler receives the full request message
+     * and must deliver it to the client (transport sendMessage) and
+     * wait up to @p timeoutMs for the response, pumping incoming
+     * messages through handleMessage() meanwhile (responses are stored
+     * for takePendingResponse(); other requests dispatch normally).
+     * Return the client's response message, or std::nullopt on
+     * timeout/disconnect -- the confirmation then falls back to the
+     * Phase 2 confirm_token flow. Without a handler, elicitation is
+     * never attempted. Modern clients use MRTR instead and need no
+     * handler. MCPLIVE_MCP_ELICITATION=off disables both eras.
+     */
+    using ElicitationHandler = std::function<std::optional<QJsonObject>(const QJsonObject &request, int timeoutMs)>;
+    void setElicitationHandler(ElicitationHandler handler);
+
+    /** True when this session's client declared elicitation support
+     * (legacy: initialize capabilities; modern: per-request _meta,
+     * so this reflects the last modern request seen). */
+    bool clientSupportsElicitation() const;
+
+    /** Notifications client id (Phase 3, Mcp::Notifications): the host
+     * registers this session's bidirectional channel via
+     * Notifications::registerClient(send) and passes the id here so
+     * resources/subscribe|unsubscribe and subscriptions/listen dispatch
+     * to the right client. 0 (default) = unregistered; those methods
+     * then answer -32601 explicitly instead of dropping notifications. */
+    void setNotificationsClientId(quint64 clientId);
+
+    /** Response previously received for a server->client request id
+     * (see setElicitationHandler), removed from the pending table. */
+    std::optional<QJsonObject> takePendingResponse(const QJsonValue &id);
+
 private:
     // Builds the app_status payload for the request being dispatched.
     QJsonObject appStatus() const;
+    // Legacy elicitation round-trip for one destructive call; the
+    // ConfirmationHook installed around tools/call dispatch.
+    ConfirmationOutcome confirmViaElicitation(const QString &tool, const QJsonObject &args, const QJsonObject &summary);
 
     ToolRegistry m_registry;
     std::function<QJsonObject()> m_appStatusProvider;
@@ -94,6 +136,17 @@ private:
     QString m_currentRequestedVersion;
     QString m_logLevel = QStringLiteral("info");
     bool m_initialized = false;
+    // Legacy client capabilities from initialize (elicitation gate).
+    QJsonObject m_clientCapabilities;
+    ElicitationHandler m_elicitationHandler;
+    // Responses to server->client requests, keyed by serialized id,
+    // awaiting takePendingResponse(). Bounded; see handleMessage().
+    QHash<QString, QJsonObject> m_pendingResponses;
+    quint64 m_nextServerRequestId = 1;
+    // Reentrancy guard: while an elicitation wait pumps messages, a
+    // nested destructive call must not start a second elicitation.
+    bool m_elicitationInFlight = false;
+    quint64 m_notificationsClientId = 0;
 };
 
 } // namespace Mcp

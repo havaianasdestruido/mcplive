@@ -16,6 +16,7 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 // Required for MacOS definition of MLT_LC_NAME
 #include "lib/localeHandling.h"
 #ifdef BUILD_MCP
+#include "mcp/mcpbridge.h"
 #include "mcp/mcpheadless.h"
 #include "mcp/transport/mcplog.h"
 #endif
@@ -224,7 +225,7 @@ int main(int argc, char *argv[])
 {
     int result = EXIT_SUCCESS;
 #ifdef BUILD_MCP
-    // In --mcp mode stdout is the MCP protocol channel, so divert Qt/KF/MLT
+    // In --mcp/--mcp-bridge mode stdout is the MCP protocol channel, so divert Qt/KF/MLT
     // logging to stderr as early as possible, before the QApplication and
     // the command line parser exist. Scan of the raw argv (exact --mcp, or
     // --mcp-http with its value attached or separate); the options
@@ -232,7 +233,7 @@ int main(int argc, char *argv[])
     // does not use stdout as a protocol channel, but gets the same redirect
     // so MCP logs always land on stderr.
     for (int i = 1; i < argc; ++i) {
-        if (qstrcmp(argv[i], "--mcp") == 0 || qstrcmp(argv[i], "--mcp-http") == 0 || qstrncmp(argv[i], "--mcp-http=", 11) == 0) {
+        if (qstrcmp(argv[i], "--mcp") == 0 || qstrcmp(argv[i], "--mcp-bridge") == 0 || qstrcmp(argv[i], "--mcp-http") == 0 || qstrncmp(argv[i], "--mcp-http=", 11) == 0) {
             Mcp::installStderrLogRedirect();
             break;
         }
@@ -410,8 +411,8 @@ int main(int argc, char *argv[])
     parser.addOption(verifyOption);
 
     // MCP server mode. Registered even when built without MCP support so
-    // that --mcp/--mcp-http fail with a clear message instead of "unknown
-    // option".
+    // that --mcp/--mcp-http/--mcp-bridge fail with a clear message instead
+    // of "unknown option".
     QCommandLineOption mcpOption(QStringLiteral("mcp"),
                                  i18n("Run as an MCP (Model Context Protocol) server over stdio. An optional project file may be given as positional argument."));
     parser.addOption(mcpOption);
@@ -421,6 +422,10 @@ int main(int argc, char *argv[])
              "Without --mcp, HTTP is the only transport and the server runs until SIGINT/SIGTERM."),
         QStringLiteral("port"));
     parser.addOption(mcpHttpOption);
+    QCommandLineOption mcpBridgeOption(QStringLiteral("mcp-bridge"),
+                                       i18n("Bridge stdio to the MCP server of the running GUI instance (requires MCP enabled in the editor settings). "
+                                            "Exits with an error when no GUI instance is found; never opens a window."));
+    parser.addOption(mcpBridgeOption);
 
     parser.addPositionalArgument(QStringLiteral("file"), i18n("Kdenlive document to open."));
     parser.addPositionalArgument(QStringLiteral("rendering"), i18n("Output file for rendered video."));
@@ -428,6 +433,25 @@ int main(int argc, char *argv[])
     // Parse command line
     parser.process(app);
     aboutData.processCommandLine(&parser);
+
+    if (parser.isSet(mcpBridgeOption)) {
+#ifdef BUILD_MCP
+        // stdio <-> GUI bridge shim; mutually exclusive with the headless
+        // server modes and takes no project argument (the GUI owns it).
+        if (parser.isSet(mcpOption) || parser.isSet(mcpHttpOption)) {
+            fprintf(stderr, "--mcp-bridge cannot be combined with --mcp/--mcp-http.\n");
+            return EXIT_FAILURE;
+        }
+        if (!parser.positionalArguments().isEmpty()) {
+            fprintf(stderr, "--mcp-bridge takes no positional arguments (the running GUI owns the project).\n");
+            return EXIT_FAILURE;
+        }
+        return Mcp::runBridge();
+#else
+        fprintf(stderr, "This build has no MCP support (built with BUILD_MCP=OFF); --mcp-bridge is unavailable.\n");
+        return EXIT_FAILURE;
+#endif
+    }
 
     if (parser.isSet(mcpOption) || parser.isSet(mcpHttpOption)) {
 #ifdef BUILD_MCP
@@ -455,7 +479,7 @@ int main(int argc, char *argv[])
         }
         return Mcp::runHeadless(mcpOptions);
 #else
-        fprintf(stderr, "This build has no MCP support (built with BUILD_MCP=OFF); --mcp/--mcp-http are unavailable.\n");
+        fprintf(stderr, "This build has no MCP support (built with BUILD_MCP=OFF); --mcp/--mcp-http/--mcp-bridge are unavailable.\n");
         return EXIT_FAILURE;
 #endif
     }

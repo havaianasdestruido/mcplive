@@ -821,3 +821,161 @@ TEST_CASE("MCP permissions helpers", "[MCP][Phase2][Permissions]")
     }
 }
 #endif
+
+// ---------------------------------------------------------------------------
+// Phase 3 contract tests: discovery / local socket / notifications.
+// Guarded by __has_include so this file builds before A6/A1/A5 land and
+// exercises the real headers once they do. Only Core-free surface:
+// discovery file round-trip + permissions, token generation, local
+// socket auth handshake, subscribe dispatch through the Server.
+// ---------------------------------------------------------------------------
+#if __has_include("mcp/discovery.h")
+#include "mcp/discovery.h"
+
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QTemporaryDir>
+
+TEST_CASE("MCP discovery file round-trip", "[MCP][Phase3][Discovery]")
+{
+    QTemporaryDir runtimeDir;
+    REQUIRE(runtimeDir.isValid());
+    qputenv("XDG_RUNTIME_DIR", runtimeDir.path().toUtf8());
+
+    SECTION("tokens are non-empty and distinct")
+    {
+        const QString a = Mcp::generateToken();
+        const QString b = Mcp::generateToken();
+        CHECK_FALSE(a.isEmpty());
+        CHECK(a != b);
+    }
+    SECTION("write/read/remove with 0600 permissions")
+    {
+        Mcp::DiscoveryInfo info;
+        info.socketName = QStringLiteral("mcplive-mcp-test");
+        info.token = Mcp::generateToken();
+        info.pid = 4242;
+        QString error;
+        REQUIRE(Mcp::writeDiscoveryFile(info, &error));
+        const QString path = Mcp::discoveryFilePath();
+        CHECK(path.startsWith(runtimeDir.path()));
+        const QFileDevice::Permissions perms = QFileInfo(path).permissions();
+        // Owner-only: the token inside is the GUI session credential.
+        CHECK_FALSE(perms.testFlag(QFileDevice::ReadGroup));
+        CHECK_FALSE(perms.testFlag(QFileDevice::ReadOther));
+        const auto readBack = Mcp::readDiscoveryFile();
+        REQUIRE(readBack.has_value());
+        CHECK(readBack->socketName == info.socketName);
+        CHECK(readBack->token == info.token);
+        CHECK(readBack->pid == info.pid);
+        Mcp::removeDiscoveryFile();
+        CHECK_FALSE(Mcp::readDiscoveryFile().has_value());
+    }
+    qunsetenv("XDG_RUNTIME_DIR");
+}
+#endif
+
+#if __has_include("mcp/transport/localsockettransport.h")
+#include "mcp/transport/localsockettransport.h"
+
+#include <QCoreApplication>
+#include <QElapsedTimer>
+#include <QLocalSocket>
+
+namespace {
+// Pump the event loop until pred() or timeout; mcptest has no QtTest.
+bool pumpUntil(const std::function<bool()> &pred, int timeoutMs = 3000)
+{
+    QElapsedTimer timer;
+    timer.start();
+    while (!pred() && timer.elapsed() < timeoutMs) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+    }
+    return pred();
+}
+} // namespace
+
+TEST_CASE("MCP local socket transport auth", "[MCP][Phase3][LocalSocket]")
+{
+    const QString socketName = QStringLiteral("mcplive-mcp-test-%1").arg(QCoreApplication::applicationPid());
+    const QString token = QStringLiteral("test-token-0123456789abcdef");
+    Mcp::LocalSocketTransport transport;
+    QString error;
+    REQUIRE(transport.listen(socketName, token, &error));
+    CHECK(transport.isListening());
+    CHECK(transport.clientCount() == 0);
+
+    SECTION("wrong token is disconnected, no message delivered")
+    {
+        bool delivered = false;
+        QObject::connect(&transport, &Mcp::LocalSocketTransport::messageReceived, &transport,
+                         [&delivered](quint64, const QJsonObject &) { delivered = true; });
+        QLocalSocket client;
+        client.connectToServer(socketName);
+        REQUIRE(pumpUntil([&client] { return client.state() == QLocalSocket::ConnectedState; }));
+        client.write("{\"mcplive_auth\":\"wrong\"}\n");
+        client.flush();
+        CHECK(pumpUntil([&client] { return client.state() == QLocalSocket::UnconnectedState; }));
+        CHECK_FALSE(delivered);
+        CHECK(transport.clientCount() == 0);
+    }
+    SECTION("right token handshakes and NDJSON flows both ways")
+    {
+        quint64 seenClient = 0;
+        QJsonObject seenMessage;
+        QObject::connect(&transport, &Mcp::LocalSocketTransport::messageReceived, &transport,
+                         [&seenClient, &seenMessage](quint64 clientId, const QJsonObject &message) {
+                             seenClient = clientId;
+                             seenMessage = message;
+                         });
+        QLocalSocket client;
+        client.connectToServer(socketName);
+        REQUIRE(pumpUntil([&client] { return client.state() == QLocalSocket::ConnectedState; }));
+        client.write(QByteArray("{\"mcplive_auth\":\"") + token.toUtf8() + "\"}\n");
+        client.flush();
+        REQUIRE(pumpUntil([&client] { return client.canReadLine(); }));
+        CHECK(client.readLine().contains("ok"));
+        CHECK(transport.clientCount() == 1);
+        client.write("{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"ping\"}\n");
+        client.flush();
+        REQUIRE(pumpUntil([&seenMessage] { return !seenMessage.isEmpty(); }));
+        CHECK(seenMessage.value(QStringLiteral("method")).toString() == QStringLiteral("ping"));
+        QJsonObject reply;
+        reply.insert(QStringLiteral("jsonrpc"), QStringLiteral("2.0"));
+        reply.insert(QStringLiteral("id"), 7);
+        reply.insert(QStringLiteral("result"), QJsonObject());
+        transport.sendMessage(seenClient, reply);
+        REQUIRE(pumpUntil([&client] { return client.canReadLine(); }));
+        CHECK(client.readLine().contains("\"id\":7"));
+        transport.disconnectAll();
+        CHECK(pumpUntil([&transport] { return transport.clientCount() == 0; }));
+    }
+    transport.close();
+    CHECK_FALSE(transport.isListening());
+}
+#endif
+
+#if __has_include("mcp/notifications.h")
+#include "mcp/notifications.h"
+TEST_CASE("MCP notifications subscribe dispatch", "[MCP][Phase3][Notifications]")
+{
+    // Dispatch contract (A5): subscribe/unsubscribe answer a result,
+    // unknown uri is -32602 naming the uri. Exercised through the
+    // Server so A4's wiring is covered too; if dispatch is not wired
+    // yet this fails loudly instead of silently passing.
+    Mcp::Server server;
+    const quint64 notifId = Mcp::Notifications::registerClient([](const QJsonObject &) {});
+    server.setNotificationsClientId(notifId);
+    QJsonObject params;
+    params.insert(QStringLiteral("uri"), QStringLiteral("mcplive://project/info"));
+    const QJsonObject result = resultOf(server.handleMessage(makeRequest(QStringLiteral("resources/subscribe"), params)));
+    CHECK((result.isEmpty() || result.contains(QStringLiteral("subscribed"))));
+    const QJsonObject unsub = resultOf(server.handleMessage(makeRequest(QStringLiteral("resources/unsubscribe"), params, 2)));
+    CHECK((unsub.isEmpty() || unsub.contains(QStringLiteral("subscribed"))));
+    QJsonObject badParams;
+    badParams.insert(QStringLiteral("uri"), QStringLiteral("mcplive://nope"));
+    const QJsonObject error = errorOf(server.handleMessage(makeRequest(QStringLiteral("resources/subscribe"), badParams, 3)));
+    CHECK(error.value(QStringLiteral("code")).toInt() == -32002); // legacy resource-not-found
+}
+#endif

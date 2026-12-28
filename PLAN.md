@@ -367,12 +367,12 @@ Estimativas em semanas de uma pessoa focada (com ajuda de agentes, menos; são o
 - [x] Permissões `read-only`/`edit`/`full`, allowed-roots, auditoria com redação, `confirm_token` de uso único vinculado aos args. Gap modern da Fase 1 fechado (`_meta`, status HTTP 400/404, `-32020`).
 - **Aceite:** completo ✅ — timeline montada do zero headless (new → importar → inserir → split → undo → redo → inserir → save_as → close → reabrir, 6 clips/55 frames); harness golden 30/30, `mcptest` 510 assertions, `ctest` 41/42 (só `titlertest` upstream), conformance baseline verde nas duas revisões.
 
-### Fase 3 — Ao vivo na GUI (1–2 sem)
-- [ ] Listener `QLocalServer` opt-in + token + setting + ação de menu + indicador de cliente conectado com desconectar.
-- [ ] `kdenlive --mcp-bridge` (shim stdio → socket) com erro claro sem GUI.
-- [ ] Elicitation para confirmações (MRTR + legacy) e modo de permissão escolhido na GUI.
-- [ ] Notificações de mudança de resource quando o humano edita (`subscriptions/listen` / `resources/updated`).
-- **Aceite:** agente edita a janela aberta, humano vê e desfaz com Ctrl+Z; corrida humano×agente devolve `revision_conflict` em vez de corromper; MCP desligado por padrão e sem listener nenhum nesse estado.
+### Fase 3 — Ao vivo na GUI (1–2 sem) — **concluída em 27/12/2026** (aceite visual manual pendente)
+- [x] Listener `QLocalServer` opt-in + token + setting + ação de menu + indicador de cliente conectado com desconectar. Desligado por padrão, sem listener nesse estado.
+- [x] `kdenlive --mcp-bridge` (shim stdio → socket, discovery 0600) com erro claro sem GUI (provado: exit 1 com instrução).
+- [x] Elicitation para confirmações (MRTR modern + `elicitation/create` legacy, fallback confirm_token) e modo de permissão persistido (env > override GUI > setting > edit).
+- [x] Notificações de mudança quando humano ou agente edita (`subscriptions/listen` modern + `resources/subscribe` legacy, debounce 150 ms). Corrida: `revision_conflict` acionável, fila serial, reentrância entre clientes recusada com `busy`; buraco fechado: undo/redo agora passa pelo gate de permissão.
+- **Aceite:** harness 36/36, mcptest 558 assertions, ctest 41/42, conformance verde nas duas revisões. GUI offscreen no container trava no wizard de primeira execução do upstream, então "agente edita a janela aberta e humano desfaz com Ctrl+Z" fica como aceite manual documentado em `dev-docs/mcp/gui.md`.
 
 ### Fase 4 — Efeitos, títulos, legendas, áudio (2–3 sem)
 - [ ] `effect_edit`, `transition_edit`, `keyframes` sobre catálogo validado; atalhos transform/cor.

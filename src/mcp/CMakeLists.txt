@@ -11,6 +11,12 @@ list(APPEND kdenlive_SRCS
     mcp/mcpserver.cpp
     mcp/protocol/protocol.cpp
     mcp/mcpheadless.cpp
+    mcp/mcpserverfactory.cpp
+    mcp/mcpgui.cpp
+    mcp/notifications.cpp
+    mcp/mcpbridge.cpp
+    mcp/discovery.cpp
+    mcp/transport/localsockettransport.cpp
     mcp/transport/stdiotransport.cpp
     mcp/transport/mcplog.cpp
     mcp/transport/httptransport.cpp

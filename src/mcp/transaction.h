@@ -48,9 +48,16 @@ namespace Mcp {
  * @p fn runs without a macro; rollback is then @p fn's own responsibility
  * (it must not leave a half-open document behind on error).
  *
- * Nested runMutation (a batch tool calling other mutations) joins the
- * outer macro instead of starting a new one; only the outermost call
- * checks permissions/revision and performs rollback.
+ * Serial queue / human-agent race (Phase 3): all transports dispatch on
+ * the main thread, so calls are naturally serial -- EXCEPT reentrancy:
+ * a mutation that pumps the event loop (bin_import waiting for clip
+ * loading) lets a second client's message dispatch inside the first
+ * mutation's macro. That used to silently join the macro, skipping the
+ * permission/revision gates and making rollback undo the other client.
+ * Now a reentrant runMutation fails fast with a retryable
+ * {code:"busy", current_revision} error and mutates nothing; the client
+ * retries after the in-flight call returns. Intentional nesting (a
+ * batch tool calling other mutations) must use runMutationNested().
  *
  * Main thread only, like every tool handler.
  */
@@ -67,5 +74,37 @@ ToolResult runMutation(const QString &name, const QJsonObject &args, const std::
  * The result is a closed object schema (additionalProperties:false).
  */
 QJsonObject mutationArgsSchema(QJsonObject properties, QJsonArray required);
+
+/** @brief Explicitly nested mutation: joins the outer macro (batch tools).
+ * The outer call already checked permissions/revision and owns rollback. */
+ToolResult runMutationNested(const QString &name, const QJsonObject &args, const std::function<ToolResult(bool dryRun)> &fn);
+
+/** @brief history undo/redo through the same gates as every mutation.
+ * Undo/redo mutate the document, so they must not bypass permission
+ * (read-only clients), expected_revision (human/agent race) or audit.
+ * dry_run describes the step without taking it. @p action is
+ * "undo" or "redo". Result: {action,label,canUndo,canRedo,revision}. */
+ToolResult runUndoStep(const QString &action, const QJsonObject &args);
+
+/** @brief True while a mutation is executing (app_status / busy checks). */
+bool mutationInProgress();
+
+/** @brief App mode for app_status: "headless" (default) or "gui".
+ * The GUI host (Phase 3) calls setAppMode("gui") when it starts serving;
+ * headless keeps the default. */
+void setAppMode(const QString &mode);
+QString appMode();
+
+/** @brief Connected MCP client count for app_status. Transports that
+ * accept multiple clients (local socket GUI server) call these on
+ * connect/disconnect; stdio/HTTP headless may leave it at 0/1. */
+void noteClientConnected();
+void noteClientDisconnected();
+int connectedClients();
+
+/** @brief Fields every app_status provider should merge in:
+ * {mode, clients, revision, mutation_in_progress}. Providers keep
+ * owning version/projectOpen/projectPath. */
+QJsonObject appStatusFields();
 
 } // namespace Mcp

@@ -32,6 +32,13 @@ freezing incidental fields:
   "$contains:<text>": string containing <text>, case-insensitive (for
   actionable error messages that must name the offending argument).
 
+Phase 3 steps: {"expect_notification": {...}} waits for a server
+notification subset-matching the pattern (other messages are stashed
+for later steps, so notification/response order does not matter);
+{"expect_server_request": {...}, "respond": {"result": {...}}} waits
+for a server->client request (elicitation/create), checks it, and
+answers it with the request's id.
+
 Python 3 standard library only. See README.md for usage.
 """
 
@@ -270,6 +277,49 @@ class Server:
             if message is not None:
                 return message
 
+    def recv_until(self, predicate, timeout):
+        """Wait for a message matching predicate; stash the rest in
+        _pending (in arrival order) for later recv() calls. Used for
+        notifications / server requests whose order relative to the
+        tool response is not pinned by the contract."""
+        deadline = time.monotonic() + timeout
+        stash = []
+        try:
+            while True:
+                # Check already-stashed messages first.
+                for index, message in enumerate(list(self._pending)):
+                    if predicate(message):
+                        del self._pending[index]
+                        return message
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise ServerError(
+                        f"timed out after {timeout:.1f}s waiting for a "
+                        f"matching server message")
+                try:
+                    raw = self._queue.get(timeout=remaining)
+                except queue.Empty:
+                    raise ServerError(
+                        f"timed out after {timeout:.1f}s waiting for a "
+                        f"matching server message") from None
+                if raw is None:
+                    self._queue.put(None)
+                    raise ServerError(
+                        f"server closed stdout (exit code "
+                        f"{self.proc.poll()}) while waiting for a "
+                        f"matching server message")
+                message = self._classify(raw)
+                if message is None:
+                    continue
+                if predicate(message):
+                    return message
+                stash.append(message)
+        finally:
+            # Preserve arrival order ahead of anything already pending
+            # that we did not consume... pending was checked first, so
+            # stashed messages are newer: append them at the back.
+            self._pending.extend(stash)
+
     def recv_none(self, window=EXPECT_NONE_WINDOW):
         """Assert the server stays silent. Returns the offending
         message if it answered anyway (stashed for the next recv)."""
@@ -357,6 +407,36 @@ def run_case(server, case, default_timeout, verbose=False):
     for index, step in enumerate(case.get("steps", []), start=1):
         label = step.get("note") or f"step {index}"
         timeout = step.get("timeout", default_timeout)
+        if "expect_notification" in step or "expect_server_request" in step:
+            pattern = step.get("expect_notification") or \
+                step.get("expect_server_request")
+            want_method = pattern.get("method")
+            def _matches(message, _method=want_method):
+                return message.get("method") == _method and \
+                    not subset_mismatches(pattern, message)
+            try:
+                actual = server.recv_until(_matches, timeout)
+            except ServerError as exc:
+                failures.append(f"{label}: {exc}")
+                break
+            if verbose:
+                print(f"    <- {json.dumps(actual)}")
+            if "expect_server_request" in step:
+                if "id" not in actual:
+                    failures.append(
+                        f"{label}: server request without id: "
+                        f"{json.dumps(actual)}")
+                    break
+                reply = {"jsonrpc": "2.0", "id": actual["id"]}
+                reply.update(step.get("respond", {"result": {}}))
+                if verbose:
+                    print(f"    -> {json.dumps(reply)}")
+                try:
+                    server.send(reply)
+                except ServerError as exc:
+                    failures.append(f"{label}: {exc}")
+                    break
+            continue
         try:
             if "send_raw" in step:
                 if verbose:

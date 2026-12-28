@@ -1,0 +1,132 @@
+{
+  "name": "resources/subscribe + updated notification (legacy)",
+  "description": "Phase 3: legacy subscribe to mcplive://project/info; a mutation bumps the revision and the server pushes notifications/resources/updated for the subscribed uri. Notification/response order is not pinned.",
+  "restart": true,
+  "steps": [
+    {
+      "note": "initialize",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 43,
+        "method": "initialize",
+        "params": {
+          "protocolVersion": "2025-11-25",
+          "capabilities": {},
+          "clientInfo": {
+            "name": "mcplive-harness",
+            "version": "0.1.0"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "protocolVersion": "2025-11-25"
+        }
+      }
+    },
+    {
+      "note": "project new",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 44,
+        "method": "tools/call",
+        "params": {
+          "name": "project",
+          "arguments": {
+            "action": "new"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      }
+    },
+    {
+      "note": "subscribe",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 45,
+        "method": "resources/subscribe",
+        "params": {
+          "uri": "mcplive://project/info"
+        }
+      },
+      "expect": {
+        "result": "$type:object"
+      }
+    },
+    {
+      "note": "mutation bumps revision",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 46,
+        "method": "tools/call",
+        "params": {
+          "name": "guides",
+          "arguments": {
+            "action": "add",
+            "frame": 10
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      }
+    },
+    {
+      "note": "updated notification",
+      "expect_notification": {
+        "method": "notifications/resources/updated",
+        "params": {
+          "uri": "mcplive://project/info"
+        }
+      }
+    },
+    {
+      "note": "unsubscribe",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 47,
+        "method": "resources/unsubscribe",
+        "params": {
+          "uri": "mcplive://project/info"
+        }
+      },
+      "expect": {
+        "result": "$type:object"
+      }
+    },
+    {
+      "note": "mutation after unsubscribe",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 48,
+        "method": "tools/call",
+        "params": {
+          "name": "guides",
+          "arguments": {
+            "action": "add",
+            "frame": 20
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      }
+    },
+    {
+      "note": "no more notifications",
+      "send": {
+        "jsonrpc": "2.0",
+        "method": "notifications/initialized"
+      },
+      "expect_none": true
+    }
+  ]
+}

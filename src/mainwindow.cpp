@@ -33,6 +33,9 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include "jobs/transcodetask.h"
 #include "kddocksetup.h"
 #include "kdenlivesettings.h"
+#ifdef BUILD_MCP
+#include "mcp/mcpgui.h"
+#endif
 #include "keysequencehandler.h"
 #include "layouts/layoutmanagement.h"
 #include "library/librarywidget.h"
@@ -216,6 +219,11 @@ void MainWindow::init()
     fr->setLineWidth(1);
     ctnLay->addWidget(fr);
     setupActions();
+#ifdef BUILD_MCP
+    // Live MCP server (opt-in, off by default): menu toggle + status
+    // indicator; auto-starts only when the user enabled it previously.
+    m_mcpGui = new Mcp::McpGuiController(this, actionCollection());
+#endif
     auto *layoutManager = new LayoutManagement(this);
     connect(pCore.get(), &Core::loadLayoutById, layoutManager, &LayoutManagement::slotLoadLayoutById, Qt::DirectConnection);
     connect(pCore.get(), &Core::loadLayoutFromData, layoutManager, &LayoutManagement::slotLoadLayoutFromData, Qt::DirectConnection);
@@ -828,6 +836,10 @@ void MainWindow::loadContainerActions()
 
 MainWindow::~MainWindow()
 {
+#ifdef BUILD_MCP
+    delete m_mcpGui; // stops listener, removes discovery file
+    m_mcpGui = nullptr;
+#endif
     disconnect(qApp, &QApplication::focusChanged, this, &MainWindow::updateDeleteAction);
     QObject::disconnect(m_deleteActionStateConnection);
     pCore->prepareShutdown();

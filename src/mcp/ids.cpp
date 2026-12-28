@@ -8,6 +8,7 @@
 #include "core.h"
 #include "doc/docundostack.hpp"
 #include "doc/kdenlivedoc.h"
+#include "mcp/notifications.h"
 #include "mcp/tools/toolregistry.h"
 #include "assets/model/assetparametermodel.hpp"
 #include "timeline2/model/timelineitemmodel.hpp"
@@ -151,6 +152,10 @@ quint64 &revisionCounter()
 void bumpRevision()
 {
     ++revisionCounter();
+    // Phase 3: subscribed clients learn the document changed (human
+    // edit, agent edit, undo/redo, document switch, id minting).
+    // Debounced inside Notifications; no-op with no subscribers.
+    Notifications::notifyRevisionChanged(revisionCounter());
 }
 
 /** Hook the current document's undo stack exactly once per stack.

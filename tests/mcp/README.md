@@ -3,7 +3,7 @@ SPDX-FileCopyrightText: 2026 mcplive contributors
 SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 -->
 
-# MCP protocol harness (Phase 0+1+2)
+# MCP protocol harness (Phase 0+1+2+3)
 
 Golden-case tests for the mcplive MCP stdio server. Python 3 standard
 library only — no pip, no build needed for the self-test.
@@ -47,6 +47,12 @@ sets `"restart": true` for a fresh connection):
 | `28-write-batch-atomic-failure` | invalid batch op → isError, nothing applied |
 | `29-tools-list-write` | Phase 2 write tools listed |
 | `30-write-stale-id` | unknown clip id → `stale_id` isError, re-list hint |
+| `31-app-status-mode-revision` | `app_status` mode/clients/revision + subscribe capability |
+| `32-subscriptions-legacy` | subscribe → mutation → `notifications/resources/updated`; unsubscribe stops it |
+| `33-subscriptions-listen-modern` | modern `subscriptions/listen` (`{uris:[...]}`) → updated notification |
+| `34-elicitation-fallback` | no elicitation capability → Phase 2 confirm_token flow |
+| `35-elicitation-accept` | elicitation capability → server `elicitation/create`, accept proceeds |
+| `36-revision-race` | same `expected_revision` twice: first wins, second `revision_conflict` |
 
 On top of the golden expectations, every run enforces:
 
@@ -113,9 +119,11 @@ flags of the installed version; the Inspector is not vendored here.)
 ## Files
 
 - `harness.py` — the runner (stdlib only).
-- `mock_server.py` — minimal reference implementation of the Phase 0+1+2
+- `mock_server.py` — minimal reference implementation of the Phase 0+1+2+3
   contract (read stubs, stateful write tools with dry_run/revision/
-  confirm_token/undo/batch semantics, resources, pagination), for
+  confirm_token/undo/batch semantics, resources, pagination,
+  subscriptions with updated notifications, elicitation/create
+  round-trip with confirm_token fallback), for
   self-testing before/without the C++ server. Supports
   `--pollute` / `--bad-id` negative-test modes. Not the product.
 - `selftest.py` — harness vs. mock, positive and negative.
@@ -123,7 +131,11 @@ flags of the installed version; the Inspector is not vendored here.)
   `expect` (subset) or `expect_none`, optional `restart`, `timeout`,
   per-case `env` (implies restart), and step `capture`
   (`{"token": "result.structuredContent.confirm_token"}`) spent later
-  as `"$capture:token"` in a send payload.
+  as `"$capture:token"` in a send payload. Phase 3 steps without
+  `send`: `expect_notification` (wait for a server notification,
+  order vs. the tool response unpinned) and `expect_server_request`
+  + `respond` (answer a server->client request such as
+  `elicitation/create` with its id).
 
 ## Adding a case
 

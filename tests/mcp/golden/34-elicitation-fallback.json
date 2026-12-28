@@ -1,0 +1,96 @@
+{
+  "name": "elicitation fallback to confirm_token (no client support)",
+  "description": "Phase 3: client without elicitation capability gets the Phase 2 confirm_token flow for destructive ops, unchanged. Legacy and modern both fall back; no server request is sent.",
+  "restart": true,
+  "steps": [
+    {
+      "note": "initialize without elicitation",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 52,
+        "method": "initialize",
+        "params": {
+          "protocolVersion": "2025-11-25",
+          "capabilities": {},
+          "clientInfo": {
+            "name": "mcplive-harness",
+            "version": "0.1.0"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "protocolVersion": "2025-11-25"
+        }
+      }
+    },
+    {
+      "note": "project new",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 53,
+        "method": "tools/call",
+        "params": {
+          "name": "project",
+          "arguments": {
+            "action": "new"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      }
+    },
+    {
+      "note": "close needs confirmation",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 54,
+        "method": "tools/call",
+        "params": {
+          "name": "project",
+          "arguments": {
+            "action": "close"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true,
+          "structuredContent": {
+            "confirmation_required": true,
+            "confirm_token": "$nonempty_string"
+          }
+        }
+      },
+      "capture": {
+        "token": "result.structuredContent.confirm_token"
+      }
+    },
+    {
+      "note": "close with token",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 55,
+        "method": "tools/call",
+        "params": {
+          "name": "project",
+          "arguments": {
+            "action": "close",
+            "confirm_token": "$capture:token"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "projectOpen": false
+          }
+        }
+      }
+    }
+  ]
+}

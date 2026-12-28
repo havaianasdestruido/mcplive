@@ -342,6 +342,9 @@
       <Separator/>
     </Menu>
     <Menu name="settings">
+      <Action name="mcp_toggle_server"/>
+      <Action name="mcp_disconnect_clients"/>
+      <Separator/>
       <Action name="manage_cache"/>
       <Action name="run_wizard"/>
       <Action name="reset_config"/>

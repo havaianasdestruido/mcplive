@@ -1,0 +1,96 @@
+{
+  "name": "elicitation/create confirmation accepted (legacy)",
+  "description": "Phase 3: client declaring elicitation capability receives a server->client elicitation/create request for a destructive op instead of a confirm_token; accepting proceeds, no token round-trip.",
+  "restart": true,
+  "steps": [
+    {
+      "note": "initialize with elicitation",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 56,
+        "method": "initialize",
+        "params": {
+          "protocolVersion": "2025-11-25",
+          "capabilities": {
+            "elicitation": {}
+          },
+          "clientInfo": {
+            "name": "mcplive-harness",
+            "version": "0.1.0"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "protocolVersion": "2025-11-25"
+        }
+      }
+    },
+    {
+      "note": "project new",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 57,
+        "method": "tools/call",
+        "params": {
+          "name": "project",
+          "arguments": {
+            "action": "new"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      }
+    },
+    {
+      "note": "close triggers elicitation",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 58,
+        "method": "tools/call",
+        "params": {
+          "name": "project",
+          "arguments": {
+            "action": "close"
+          }
+        }
+      }
+    },
+    {
+      "note": "server asks human",
+      "expect_server_request": {
+        "method": "elicitation/create",
+        "params": {
+          "message": "$contains:close"
+        }
+      },
+      "respond": {
+        "result": {
+          "action": "accept",
+          "content": {
+            "confirm": true
+          }
+        }
+      }
+    },
+    {
+      "note": "close proceeded",
+      "send": {
+        "jsonrpc": "2.0",
+        "method": "notifications/initialized"
+      },
+      "expect": {
+        "id": 58,
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "projectOpen": false
+          }
+        }
+      }
+    }
+  ]
+}

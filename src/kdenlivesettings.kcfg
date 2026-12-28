@@ -1709,4 +1709,14 @@
       <default>true</default>
     </entry>
     </group>
+  <group name="mcp">
+    <entry name="mcpEnabled" type="Bool">
+      <label>Serve the open project to MCP clients (mcplive) over a local socket. Opt-in, off by default.</label>
+      <default>false</default>
+    </entry>
+    <entry name="mcpPermissionMode" type="String">
+      <label>MCP permission mode: read-only, edit or full.</label>
+      <default>edit</default>
+    </entry>
+  </group>
 </kcfg>

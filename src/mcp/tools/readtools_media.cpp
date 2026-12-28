@@ -10,6 +10,7 @@
 #include "doc/docundostack.hpp"
 #include "effects/effectsrepository.hpp"
 #include "mcp/tools/toolregistry.h"
+#include "mcp/transaction.h"
 #include "renderpresets/renderpresetmodel.hpp"
 #include "renderpresets/renderpresetrepository.hpp"
 
@@ -441,8 +442,15 @@ ToolResult renderPresets(const QJsonObject &args)
 ToolResult historyList(const QJsonObject &args)
 {
     const QString action = args.value(QStringLiteral("action")).toString(QStringLiteral("list"));
+    if (action == QLatin1String("undo") || action == QLatin1String("redo")) {
+        // Undo/redo mutate: same permission/revision/audit gates as every
+        // write tool (Phase 3 race audit). Previously this lived in
+        // writetools_clips.cpp bypassing runMutation entirely, so a
+        // read-only client could undo the human's edits.
+        return runUndoStep(action, args);
+    }
     if (action != QLatin1String("list")) {
-        return ToolResult::error(QStringLiteral("Unknown history action \"%1\"; the only read action is \"list\".").arg(action));
+        return ToolResult::error(QStringLiteral("Unknown history action \"%1\"; use \"list\", \"undo\" or \"redo\".").arg(action));
     }
     const int offset = offsetFrom(args);
     if (offset < 0) {
@@ -538,15 +546,21 @@ void registerMediaReadTools(ToolRegistry &registry)
 
     registry.addTool(ToolDef{QStringLiteral("history"),
                              QStringLiteral("Undo history"),
-                             QStringLiteral("List the document undo stack (action \"list\", paginated): each entry's label and whether it "
-                                            "is applied or redoable, plus the current index and canUndo/canRedo. Read-only; does not "
-                                            "undo or redo anything."),
-                             objectSchema(QJsonObject{{QStringLiteral("action"),
-                                                       enumProp({QStringLiteral("list")}, QStringLiteral("Only \"list\" is supported."))},
-                                                      {QStringLiteral("limit"), limitProp()},
-                                                      {QStringLiteral("cursor"), cursorProp()}}),
+                             QStringLiteral("List the document undo stack (action \"list\", paginated), or step it with action "
+                                            "\"undo\"/\"redo\" -- the same stack as the GUI Ctrl+Z, each MCP mutation exactly one step. "
+                                            "Undo/redo are mutations: they respect the permission mode, accept dry_run and "
+                                            "expected_revision, and return the new revision."),
+                             mutationArgsSchema(QJsonObject{{QStringLiteral("action"),
+                                                             enumProp({QStringLiteral("list"), QStringLiteral("undo"), QStringLiteral("redo")},
+                                                                      QStringLiteral("list (default), undo or redo one step."))},
+                                                            {QStringLiteral("limit"), limitProp()},
+                                                            {QStringLiteral("cursor"), cursorProp()}},
+                                                QJsonArray{}),
                              QJsonObject{},
-                             readOnlyAnnotations(),
+                             QJsonObject{{QStringLiteral("readOnlyHint"), false},
+                                         {QStringLiteral("destructiveHint"), false},
+                                         {QStringLiteral("idempotentHint"), false},
+                                         {QStringLiteral("openWorldHint"), false}},
                              [](const QJsonObject &args) { return historyList(args); }});
 }
 

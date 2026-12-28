@@ -1,0 +1,55 @@
+{
+  "name": "app_status mode/clients/revision (Phase 3)",
+  "description": "Phase 3: app_status reports mode (gui|headless), connected clients and current state revision so agents can detect the human editing in the GUI. Values are type-pinned only: mode depends on how the server was launched.",
+  "restart": true,
+  "steps": [
+    {
+      "note": "initialize",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 41,
+        "method": "initialize",
+        "params": {
+          "protocolVersion": "2025-11-25",
+          "capabilities": {},
+          "clientInfo": {
+            "name": "mcplive-harness",
+            "version": "0.1.0"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "capabilities": {
+            "resources": {
+              "subscribe": true
+            }
+          }
+        }
+      }
+    },
+    {
+      "note": "app_status",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 42,
+        "method": "tools/call",
+        "params": {
+          "name": "app_status",
+          "arguments": {}
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "mode": "$type:string",
+            "clients": "$type:integer",
+            "revision": "$type:integer",
+            "projectOpen": "$type:boolean"
+          }
+        }
+      }
+    }
+  ]
+}

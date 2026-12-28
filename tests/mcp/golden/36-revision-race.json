@@ -1,0 +1,80 @@
+{
+  "name": "revision race -> revision_conflict (Phase 3)",
+  "description": "Phase 3 corrida: two mutations carrying the same expected_revision (agent vs human/agent); first wins, second gets revision_conflict and must re-read. Revision captured from project new.",
+  "restart": true,
+  "steps": [
+    {
+      "note": "project new captures revision",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 59,
+        "method": "tools/call",
+        "params": {
+          "name": "project",
+          "arguments": {
+            "action": "new"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "revision": "$type:integer"
+          }
+        }
+      },
+      "capture": {
+        "rev": "result.structuredContent.revision"
+      }
+    },
+    {
+      "note": "first writer wins",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 60,
+        "method": "tools/call",
+        "params": {
+          "name": "guides",
+          "arguments": {
+            "action": "add",
+            "frame": 10,
+            "expected_revision": "$capture:rev"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      }
+    },
+    {
+      "note": "second writer conflicts",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 61,
+        "method": "tools/call",
+        "params": {
+          "name": "guides",
+          "arguments": {
+            "action": "add",
+            "frame": 20,
+            "expected_revision": "$capture:rev"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true,
+          "content": [
+            {
+              "type": "text",
+              "text": "$contains:revision_conflict"
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

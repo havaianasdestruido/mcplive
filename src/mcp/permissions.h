@@ -10,6 +10,9 @@
 #include <QJsonObject>
 #include <QString>
 
+#include <functional>
+#include <optional>
+
 namespace Mcp
 {
 
@@ -64,6 +67,12 @@ namespace Mcp
 enum class PermissionMode { ReadOnly, Edit, Full };
 
 PermissionMode permissionMode();
+void setPermissionModeOverride(std::optional<PermissionMode> mode);
+// True while a destructive call the user just approved via elicitation
+// executes, so inner confirmation gates (discard unsaved changes,
+// overwrite) do not ask a second time for the same approval.
+bool elicitationConfirmedForCurrentCall();
+void setElicitationConfirmedForCurrentCall(bool confirmed);
 QString permissionModeName(PermissionMode mode);
 
 // Gate one tool call. Returns true when the call may proceed; on false
@@ -87,5 +96,28 @@ QString issueConfirmToken(const QString &tool, const QJsonObject &summary);
 
 // Append one audit record for a finished (or refused) tool call.
 void auditLog(const QString &tool, const QJsonObject &args, bool ok);
+
+// --- Elicitation hook (Phase 3) ------------------------------------------
+// When the client declared the elicitation capability, the Server
+// installs a confirmation hook for the duration of one tools/call
+// dispatch (dispatch is serial on the main thread). checkPermission
+// consults it for destructive calls that carry no confirm_token:
+// Confirmed lets the call proceed, Declined refuses it with
+// confirmation_declined (no token is minted -- the user said no), and
+// Unavailable falls back to the Phase 2 confirm_token flow unchanged.
+// A presented confirm_token always takes the token path, hook or not.
+enum class ConfirmationOutcome { Confirmed, Declined, Unavailable };
+using ConfirmationHook = std::function<ConfirmationOutcome(const QString &tool, const QJsonObject &args, const QJsonObject &summary)>;
+void setConfirmationHook(ConfirmationHook hook);
+
+// True when this call is destructive and would need confirmation
+// (destructive classification, no confirm_token presented, mode allows
+// mutations at all). The modern MRTR path in the Server uses this to
+// decide whether to answer input_required instead of executing.
+bool confirmationWouldBeRequired(const QString &tool, const QJsonObject &args);
+
+// Redacted argument summary shown to the user for confirmation (same
+// summarization as the audit log and the confirm_token flow).
+QJsonObject confirmationSummary(const QJsonObject &args);
 
 } // namespace Mcp

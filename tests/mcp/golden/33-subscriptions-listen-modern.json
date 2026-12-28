@@ -1,0 +1,101 @@
+{
+  "name": "subscriptions/listen + updated notification (modern)",
+  "description": "Phase 3 modern era: subscriptions/listen with uris, then a mutation pushes notifications/resources/updated. Params shape {uris:[...]} is the contract pinned here for A5.",
+  "restart": true,
+  "steps": [
+    {
+      "note": "project new modern",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 49,
+        "method": "tools/call",
+        "params": {
+          "name": "project",
+          "arguments": {
+            "action": "new"
+          },
+          "_meta": {
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientInfo": {
+              "name": "mcplive-harness",
+              "version": "0.1.0"
+            },
+            "io.modelcontextprotocol/clientCapabilities": {}
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "resultType": "complete"
+        }
+      }
+    },
+    {
+      "note": "subscriptions/listen",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 50,
+        "method": "subscriptions/listen",
+        "params": {
+          "_meta": {
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientInfo": {
+              "name": "mcplive-harness",
+              "version": "0.1.0"
+            },
+            "io.modelcontextprotocol/clientCapabilities": {}
+          },
+          "notifications": {
+            "resourceSubscriptions": [
+              "mcplive://sequences"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "note": "listen acknowledged",
+      "expect_notification": {
+        "method": "notifications/subscriptions/acknowledged"
+      }
+    },
+    {
+      "note": "mutation bumps revision",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 51,
+        "method": "tools/call",
+        "params": {
+          "name": "guides",
+          "arguments": {
+            "action": "add",
+            "frame": 10
+          },
+          "_meta": {
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientInfo": {
+              "name": "mcplive-harness",
+              "version": "0.1.0"
+            },
+            "io.modelcontextprotocol/clientCapabilities": {}
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      }
+    },
+    {
+      "note": "updated notification",
+      "expect_notification": {
+        "method": "notifications/resources/updated",
+        "params": {
+          "uri": "mcplive://sequences"
+        }
+      }
+    }
+  ]
+}

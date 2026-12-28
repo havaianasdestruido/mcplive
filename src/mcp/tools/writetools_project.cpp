@@ -101,7 +101,7 @@ QJsonObject missingMediaReport()
 
 bool hasConfirmToken(const QJsonObject &args)
 {
-    return !args.value(QStringLiteral("confirm_token")).toString().isEmpty();
+    return !args.value(QStringLiteral("confirm_token")).toString().isEmpty() || elicitationConfirmedForCurrentCall();
 }
 
 // Destructive gate: first call (no token) returns an error carrying a

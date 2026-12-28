@@ -55,6 +55,9 @@ class Render;
 class RenderWidget;
 class ScopeManager;
 class TimelineTabs;
+namespace Mcp {
+class McpGuiController;
+}
 class TimelineWidget;
 class TimelineContainer;
 class Transition;
@@ -294,6 +297,7 @@ private:
     TimelineMode::EditMode m_currentEditMode{TimelineMode::NormalEdit};
 
     TimelineTabs *m_timelineTabs{nullptr};
+    Mcp::McpGuiController *m_mcpGui{nullptr}; // live MCP server, opt-in (Phase 3)
     QVector<Bin *> m_binWidgets;
 
     KActionCategory *m_effectActions;

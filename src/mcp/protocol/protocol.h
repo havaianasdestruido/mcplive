@@ -91,6 +91,51 @@ QJsonObject makeResultResponse(const QJsonValue &id, const QJsonObject &result, 
 QJsonObject makeErrorResponse(const QJsonValue &id, int code, const QString &message,
                               const QJsonValue &data = QJsonValue(QJsonValue::Undefined));
 
+// --- Elicitation (destructive confirmation, Phase 3) ---------------------
+// Legacy era: the server sends an elicitation/create request to the
+// client and correlates the response by id. Modern era: MRTR -- the
+// tools/call result is resultType "input_required" carrying
+// inputRequests + an opaque requestState; the client retries the same
+// call with params.inputResponses + params.requestState echoed.
+// Clients without the elicitation capability never see either shape:
+// the Phase 2 confirm_token flow remains the fallback.
+
+// True when a client-capabilities object declares elicitation (the key
+// is present and an object; form/url sub-capabilities are not required
+// for the boolean confirmation form this server sends).
+bool clientDeclaresElicitation(const QJsonObject &clientCapabilities);
+// Client capabilities declared in a modern request's _meta
+// (io.modelcontextprotocol/clientCapabilities); empty object when absent.
+QJsonObject modernClientCapabilities(const QJsonObject &message);
+
+// Params for elicitation/create (legacy) and for the single MRTR
+// inputRequest (modern): a message plus a requestedSchema with one
+// required boolean "confirm" property.
+QJsonObject elicitationConfirmParams(const QString &message, const QJsonObject &summary);
+// Full legacy server->client elicitation/create request message.
+QJsonObject makeElicitationCreateRequest(const QJsonValue &id, const QString &message, const QJsonObject &summary);
+
+enum class ElicitationOutcome { Confirmed, Declined, Unavailable };
+// Parses an elicitation result object ({action, content?}): accept with
+// content.confirm == true confirms; decline/cancel (or accept without
+// confirm) declines; anything malformed is Unavailable so the caller
+// falls back to confirm_token instead of guessing.
+ElicitationOutcome parseElicitationResult(const QJsonObject &result);
+
+// Key of the single confirmation inputRequest/inputResponse pair.
+QString confirmationInputKey();
+// MRTR InputRequiredResult for a destructive confirmation: resultType
+// "input_required", inputRequests {<key>: {method: "elicitation/create",
+// params: elicitationConfirmParams(...)}} and the opaque requestState.
+QJsonObject makeInputRequiredResult(const QString &message, const QJsonObject &summary, const QString &requestState);
+
+// requestState mint/verify: opaque, tamper-evident (HMAC over a
+// per-process secret), bound to tool + canonical arguments + expiry.
+// verifyRequestState returns false for tampered, expired or
+// mismatched state; the caller rejects the retry instead of executing.
+QString mintRequestState(const QString &tool, const QJsonObject &arguments, int ttlSeconds = 300);
+bool verifyRequestState(const QString &state, const QString &tool, const QJsonObject &arguments);
+
 // The app_status tool definition, as returned by tools/list. The server
 // registers it in its ToolRegistry at construction; the definition lives
 // here so the Phase 0 shape stays pinned in one place.

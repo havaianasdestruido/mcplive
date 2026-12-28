@@ -8,14 +8,11 @@
 #include "core.h"
 #include "doc/kdenlivedoc.h"
 #include "mcp/mcpserver.h"
-#include "mcp/tools/readtools_media.h"
-#include "mcp/tools/readtools_project.h"
-#include "mcp/tools/readtools_timeline.h"
-#include "mcp/tools/toolregistry.h"
-#include "mcp/tools/writetools_bin.h"
-#include "mcp/tools/writetools_clips.h"
-#include "mcp/tools/writetools_project.h"
-#include "mcp/tools/writetools_tracks.h"
+#include "mcp/mcpserverfactory.h"
+#include "mcp/notifications.h"
+#include "mcp/transaction.h"
+
+#include <QElapsedTimer>
 #include "mcp/transport/httptransport.h"
 #include "mcp/transport/mcplog.h"
 #include "mcp/transport/stdiotransport.h"
@@ -68,37 +65,6 @@ void handleTerminationSignal(int)
     Q_UNUSED(written);
 }
 #endif
-
-// One Server per transport, so a legacy session on stdio and one on HTTP
-// never share negotiated state. Both get the same app_status provider and
-// the same read tools over the same document.
-//
-// Threading / queueing: transports emit on the main thread and
-// handleMessage() runs synchronously in the slot, so requests from both
-// transports form a single serial queue on the event loop -- one tool call
-// finishes before the next message is dispatched. No cancellation or
-// progress in this phase (see mcpheadless.h).
-std::unique_ptr<Server> makeServer()
-{
-    auto server = std::make_unique<Server>();
-    server->setAppStatusProvider([]() {
-        QJsonObject status;
-        status.insert(QStringLiteral("version"), QStringLiteral(KDENLIVE_VERSION));
-        status.insert(QStringLiteral("mode"), QStringLiteral("headless"));
-        KdenliveDoc *doc = pCore ? pCore->currentDoc() : nullptr;
-        status.insert(QStringLiteral("projectOpen"), doc != nullptr);
-        status.insert(QStringLiteral("projectPath"), doc ? doc->url().toLocalFile() : QString());
-        return status;
-    });
-    registerProjectReadTools(server->registry());
-    registerTimelineReadTools(server->registry());
-    registerMediaReadTools(server->registry());
-    registerProjectWriteTools(server->registry());
-    registerBinWriteTools(server->registry());
-    registerTrackWriteTools(server->registry());
-    registerClipWriteTools(server->registry());
-    return server;
-}
 
 } // namespace
 
@@ -187,7 +153,7 @@ int runHeadless(const HeadlessOptions &options)
     std::unique_ptr<Server> httpServer;
     std::unique_ptr<HttpTransport> httpTransport;
     if (options.httpPort != 0) {
-        httpServer = makeServer();
+        httpServer = makeMcpServer(QStringLiteral("headless"));
         httpTransport = std::make_unique<HttpTransport>();
         QObject::connect(httpTransport.get(), &HttpTransport::messageReceived, httpServer.get(),
                          [&httpServer, &httpTransport](const QJsonObject &message, quint64 requestId) {
@@ -208,9 +174,28 @@ int runHeadless(const HeadlessOptions &options)
     std::unique_ptr<Server> stdioServer;
     std::unique_ptr<StdioTransport> stdioTransport;
     if (options.stdio) {
-        stdioServer = makeServer();
+        setAppMode(QStringLiteral("headless"));
+        stdioServer = makeMcpServer(QStringLiteral("headless"));
         stdioTransport = std::make_unique<StdioTransport>();
         stdioTransport->setOutputFd(mcpStdoutFd);
+        {
+            Server *server = stdioServer.get();
+            StdioTransport *transport = stdioTransport.get();
+            const quint64 notifId = Notifications::registerClient([transport](const QJsonObject &message) { transport->sendMessage(message); });
+            server->setNotificationsClientId(notifId);
+            server->setElicitationHandler([server, transport](const QJsonObject &request, int timeoutMs) -> std::optional<QJsonObject> {
+                transport->sendMessage(request);
+                QElapsedTimer timer;
+                timer.start();
+                while (timer.elapsed() < timeoutMs && !transport->isClosed()) {
+                    QCoreApplication::processEvents(QEventLoop::WaitForMoreEvents, 50);
+                    if (auto response = server->takePendingResponse(request.value(QStringLiteral("id")))) {
+                        return response;
+                    }
+                }
+                return std::nullopt;
+            });
+        }
         QObject::connect(stdioTransport.get(), &StdioTransport::messageReceived, stdioServer.get(),
                          [&stdioServer, &stdioTransport](const QJsonObject &message) {
                              const auto response = stdioServer->handleMessage(message);
