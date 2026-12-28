@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 mcplive contributors
 # SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
-"""Minimal mock MCP stdio server implementing the Phase 0-4 contract.
+"""Minimal mock MCP stdio server implementing the Phase 0-5 contract.
 
 This is NOT the product. It exists so harness.py can self-test today,
 before the C++ server (src/mcp/, agents A1/A2/A3) is built, and so the
@@ -20,7 +20,8 @@ Behaviour mirrors PROTOCOL.md "Comportamento mínimo do protocolo":
   -32602 (JSON-RPC), matching the real server since Phase 0.
 - resources/list + resources/read for mcplive://project/info and
   mcplive://sequences; unknown uri: -32002 legacy / -32602 modern.
-- resources/templates/list and prompts/list: empty arrays.
+- resources/templates/list: empty array; prompts/list+get: the 8
+  Phase 5 workflow prompts (PLAN section 7).
 - completion/complete: empty values, total 0.
 - logging/setLevel (legacy): accepted, level validated.
 - ping (legacy only): empty result; modern ping is -32601.
@@ -39,6 +40,11 @@ Behaviour mirrors PROTOCOL.md "Comportamento mínimo do protocolo":
   persistent effect:/composition: ids, dB/LUFS audio actions and
   relink of missing media. A known clip id exists after project new
   (MOCK_CLIP_ID) so effect/audio flows can target it.
+- Phase 5: preview_frame/contact_sheet (MCP image content, base64),
+  waveform peaks, qc_report, monitor playhead/selection,
+  media_analyze (scenes/silence/beats; transcription gated Phase 6),
+  edit_workflow (rough_cut/remove_silences/sync_audio/
+  add_transitions_batch/multicam, dry_run plan first), prompts.
 
 Logs go to stderr only. Stdout carries NDJSON JSON-RPC and nothing
 else -- the same discipline the real server must keep.
@@ -199,14 +205,19 @@ TOOLS = [
                               "preset_list", "preset_apply", "preset_save",
                               "set_transform", "set_color"]),
            "clip_id": {"type": "string"}, "effect": {"type": "string"},
+           "catalog_id": {"type": "string"},
            "effect_id": {"type": "string"}, "params": {"type": "object"},
            "preset": {"type": "string"}, "name": {"type": "string"},
            "index": {"type": "integer", "minimum": 0},
            "to_index": {"type": "integer", "minimum": 0},
            "to_clip_id": {"type": "string"}, **_MUTATION}, ["action"]),
     _tool("transition_edit", "Mix/crossfade and track compositions (mock).",
-          {"action": _ACTION(["mix", "crossfade", "composition_add",
+          {"action": _ACTION(["list", "add_mix", "update_mix",
+                              "remove_mix", "add_composition",
+                              "update_composition", "remove_composition",
+                              "mix", "crossfade", "composition_add",
                               "composition_update", "composition_remove"]),
+           "direction": _ACTION(["next", "previous"]),
            "clip_id": {"type": "string"}, "track_id": {"type": "string"},
            "composition_id": {"type": "string"},
            "type": {"type": "string"},
@@ -225,7 +236,8 @@ TOOLS = [
     _tool("title_edit", "Create/update editable title clips (mock).",
           {"action": _ACTION(["create", "update"]),
            "text": {"type": "string"},
-           "template": _ACTION(["simple", "lower_third"]),
+           "template": _ACTION(["simple", "lower-third", "lower_third"]),
+           "subtitle_text": {"type": "string"}, "id": {"type": "string"},
            "font_family": {"type": "string"},
            "font_size": {"type": "integer", "minimum": 1},
            "color": {"type": "string"},
@@ -245,10 +257,11 @@ TOOLS = [
            "end_frame": {"type": "integer", "minimum": 0},
            "style": {"type": "object"}, **_MUTATION}, ["action"]),
     _tool("audio_edit", "Volume/pan dB, fades, mute/solo, loudness, ducking, extract (mock).",
-          {"action": _ACTION(["volume", "pan", "fade_in", "fade_out",
-                              "mute", "solo", "loudness_measure",
-                              "loudness_adjust", "ducking",
-                              "extract_audio"]),
+          {"action": _ACTION(["get", "set_volume", "set_pan", "set_fade",
+                              "set_mute", "set_solo", "volume", "pan",
+                              "fade_in", "fade_out", "mute", "solo",
+                              "loudness_measure", "loudness_adjust",
+                              "ducking", "extract_audio"]),
            "clip_id": {"type": "string"}, "track_id": {"type": "string"},
            "db": {"type": "number"}, "frames": {"type": "integer",
                                                  "minimum": 0},
@@ -257,11 +270,60 @@ TOOLS = [
            "path": {"type": "string"}, **_MUTATION}, ["action"]),
     _tool("media_relink", "Relink one clip or all missing media (mock).",
           {"action": _ACTION(["relink", "relink_all_missing"]),
-           "clip_id": {"type": "string"}, "path": {"type": "string"},
-           "search_folder": {"type": "string"}, **_MUTATION}, ["action"]),
+           "clip_id": {"type": "string"}, "bin_id": {"type": "string"},
+           "all_missing": {"type": "boolean"},
+           "path": {"type": "string"},
+           "search_folder": {"type": "string"}, **_MUTATION}),
     _tool("media_proxy", "Enable/disable/status of media proxies (mock).",
           {"action": _ACTION(["enable", "disable", "status"]),
            "clip_id": {"type": "string"}, **_MUTATION}, ["action"]),
+    _tool("preview_frame", "Sequence frame as MCP image (mock).",
+          {"frame": {"type": "integer", "minimum": 0},
+           "sequence_id": {"type": "string"},
+           "width": {"type": "integer", "minimum": 16, "maximum": 3840},
+           "quality": {"type": "integer", "minimum": 1, "maximum": 100},
+           "format": _ACTION(["jpeg", "png"])}, ["frame"]),
+    _tool("contact_sheet", "N frames of a range in one image (mock).",
+          {"start_frame": {"type": "integer", "minimum": 0},
+           "end_frame": {"type": "integer", "minimum": 0},
+           "count": {"type": "integer", "minimum": 1, "maximum": 64},
+           "sequence_id": {"type": "string"},
+           "width": {"type": "integer", "minimum": 16, "maximum": 3840},
+           "quality": {"type": "integer", "minimum": 1, "maximum": 100},
+           "format": _ACTION(["jpeg", "png"])},
+          ["start_frame", "end_frame"]),
+    _tool("waveform", "Waveform peak summary for clip/track (mock).",
+          {"clip_id": {"type": "string"}, "track_id": {"type": "string"},
+           "start_frame": {"type": "integer", "minimum": 0},
+           "end_frame": {"type": "integer", "minimum": 0},
+           "buckets": {"type": "integer", "minimum": 1, "maximum": 4096}}),
+    _tool("qc_report", "Timeline QC: gaps/flash/missing/clipping (mock).",
+          {"sequence_id": {"type": "string"},
+           "target_duration_frames": {"type": "integer", "minimum": 0}}),
+    _tool("monitor", "Playhead/selection get/set, playback (mock).",
+          {"action": _ACTION(["get", "set_playhead", "set_selection",
+                              "play", "pause"]),
+           "frame": {"type": "integer", "minimum": 0},
+           "clip_ids": {"type": "array"}}, ["action"]),
+    _tool("media_analyze", "Scenes/silence/beats analysis (mock).",
+          {"action": _ACTION(["scenes", "silence", "beats",
+                              "transcription"]),
+           "clip_id": {"type": "string"}, "bin_id": {"type": "string"},
+           "path": {"type": "string"},
+           "threshold_db": {"type": "number"},
+           "min_silence_frames": {"type": "integer", "minimum": 1}},
+          ["action"]),
+    _tool("edit_workflow", "Compound edits, dry_run plan first (mock).",
+          {"action": _ACTION(["remove_silences", "rough_cut",
+                              "sync_audio", "add_transitions_batch",
+                              "multicam"]),
+           "track_id": {"type": "string"}, "clip_id": {"type": "string"},
+           "segments": {"type": "array"},
+           "threshold_db": {"type": "number"},
+           "min_silence_frames": {"type": "integer", "minimum": 1},
+           "transition": {"type": "string"},
+           "duration_frames": {"type": "integer", "minimum": 1},
+           **_MUTATION}, ["action"]),
 ]
 TOOLS_BY_NAME = {tool["name"]: tool for tool in TOOLS}
 # Read tools that need an open project in the real server; the mock
@@ -291,8 +353,8 @@ MOCK_TRACK_ID = "track:1"
 # against EffectsRepository and must teach range/type/default.
 EFFECT_CATALOG = {
     "brightness": {"name": "Brightness", "category": "video",
-                   "params": {"level": {"type": "number", "minimum": -1,
-                                        "maximum": 1, "default": 0}}},
+                   "params": {"level": {"type": "number", "minimum": 0,
+                                        "maximum": 4, "default": 1}}},
     "volume": {"name": "Volume", "category": "audio",
                "params": {"gain_db": {"type": "number", "minimum": -60,
                                       "maximum": 24, "default": 0}}},
@@ -302,7 +364,8 @@ STATE = {"projectOpen": False, "revision": 0, "undo": [], "redo": [],
          "elicitation": False, "clients": 1,
          "effects": {}, "compositions": {}, "keyframes": [],
          "titles": {}, "subtitles": [], "missing": [MOCK_CLIP_ID],
-         "proxy": False, "loudness_lufs": -23.0}
+         "proxy": False, "loudness_lufs": -23.0,
+         "playhead_frame": 0, "selection": [], "playing": False}
 PENDING_NOTIFICATIONS = []  # flushed after the current response
 MODE = os.environ.get("MCPLIVE_MCP_MODE", "headless")
 
@@ -421,10 +484,11 @@ def error_response(request_id, code, message):
 
 
 def tool_result(request_id, structured, modern=False, is_error=False,
-                error_text=None):
+                error_text=None, extra_content=None):
     text = error_text if is_error else json.dumps(structured)
-    result = {"content": [{"type": "text", "text": text}],
-              "isError": is_error}
+    content = list(extra_content or [])
+    content.append({"type": "text", "text": text})
+    result = {"content": content, "isError": is_error}
     if structured is not None:
         result["structuredContent"] = structured
     return result_response(request_id, result, modern=modern)
@@ -553,13 +617,14 @@ def handle_phase4(name, args):
         if name == "subtitles":
             return {"subtitles": STATE["subtitles"]}, False, None
         if name == "audio_edit":
-            return {"loudness_lufs": STATE["loudness_lufs"]}, False, None
+            return None, True, ("loudness is not measurable (silence?); "
+                                "set volume manually with set_volume")
         return {"proxy_enabled": STATE["proxy"]}, False, None
 
     def apply(dry):
         if name == "effect_edit":
             if action == "add":
-                effect = args.get("effect")
+                effect = args.get("catalog_id") or args.get("effect")
                 if effect not in EFFECT_CATALOG:
                     return None, (f"unknown effect {effect!r}; discover "
                                   f"ids with effects_catalog list")
@@ -590,11 +655,18 @@ def handle_phase4(name, args):
             return {"action": action,
                     "effect_id": args.get("effect_id")}, None
         if name == "transition_edit":
-            if action in ("mix", "crossfade"):
+            if action == "list":
+                return {"transitions": [], "compositions": []}, None
+            if action in ("add_mix", "mix", "crossfade"):
+                if action == "add_mix":
+                    return None, ("no adjacent clip after this clip on "
+                                  "the same track; a same-track mix "
+                                  "needs two clips touching at the cut")
+
                 return {"action": action,
                         "duration_frames":
                             args.get("duration_frames", 25)}, None
-            if action == "composition_add":
+            if action in ("add_composition", "composition_add"):
                 comp_id = f"composition:{uuid.uuid4()}"
                 if not dry:
                     STATE["compositions"][comp_id] = dict(args)
@@ -629,10 +701,11 @@ def handle_phase4(name, args):
                 bin_id = f"bin:{uuid.uuid4()}"
                 if not dry:
                     STATE["titles"][bin_id] = dict(args)
-                return {"bin_id": bin_id,
+                return {"id": bin_id, "bin_id": bin_id,
                         "template": args.get("template", "simple"),
                         "editable": True}, None
-            return {"action": action, "bin_id": args.get("bin_id")}, None
+            return {"action": action, "id": args.get("id") or args.get("bin_id"),
+                        "bin_id": args.get("bin_id")}, None
         if name == "subtitles":
             if action == "from_transcription":
                 return None, ("from_transcription is a Phase 6 job and "
@@ -657,9 +730,9 @@ def handle_phase4(name, args):
                         "count": len(STATE["subtitles"])}, None
             return {"action": action}, None
         if name == "audio_edit":
-            if action in ("volume", "pan"):
+            if action in ("volume", "pan", "set_volume", "set_pan"):
                 db = args.get("db")
-                if action == "volume" and db is not None and \
+                if action in ("volume", "set_volume") and db is not None and \
                         not -60 <= db <= 24:
                     return None, (f"volume db must be number in range "
                                   f"-60..24 (default 0), got {db}")
@@ -674,7 +747,7 @@ def handle_phase4(name, args):
                 return {"path": args.get("path")}, None
             return {"action": action}, None
         if name == "media_relink":
-            if action == "relink_all_missing":
+            if action == "relink_all_missing" or args.get("all_missing"):
                 count = len(STATE["missing"])
                 if not dry:
                     STATE["missing"] = []
@@ -727,6 +800,17 @@ def handle_write(name, args):
                 (STATE["redo"] if action == "undo"
                  else STATE["undo"]).append(label)
             return {"action": action}, None
+        if name == "bin_import":
+            imported = [{"id": f"bin:{uuid.uuid4()}",
+                         "name": str(path).rsplit("/", 1)[-1],
+                         "kind": "clip"}
+                        for path in (args.get("paths") or [])]
+            return {"imported": imported}, None
+        if name == "clip_insert":
+            return {"clip_id": f"clip:{uuid.uuid4()}",
+                    "bin_id": args.get("bin_id"),
+                    "track_id": args.get("track_id"),
+                    "frame": args.get("frame")}, None
         if name == "timeline_batch":
             ops = args.get("operations") or []
             for index, op in enumerate(ops):
@@ -747,6 +831,116 @@ def handle_write(name, args):
 
     needs_project = not (name == "project" and action in ("new", "open"))
     return run_mutation(name, args, apply, needs_project=needs_project)
+
+
+PROMPTS = [
+    ("rough_cut", "Assemble a rough cut from bin/clips + target duration + style."),
+    ("remove_silences_and_fillers", "Remove silences/fillers safely."),
+    ("captions_workflow", "Transcribe, review, style captions."),
+    ("vertical_reframe", "Reframe to 9:16 with safe areas."),
+    ("qc_before_export", "Run QC and fix findings before export."),
+    ("relink_missing_media", "Relink missing media by folder search."),
+    ("trailer_from_shots", "Build a trailer from selected shots."),
+    ("explain_timeline", "Summarize the timeline for human review."),
+]
+PROMPT_TEXT = {
+    "rough_cut": (
+        "Inspect first: app_status, bin_list, timeline_get. Analyze "
+        "candidates with media_analyze (scenes/silence). Build the cut "
+        "with edit_workflow action=rough_cut and dry_run=true, show "
+        "the plan, then apply (one undo step). Verify with "
+        "preview_frame/contact_sheet and qc_report; fix what QC "
+        "flags. Target duration (frames): {target_duration_frames}."),
+}
+
+
+def prompt_list():
+    return [{"name": name, "description": desc,
+             "arguments": ([{"name": "target_duration_frames",
+                             "description": "Target length in frames",
+                             "required": False}]
+                           if name == "rough_cut" else [])}
+            for name, desc in PROMPTS]
+
+
+def handle_phase5(name, args):
+    """Phase 5 dispatch; None means not a Phase 5 call. Returns
+    (structured, is_error, error_text, extra_content)."""
+    if name not in ("preview_frame", "contact_sheet", "waveform",
+                    "qc_report", "monitor", "media_analyze",
+                    "edit_workflow"):
+        return None
+    if not STATE["projectOpen"]:
+        return None, True, (f"no project is open; open a project "
+                            f"before calling '{name}'"), None
+    # 1x1 red PNG, base64: image content shape, not real rendering.
+    png = ("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8"
+           "z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==")
+    image = [{"type": "image", "data": png, "mimeType": "image/png"}]
+    if name == "preview_frame":
+        width = args.get("width", 640)
+        return ({"frame": args["frame"], "width": width,
+                 "height": width * 9 // 16, "mime_type": "image/png"},
+                False, None, image)
+    if name == "contact_sheet":
+        if args["end_frame"] < args["start_frame"]:
+            return None, True, ("end_frame must be >= start_frame "
+                                "(integer frames); swap them and retry"), None
+        count = args.get("count", 12)
+        return ({"start_frame": args["start_frame"],
+                 "end_frame": args["end_frame"], "count": count,
+                 "frames": [args["start_frame"] +
+                            i * max(1, (args["end_frame"] -
+                                        args["start_frame"]) //
+                                    max(1, count))
+                            for i in range(count)],
+                 "mime_type": "image/png"}, False, None, image)
+    if name == "waveform":
+        buckets = args.get("buckets", 256)
+        return ({"buckets": buckets,
+                 "peaks": [0.0] * buckets,
+                 "clip_id": args.get("clip_id"),
+                 "track_id": args.get("track_id")}, False, None, None)
+    if name == "qc_report":
+        return ({"issues": [], "summary": {"errors": 0, "warnings": 0},
+                 "duration_frames": 5}, False, None, None)
+    if name == "monitor":
+        action = args["action"]
+        if action == "set_playhead":
+            STATE["playhead_frame"] = args.get("frame", 0)
+        elif action == "set_selection":
+            STATE["selection"] = args.get("clip_ids") or []
+        elif action in ("play", "pause"):
+            STATE["playing"] = action == "play"
+        return ({"playhead_frame": STATE["playhead_frame"],
+                 "selection": STATE["selection"],
+                 "playing": STATE["playing"]}, False, None, None)
+    if name == "media_analyze":
+        action = args["action"]
+        if action == "transcription":
+            return None, True, ("transcription is a Phase 6 job and "
+                                "is not available yet; use scenes/"
+                                "silence/beats, or import subtitles "
+                                "with subtitles action=import"), None
+        if action == "silence":
+            return ({"segments": [], "threshold_db":
+                     args.get("threshold_db", -40.0)}, False, None, None)
+        if action == "scenes":
+            return {"scenes": [{"frame": 0}]}, False, None, None
+        return {"beats": []}, False, None, None
+    # edit_workflow: mutation, dry_run plan first, one undo step.
+    def apply(dry):
+        segments = args.get("segments") or []
+        if args["action"] == "rough_cut" and not segments:
+            return None, ("rough_cut needs segments: a list of "
+                          "{bin_id, in_frame, out_frame}; dry_run "
+                          "first to see the plan")
+        return {"action": args["action"],
+                "planned_clips": len(segments),
+                "segments": segments}, None
+    structured, is_error, error_text = run_mutation(
+        name, args, apply)
+    return structured, is_error, error_text, None
 
 
 def handle(message):
@@ -827,6 +1021,12 @@ def handle(message):
                       "revision": STATE["revision"],
                       "permissions": PERMISSIONS}
             return tool_result(request_id, status, modern=modern)
+        phase5 = handle_phase5(name, args)
+        if phase5 is not None:
+            structured, is_error, error_text, extra = phase5
+            return tool_result(request_id, structured, modern=modern,
+                               is_error=is_error, error_text=error_text,
+                               extra_content=extra)
         write = handle_phase4(name, args)
         if write is None:
             write = handle_write(name, args)
@@ -902,8 +1102,30 @@ def handle(message):
                                modern=modern, cacheable=True)
 
     if method == "prompts/list":
-        return result_response(request_id, {"prompts": []},
+        return result_response(request_id, {"prompts": prompt_list()},
                                modern=modern, cacheable=True)
+
+    if method == "prompts/get":
+        pname = params.get("name") if isinstance(params, dict) else None
+        pargs = params.get("arguments") if isinstance(params, dict) else {}
+        known = dict(PROMPTS)
+        if pname not in known:
+            return error_response(
+                request_id, -32602,
+                f"Invalid params: unknown prompt {pname!r}; use "
+                f"prompts/list ({sorted(known)})")
+        text = PROMPT_TEXT.get(
+            pname,
+            f"{known[pname]} Inspect first (app_status/timeline_get), "
+            f"plan with dry_run=true, apply, then verify with "
+            f"preview_frame and qc_report.")
+        for key, value in (pargs or {}).items():
+            text = text.replace("{" + key + "}", str(value))
+        return result_response(request_id, {
+            "description": known[pname],
+            "messages": [{"role": "user",
+                          "content": {"type": "text", "text": text}}],
+        }, modern=modern)
 
     if method == "completion/complete":
         return result_response(request_id, {"completion": {

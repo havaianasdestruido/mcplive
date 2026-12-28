@@ -1,6 +1,6 @@
 {
-  "name": "prompts/list is empty",
-  "description": "No prompts in Phase 1 (prompts are Phase 5), but prompts/list must answer an empty array so clients that probe it do not error.",
+  "name": "prompts/list has Phase 5 prompts",
+  "description": "Phase 5: prompts/list answers the 8 workflow prompts (PLAN section 7); contains semantics.",
   "steps": [
     {
       "note": "prompts/list",
@@ -13,7 +13,14 @@
       "expect": {
         "jsonrpc": "2.0",
         "result": {
-          "prompts": "$empty_array"
+          "prompts": [
+            {
+              "name": "rough_cut"
+            },
+            {
+              "name": "qc_before_export"
+            }
+          ]
         }
       }
     }

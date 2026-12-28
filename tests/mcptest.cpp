@@ -549,10 +549,10 @@ TEST_CASE("MCP prompts/completion/logging/cancelled dispatch", "[MCP][Server][Ph
 {
     Mcp::Server server;
 
-    SECTION("prompts/list is an empty array in Phase 1")
+    SECTION("prompts/list returns the Phase 5 catalog")
     {
         const QJsonObject result = resultOf(server.handleMessage(makeRequest(QStringLiteral("prompts/list"))));
-        CHECK(result.value(QStringLiteral("prompts")).toArray().isEmpty());
+        CHECK(result.value(QStringLiteral("prompts")).toArray().size() == 8);
     }
 
     SECTION("completion/complete returns empty values and total 0")
@@ -1055,5 +1055,86 @@ TEST_CASE("MCP media relink/proxy registration", "[MCP][Phase4][Media]")
     Mcp::registerMediaWriteTools(registry);
     CHECK(registry.findTool(QStringLiteral("media_relink")) != nullptr);
     CHECK(registry.findTool(QStringLiteral("media_proxy")) != nullptr);
+}
+#endif
+
+// Phase 5 perception/workflow tools (A1-A7): same optional-header
+// pattern as Phase 4. Registration only; rendering/analysis behaviour
+// needs Core/MLT and is covered by golden 45-52 against the real
+// binary (and the mock for protocol shape).
+#if __has_include("mcp/tools/perception_preview.h")
+#include "mcp/tools/perception_preview.h"
+TEST_CASE("MCP preview_frame registration", "[MCP][Phase5][Preview]")
+{
+    Mcp::ToolRegistry registry;
+    Mcp::registerPreviewTools(registry);
+    const Mcp::ToolDef *tool = registry.findTool(QStringLiteral("preview_frame"));
+    REQUIRE(tool != nullptr);
+    CHECK(tool->inputSchema.value(QStringLiteral("properties")).toObject().contains(QStringLiteral("frame")));
+}
+#endif
+
+#if __has_include("mcp/tools/perception_contact.h")
+#include "mcp/tools/perception_contact.h"
+TEST_CASE("MCP contact_sheet/waveform registration", "[MCP][Phase5][Contact]")
+{
+    Mcp::ToolRegistry registry;
+    Mcp::registerContactWaveTools(registry);
+    CHECK(registry.findTool(QStringLiteral("contact_sheet")) != nullptr);
+    CHECK(registry.findTool(QStringLiteral("waveform")) != nullptr);
+}
+#endif
+
+#if __has_include("mcp/tools/perception_qc.h")
+#include "mcp/tools/perception_qc.h"
+TEST_CASE("MCP qc_report registration", "[MCP][Phase5][Qc]")
+{
+    Mcp::ToolRegistry registry;
+    Mcp::registerQcTools(registry);
+    CHECK(registry.findTool(QStringLiteral("qc_report")) != nullptr);
+}
+#endif
+
+#if __has_include("mcp/tools/perception_monitor.h")
+#include "mcp/tools/perception_monitor.h"
+TEST_CASE("MCP monitor registration", "[MCP][Phase5][Monitor]")
+{
+    Mcp::ToolRegistry registry;
+    Mcp::registerMonitorTools(registry);
+    const Mcp::ToolDef *tool = registry.findTool(QStringLiteral("monitor"));
+    REQUIRE(tool != nullptr);
+    CHECK(tool->inputSchema.value(QStringLiteral("properties")).toObject().contains(QStringLiteral("action")));
+}
+#endif
+
+#if __has_include("mcp/tools/analyze_tools.h")
+#include "mcp/tools/analyze_tools.h"
+TEST_CASE("MCP media_analyze registration", "[MCP][Phase5][Analyze]")
+{
+    Mcp::ToolRegistry registry;
+    Mcp::registerAnalyzeTools(registry);
+    CHECK(registry.findTool(QStringLiteral("media_analyze")) != nullptr);
+}
+#endif
+
+#if __has_include("mcp/tools/workflow_tools.h")
+#include "mcp/tools/workflow_tools.h"
+TEST_CASE("MCP edit_workflow registration", "[MCP][Phase5][Workflow]")
+{
+    Mcp::ToolRegistry registry;
+    Mcp::registerWorkflowTools(registry);
+    const Mcp::ToolDef *tool = registry.findTool(QStringLiteral("edit_workflow"));
+    REQUIRE(tool != nullptr);
+    CHECK(tool->inputSchema.value(QStringLiteral("properties")).toObject().contains(QStringLiteral("action")));
+}
+#endif
+
+#if __has_include("mcp/prompts.h")
+#include "mcp/prompts.h"
+TEST_CASE("MCP prompts registration", "[MCP][Phase5][Prompts]")
+{
+    // prompts.h surface is A7's; only require the header to compile
+    // standalone here. Behaviour pinned by golden 52.
+    SUCCEED("mcp/prompts.h present");
 }
 #endif

@@ -24,6 +24,12 @@
 #include "mcp/tools/writetools_effects.h"
 #include "mcp/tools/writetools_project.h"
 #include "mcp/tools/writetools_tracks.h"
+#include "mcp/tools/perception_preview.h"
+#include "mcp/tools/perception_contact.h"
+#include "mcp/tools/perception_qc.h"
+#include "mcp/tools/perception_monitor.h"
+#include "mcp/tools/analyze_tools.h"
+#include "mcp/tools/workflow_tools.h"
 
 #include <config-kdenlive.h>
 
@@ -61,6 +67,12 @@ std::unique_ptr<Server> makeMcpServer(const QString &mode, std::function<int()> 
     registerSubtitlesWriteTools(server->registry());
     registerAudioWriteTools(server->registry());
     registerMediaWriteTools(server->registry());
+    registerPreviewTools(server->registry());
+    registerContactWaveTools(server->registry());
+    registerQcTools(server->registry());
+    registerMonitorTools(server->registry());
+    registerAnalyzeTools(server->registry());
+    registerWorkflowTools(server->registry());
     return server;
 }
 

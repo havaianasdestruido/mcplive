@@ -39,6 +39,13 @@ list(APPEND kdenlive_SRCS
     mcp/tools/writetools_keyframes.cpp
     mcp/tools/writetools_transitions.cpp
     mcp/tools/writetools_effects.cpp
+    mcp/tools/perception_preview.cpp
+    mcp/tools/perception_contact.cpp
+    mcp/tools/perception_qc.cpp
+    mcp/tools/perception_monitor.cpp
+    mcp/tools/analyze_tools.cpp
+    mcp/tools/workflow_tools.cpp
+    mcp/prompts.cpp
 )
 
 set(kdenlive_SRCS ${kdenlive_SRCS} PARENT_SCOPE)

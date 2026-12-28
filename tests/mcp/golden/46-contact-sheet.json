@@ -1,0 +1,105 @@
+{
+  "name": "contact_sheet returns image",
+  "description": "Phase 5: N frames of a range in one image.",
+  "restart": true,
+  "steps": [
+    {
+      "note": "new",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 130,
+        "method": "tools/call",
+        "params": {
+          "name": "project",
+          "arguments": {
+            "action": "new"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      }
+    },
+    {
+      "note": "import",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 131,
+        "method": "tools/call",
+        "params": {
+          "name": "bin_import",
+          "arguments": {
+            "paths": [
+              "tests/dataset/red.mp4",
+              "tests/dataset/green.mp4"
+            ]
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      },
+      "capture": {
+        "bin_id": "result.structuredContent.imported.0.id",
+        "bin_id2": "result.structuredContent.imported.1.id"
+      }
+    },
+    {
+      "note": "insert",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 132,
+        "method": "tools/call",
+        "params": {
+          "name": "clip_insert",
+          "arguments": {
+            "bin_id": "$capture:bin_id",
+            "track_id": "track:3",
+            "frame": 0
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      },
+      "capture": {
+        "clip_id": "result.structuredContent.clip_id"
+      }
+    },
+    {
+      "note": "contact sheet",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 133,
+        "method": "tools/call",
+        "params": {
+          "name": "contact_sheet",
+          "arguments": {
+            "from_frame": 0,
+            "to_frame": 4,
+            "count": 4,
+            "thumb_width": 640
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "content": [
+            {
+              "type": "image",
+              "mimeType": "$contains:image/",
+              "data": "$nonempty_string"
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

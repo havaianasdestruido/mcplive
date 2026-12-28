@@ -6,6 +6,7 @@
 #include "mcpserver.h"
 
 #include "permissions.h"
+#include "prompts.h"
 #include "protocol/protocol.h"
 #if __has_include("notifications.h")
 #include "notifications.h"
@@ -167,8 +168,29 @@ QJsonObject toolCallResultJson(const Mcp::ToolResult &toolResult)
     content.insert(QStringLiteral("type"), QStringLiteral("text"));
     content.insert(QStringLiteral("text"), text);
 
+    QJsonArray contents{content};
+    // Phase 5 perception tools return an image: lift it to a real MCP
+    // image content block (structuredContent keeps metadata; the base64
+    // stays out of the text block to avoid doubling it).
+    QString imageData;
+    QString imageMime = QStringLiteral("image/png");
+    const QJsonObject imageObj = toolResult.structured.value(QStringLiteral("image")).toObject();
+    if (!imageObj.isEmpty()) {
+        imageData = imageObj.value(QStringLiteral("data")).toString();
+        imageMime = imageObj.value(QStringLiteral("mimeType")).toString(imageMime);
+    } else if (toolResult.structured.contains(QStringLiteral("image_base64"))) {
+        imageData = toolResult.structured.value(QStringLiteral("image_base64")).toString();
+        imageMime = toolResult.structured.value(QStringLiteral("mime_type")).toString(imageMime);
+    }
+    if (!imageData.isEmpty() && !toolResult.isError) {
+        QJsonObject image;
+        image.insert(QStringLiteral("type"), QStringLiteral("image"));
+        image.insert(QStringLiteral("data"), imageData);
+        image.insert(QStringLiteral("mimeType"), imageMime);
+        contents.append(image);
+    }
     QJsonObject result;
-    result.insert(QStringLiteral("content"), QJsonArray{content});
+    result.insert(QStringLiteral("content"), contents);
     if (!toolResult.structured.isEmpty() || !toolResult.isError) {
         result.insert(QStringLiteral("structuredContent"), toolResult.structured);
     }
@@ -694,15 +716,47 @@ std::optional<QJsonObject> Server::handleMessage(const QJsonObject &message)
     }
 
     if (method == QStringLiteral("prompts/list")) {
-        // No prompts yet. Empty list, not method-not-found, so clients
-        // probing the advertised capability get a clean answer.
+        const std::vector<PromptDef> &prompts = allPrompts();
         std::size_t offset = 0;
         QString nextCursor;
-        if (!pageRange(params, 0, offset, nextCursor)) {
+        if (!pageRange(params, prompts.size(), offset, nextCursor)) {
             return makeErrorResponse(id, ErrorInvalidParams, QStringLiteral("Invalid params: unknown cursor."));
         }
+        QJsonArray page;
+        for (std::size_t i = offset; i < prompts.size() && i < offset + PageSize; ++i) {
+            page.append(promptDefinitionJson(prompts[i]));
+        }
         QJsonObject result;
-        result.insert(QStringLiteral("prompts"), QJsonArray());
+        result.insert(QStringLiteral("prompts"), page);
+        if (!nextCursor.isEmpty()) {
+            result.insert(QStringLiteral("nextCursor"), nextCursor);
+        }
+        addModernCacheFields(result, modern);
+        return makeResultResponse(id, result, modern);
+    }
+
+    if (method == QStringLiteral("prompts/get")) {
+        const QJsonValue nameValue = params.value(QStringLiteral("name"));
+        if (!nameValue.isString() || nameValue.toString().isEmpty()) {
+            return makeErrorResponse(id, ErrorInvalidParams,
+                                     QStringLiteral("Invalid params: prompts/get requires a string name. Call prompts/list."));
+        }
+        QJsonObject arguments;
+        const QJsonValue argumentsValue = params.value(QStringLiteral("arguments"));
+        if (!argumentsValue.isUndefined() && !argumentsValue.isNull()) {
+            if (!argumentsValue.isObject()) {
+                return makeErrorResponse(id, ErrorInvalidParams,
+                                         QStringLiteral("Invalid params: prompts/get arguments must be an object."));
+            }
+            arguments = argumentsValue.toObject();
+        }
+        QJsonObject result;
+        QString error;
+        if (!promptGetResult(nameValue.toString(), arguments, result, error)) {
+            QJsonObject data;
+            data.insert(QStringLiteral("name"), nameValue.toString());
+            return makeErrorResponse(id, ErrorInvalidParams, error, data);
+        }
         addModernCacheFields(result, modern);
         return makeResultResponse(id, result, modern);
     }

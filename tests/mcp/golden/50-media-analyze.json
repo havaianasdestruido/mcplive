@@ -1,0 +1,147 @@
+{
+  "name": "media_analyze silence/scenes",
+  "description": "Phase 5: silence+scene analysis; transcription gated to Phase 6.",
+  "restart": true,
+  "steps": [
+    {
+      "note": "new",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 170,
+        "method": "tools/call",
+        "params": {
+          "name": "project",
+          "arguments": {
+            "action": "new"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      }
+    },
+    {
+      "note": "import",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 171,
+        "method": "tools/call",
+        "params": {
+          "name": "bin_import",
+          "arguments": {
+            "paths": [
+              "tests/dataset/red.mp4",
+              "tests/dataset/green.mp4"
+            ]
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      },
+      "capture": {
+        "bin_id": "result.structuredContent.imported.0.id",
+        "bin_id2": "result.structuredContent.imported.1.id"
+      }
+    },
+    {
+      "note": "insert",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 172,
+        "method": "tools/call",
+        "params": {
+          "name": "clip_insert",
+          "arguments": {
+            "bin_id": "$capture:bin_id",
+            "track_id": "track:3",
+            "frame": 0
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      },
+      "capture": {
+        "clip_id": "result.structuredContent.clip_id"
+      }
+    },
+    {
+      "note": "silence",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 173,
+        "method": "tools/call",
+        "params": {
+          "name": "media_analyze",
+          "arguments": {
+            "action": "silence",
+            "bin_id": "$capture:bin_id"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "ranges": "$type:array"
+          }
+        }
+      }
+    },
+    {
+      "note": "scenes",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 174,
+        "method": "tools/call",
+        "params": {
+          "name": "media_analyze",
+          "arguments": {
+            "action": "scenes",
+            "bin_id": "$capture:bin_id"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "cuts": "$type:array"
+          }
+        }
+      }
+    },
+    {
+      "note": "transcription gated",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 175,
+        "method": "tools/call",
+        "params": {
+          "name": "media_analyze",
+          "arguments": {
+            "action": "transcription",
+            "bin_id": "$capture:bin_id"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true,
+          "content": [
+            {
+              "text": "$contains:Phase 6"
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

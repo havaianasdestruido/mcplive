@@ -1,0 +1,106 @@
+{
+  "name": "preview_frame returns image",
+  "description": "Phase 5: frame of active sequence as MCP image content (base64), structured frame/size.",
+  "restart": true,
+  "steps": [
+    {
+      "note": "new",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 120,
+        "method": "tools/call",
+        "params": {
+          "name": "project",
+          "arguments": {
+            "action": "new"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      }
+    },
+    {
+      "note": "import",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 121,
+        "method": "tools/call",
+        "params": {
+          "name": "bin_import",
+          "arguments": {
+            "paths": [
+              "tests/dataset/red.mp4",
+              "tests/dataset/green.mp4"
+            ]
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      },
+      "capture": {
+        "bin_id": "result.structuredContent.imported.0.id",
+        "bin_id2": "result.structuredContent.imported.1.id"
+      }
+    },
+    {
+      "note": "insert",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 122,
+        "method": "tools/call",
+        "params": {
+          "name": "clip_insert",
+          "arguments": {
+            "bin_id": "$capture:bin_id",
+            "track_id": "track:3",
+            "frame": 0
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      },
+      "capture": {
+        "clip_id": "result.structuredContent.clip_id"
+      }
+    },
+    {
+      "note": "preview frame 0",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 123,
+        "method": "tools/call",
+        "params": {
+          "name": "preview_frame",
+          "arguments": {
+            "frame": 0,
+            "max_width": 320
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "content": [
+            {
+              "type": "image",
+              "mimeType": "$contains:image/",
+              "data": "$nonempty_string"
+            }
+          ],
+          "structuredContent": {
+            "frame": 0
+          }
+        }
+      }
+    }
+  ]
+}

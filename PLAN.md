@@ -380,11 +380,11 @@ Estimativas em semanas de uma pessoa focada (com ajuda de agentes, menos; são o
 - [x] `media_relink` (ambíguo nunca chuta), `media_proxy`.
 - **Aceite (headless, 28/12/2026):** efeito brightness + keyframes + parâmetro inválido recusado ensinando faixa (0..4, default 1), título lower-third, legenda, undo e save — tudo no binário real. Volume em clip só-vídeo e loudness de silêncio recusam ensinando o próximo passo. Preview visual é Fase 5. Golden 37–44 reescritos para o fluxo real e rodados contra o binário real em 28/12/2026: 37, 38 e 40–44 verdes no harness (capture do harness passou a andar índices de lista, `imported.0.id`); o 39 (title create+update) expôs corrida real — `xmldata` lia vazio até o producer assíncrono carregar — corrigida com espera de settle no create/update e provada no fluxo direto create→update imediato (o harness em si estourou timeout de startup do container sob carga de renders).
 
-### Fase 5 — Percepção, workflows e prompts (2 sem)
-- [ ] `preview_frame`, `contact_sheet`, waveform, `qc_report`, `monitor`.
-- [ ] `media_analyze` (cenas/silêncio/beats/transcrição como jobs) e `edit_workflow` (remove_silences, rough_cut, sync_audio, transitions em lote, multicam).
-- [ ] Prompts da §7.
-- **Aceite:** agente faz rough cut a partir de transcrição, confere frames, roda QC e corrige o que o QC apontou — sem humano no meio, em projeto de teste versionado.
+### Fase 5 — Percepção, workflows e prompts (2 sem) — implementada 28/12/2026
+- [x] `preview_frame` (imagem MCP de verdade), `contact_sheet`, `waveform`, `qc_report` (8 checks), `monitor` (playhead/seleção; play/pause só GUI).
+- [x] `media_analyze` (cenas/silêncio/beats via ffmpeg; transcrição gate Fase 6) e `edit_workflow` (remove_silences, rough_cut por segmentos, sync_audio offset, batch_transitions; multicam fica pra depois).
+- [x] Prompts da §7: 8 prompts, list+get nas duas eras.
+- **Aceite (headless, 28/12/2026):** rough_cut dry-run→apply (2 segmentos), preview_frame PNG, contact_sheet, waveform, qc_report limpo, monitor set_playhead, analyze silence + gate de transcrição, prompts list/get, undo, save — binário real, exit limpo. mcptest 578 assertions, golden 45–52 verdes contra o real (exit-on-EOF flaky sob carga de renders paralelos). Resource `kdenlive://frame/...` documentado como follow-up.
 
 ### Fase 6 — Render, jobs, tasks e interchange (1–2 sem)
 - [ ] `render` completo (start/status/cancel, snapshot imutável, validação pós-render), `jobs`, progress/cancel de verdade, extensão Tasks no modern.

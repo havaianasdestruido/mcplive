@@ -3,7 +3,7 @@ SPDX-FileCopyrightText: 2026 mcplive contributors
 SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 -->
 
-# MCP protocol harness (Phase 0+1+2+3)
+# MCP protocol harness (Phase 0-5)
 
 Golden-case tests for the mcplive MCP stdio server. Python 3 standard
 library only — no pip, no build needed for the self-test.
@@ -31,7 +31,7 @@ sets `"restart": true` for a fresh connection):
 | `12-resources-read-project-info` | read without project succeeds, `contents[]` shape |
 | `13-resources-read-unknown-legacy` | unknown uri → `-32002` (legacy code) |
 | `14-resources-templates-list-empty` | templates method exists, empty array |
-| `15-prompts-list-empty` | prompts method exists, empty array |
+| `15-prompts-list-empty` | prompts/list has the Phase 5 workflow prompts |
 | `16-completion-complete-empty` | completion values `[]`, total 0 (both ref kinds) |
 | `17-logging-set-level` | legacy `logging/setLevel` accepted |
 | `18-tools-list-cursor` | cursor past end → empty page; garbage cursor → `-32602` |
@@ -61,6 +61,14 @@ sets `"restart": true` for a fresh connection):
 | `42-invalid-parameter-teaches-range` | out-of-range/wrong-type/unknown effect refused teaching range/default |
 | `43-relink-proxy` | relink all missing from folder, proxy status/enable |
 | `44-tools-list-phase4` | Phase 4 tools listed |
+| `45-preview-frame` | preview_frame returns non-empty base64 image content |
+| `46-contact-sheet` | contact_sheet range image |
+| `47-waveform` | waveform peak buckets for a clip |
+| `48-qc-report` | qc_report issues array |
+| `49-monitor-playhead` | monitor get/set_playhead round-trip |
+| `50-media-analyze` | silence/scenes segments; transcription gated Phase 6 |
+| `51-edit-workflow-rough-cut` | rough_cut dry_run plan, apply, one undo |
+| `52-prompts-rough-cut` | prompts/list + prompts/get rough_cut (dry_run workflow) |
 
 On top of the golden expectations, every run enforces:
 

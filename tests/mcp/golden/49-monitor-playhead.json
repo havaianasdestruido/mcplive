@@ -1,0 +1,140 @@
+{
+  "name": "monitor get/set playhead",
+  "description": "Phase 5: playhead is document state headless.",
+  "restart": true,
+  "steps": [
+    {
+      "note": "new",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 160,
+        "method": "tools/call",
+        "params": {
+          "name": "project",
+          "arguments": {
+            "action": "new"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      }
+    },
+    {
+      "note": "import",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 161,
+        "method": "tools/call",
+        "params": {
+          "name": "bin_import",
+          "arguments": {
+            "paths": [
+              "tests/dataset/red.mp4",
+              "tests/dataset/green.mp4"
+            ]
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      },
+      "capture": {
+        "bin_id": "result.structuredContent.imported.0.id",
+        "bin_id2": "result.structuredContent.imported.1.id"
+      }
+    },
+    {
+      "note": "insert",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 162,
+        "method": "tools/call",
+        "params": {
+          "name": "clip_insert",
+          "arguments": {
+            "bin_id": "$capture:bin_id",
+            "track_id": "track:3",
+            "frame": 0
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      },
+      "capture": {
+        "clip_id": "result.structuredContent.clip_id"
+      }
+    },
+    {
+      "note": "monitor get",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 163,
+        "method": "tools/call",
+        "params": {
+          "name": "monitor",
+          "arguments": {
+            "action": "get"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "playhead_frame": "$type:integer"
+          }
+        }
+      }
+    },
+    {
+      "note": "set playhead",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 164,
+        "method": "tools/call",
+        "params": {
+          "name": "monitor",
+          "arguments": {
+            "action": "set_playhead",
+            "frame": 2
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      }
+    },
+    {
+      "note": "monitor get after set",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 165,
+        "method": "tools/call",
+        "params": {
+          "name": "monitor",
+          "arguments": {
+            "action": "get"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "playhead_frame": 2
+          }
+        }
+      }
+    }
+  ]
+}

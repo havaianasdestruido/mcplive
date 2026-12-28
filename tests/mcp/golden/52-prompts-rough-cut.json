@@ -1,0 +1,58 @@
+{
+  "name": "prompts list+get rough_cut",
+  "description": "Phase 5: 8 workflow prompts (PLAN section 7); rough_cut encodes inspect->dry-run->apply->preview->QC.",
+  "restart": true,
+  "steps": [
+    {
+      "note": "prompts/list",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 190,
+        "method": "prompts/list",
+        "params": {}
+      },
+      "expect": {
+        "result": {
+          "prompts": [
+            {
+              "name": "rough_cut"
+            },
+            {
+              "name": "qc_before_export"
+            },
+            {
+              "name": "explain_timeline"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "note": "prompts/get rough_cut",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 191,
+        "method": "prompts/get",
+        "params": {
+          "name": "rough_cut",
+          "arguments": {
+            "goal": "teste", "target_duration": "30s"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "messages": [
+            {
+              "role": "user",
+              "content": {
+                "type": "text",
+                "text": "$contains:dry_run"
+              }
+            }
+          ]
+        }
+      }
+    }
+  ]
+}
