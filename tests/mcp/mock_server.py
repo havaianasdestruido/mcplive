@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 mcplive contributors
 # SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
-"""Minimal mock MCP stdio server implementing the Phase 0-3 contract.
+"""Minimal mock MCP stdio server implementing the Phase 0-4 contract.
 
 This is NOT the product. It exists so harness.py can self-test today,
 before the C++ server (src/mcp/, agents A1/A2/A3) is built, and so the
@@ -33,6 +33,12 @@ Behaviour mirrors PROTOCOL.md "Comportamento mínimo do protocolo":
   notifications/resources/updated on revision change; destructive
   confirmation via elicitation/create when the client declared the
   elicitation capability, confirm_token fallback otherwise.
+- Phase 4: effect_edit / transition_edit / keyframes / title_edit /
+  subtitles / audio_edit / media_relink / media_proxy with catalog
+  parameter validation (invalid value teaches range/type/default),
+  persistent effect:/composition: ids, dB/LUFS audio actions and
+  relink of missing media. A known clip id exists after project new
+  (MOCK_CLIP_ID) so effect/audio flows can target it.
 
 Logs go to stderr only. Stdout carries NDJSON JSON-RPC and nothing
 else -- the same discipline the real server must keep.
@@ -187,6 +193,75 @@ TOOLS = [
            **_MUTATION}, ["action"]),
     _tool("timeline_batch", "Atomic batch of timeline operations (mock).",
           {"operations": {"type": "array"}, **_MUTATION}, ["operations"]),
+
+    _tool("effect_edit", "Add/update/remove/reorder/copy effects, presets, transform/color shortcuts (mock).",
+          {"action": _ACTION(["add", "update", "remove", "reorder", "copy",
+                              "preset_list", "preset_apply", "preset_save",
+                              "set_transform", "set_color"]),
+           "clip_id": {"type": "string"}, "effect": {"type": "string"},
+           "effect_id": {"type": "string"}, "params": {"type": "object"},
+           "preset": {"type": "string"}, "name": {"type": "string"},
+           "index": {"type": "integer", "minimum": 0},
+           "to_index": {"type": "integer", "minimum": 0},
+           "to_clip_id": {"type": "string"}, **_MUTATION}, ["action"]),
+    _tool("transition_edit", "Mix/crossfade and track compositions (mock).",
+          {"action": _ACTION(["mix", "crossfade", "composition_add",
+                              "composition_update", "composition_remove"]),
+           "clip_id": {"type": "string"}, "track_id": {"type": "string"},
+           "composition_id": {"type": "string"},
+           "type": {"type": "string"},
+           "frame": {"type": "integer", "minimum": 0},
+           "duration_frames": {"type": "integer", "minimum": 1},
+           "params": {"type": "object"}, **_MUTATION}, ["action"]),
+    _tool("keyframes", "Set/list/remove/move keyframes (mock).",
+          {"action": _ACTION(["set", "list", "remove", "move"]),
+           "effect_id": {"type": "string"}, "clip_id": {"type": "string"},
+           "parameter": {"type": "string"},
+           "frame": {"type": "integer", "minimum": 0},
+           "to_frame": {"type": "integer", "minimum": 0},
+           "value": {"type": "number"},
+           "interpolation": _ACTION(["linear", "smooth", "hold"]),
+           **_MUTATION}, ["action"]),
+    _tool("title_edit", "Create/update editable title clips (mock).",
+          {"action": _ACTION(["create", "update"]),
+           "text": {"type": "string"},
+           "template": _ACTION(["simple", "lower_third"]),
+           "font_family": {"type": "string"},
+           "font_size": {"type": "integer", "minimum": 1},
+           "color": {"type": "string"},
+           "position": {"type": "object"},
+           "bin_id": {"type": "string"}, "clip_id": {"type": "string"},
+           "track_id": {"type": "string"},
+           "frame": {"type": "integer", "minimum": 0},
+           "duration_frames": {"type": "integer", "minimum": 1},
+           **_MUTATION}, ["action"]),
+    _tool("subtitles", "List/import/export/add/update/remove/style subtitles (mock).",
+          {"action": _ACTION(["list", "import", "export", "add", "update",
+                              "remove", "style", "from_transcription"]),
+           "path": {"type": "string"},
+           "format": _ACTION(["srt", "vtt"]),
+           "subtitle_id": {"type": "string"}, "text": {"type": "string"},
+           "start_frame": {"type": "integer", "minimum": 0},
+           "end_frame": {"type": "integer", "minimum": 0},
+           "style": {"type": "object"}, **_MUTATION}, ["action"]),
+    _tool("audio_edit", "Volume/pan dB, fades, mute/solo, loudness, ducking, extract (mock).",
+          {"action": _ACTION(["volume", "pan", "fade_in", "fade_out",
+                              "mute", "solo", "loudness_measure",
+                              "loudness_adjust", "ducking",
+                              "extract_audio"]),
+           "clip_id": {"type": "string"}, "track_id": {"type": "string"},
+           "db": {"type": "number"}, "frames": {"type": "integer",
+                                                 "minimum": 0},
+           "target_lufs": {"type": "number"},
+           "voice_track_id": {"type": "string"},
+           "path": {"type": "string"}, **_MUTATION}, ["action"]),
+    _tool("media_relink", "Relink one clip or all missing media (mock).",
+          {"action": _ACTION(["relink", "relink_all_missing"]),
+           "clip_id": {"type": "string"}, "path": {"type": "string"},
+           "search_folder": {"type": "string"}, **_MUTATION}, ["action"]),
+    _tool("media_proxy", "Enable/disable/status of media proxies (mock).",
+          {"action": _ACTION(["enable", "disable", "status"]),
+           "clip_id": {"type": "string"}, **_MUTATION}, ["action"]),
 ]
 TOOLS_BY_NAME = {tool["name"]: tool for tool in TOOLS}
 # Read tools that need an open project in the real server; the mock
@@ -210,9 +285,24 @@ RESOURCE_CONTENT = {
 
 
 # --- Phase 2 mock state: one fake project, revision, undo, tokens ---
+MOCK_CLIP_ID = "clip:00000000-0000-4000-8000-000000000001"
+MOCK_TRACK_ID = "track:1"
+# Catalog subset with parameter ranges; the real server validates
+# against EffectsRepository and must teach range/type/default.
+EFFECT_CATALOG = {
+    "brightness": {"name": "Brightness", "category": "video",
+                   "params": {"level": {"type": "number", "minimum": -1,
+                                        "maximum": 1, "default": 0}}},
+    "volume": {"name": "Volume", "category": "audio",
+               "params": {"gain_db": {"type": "number", "minimum": -60,
+                                      "maximum": 24, "default": 0}}},
+}
 STATE = {"projectOpen": False, "revision": 0, "undo": [], "redo": [],
          "sequences": [], "tokens": {}, "subscriptions": set(),
-         "elicitation": False, "clients": 1}
+         "elicitation": False, "clients": 1,
+         "effects": {}, "compositions": {}, "keyframes": [],
+         "titles": {}, "subtitles": [], "missing": [MOCK_CLIP_ID],
+         "proxy": False, "loudness_lufs": -23.0}
 PENDING_NOTIFICATIONS = []  # flushed after the current response
 MODE = os.environ.get("MCPLIVE_MCP_MODE", "headless")
 
@@ -227,7 +317,9 @@ def notify_revision_changed():
 PERMISSIONS = os.environ.get("MCPLIVE_MCP_PERMISSIONS", "edit")
 DESTRUCTIVE = {("project", "close"), ("sequences", "delete"),
                ("bin_edit", "remove"), ("clip_remove", None),
-               ("track_edit", "remove")}
+               ("track_edit", "remove"), ("effect_edit", "remove"),
+               ("transition_edit", "composition_remove"),
+               ("keyframes", "remove"), ("subtitles", "remove")}
 
 
 def _is_destructive(name, args):
@@ -401,11 +493,204 @@ def validate_args(tool, args):
 
 WRITE_TOOLS = {"bin_import", "bin_edit", "track_edit", "guides",
                "clip_insert", "clip_move", "clip_trim", "clip_split",
-               "clip_remove", "clip_edit", "timeline_batch"}
+               "clip_remove", "clip_edit", "timeline_batch",
+               "effect_edit", "transition_edit", "keyframes",
+               "title_edit", "subtitles", "audio_edit", "media_relink",
+               "media_proxy"}
+# Read actions inside Phase 4 write tools: no revision bump, allowed
+# in read-only mode, still need an open project.
+READ_ACTIONS = {("effect_edit", "preset_list"), ("keyframes", "list"),
+                ("subtitles", "list"),
+                ("audio_edit", "loudness_measure"),
+                ("media_proxy", "status")}
 WRITE_ACTIONS = {"project": {"new", "open", "save", "save_as", "close",
                              "snapshot"},
                  "sequences": {"create", "delete", "rename", "activate"},
                  "history": {"undo", "redo"}}
+
+
+def _param_problem(effect_id, params):
+    """Catalog validation teaching range/type/default, or None."""
+    spec = EFFECT_CATALOG[effect_id]["params"]
+    for name, value in (params or {}).items():
+        if name not in spec:
+            return (f"unknown parameter '{name}' for effect "
+                    f"'{effect_id}'; valid parameters: "
+                    f"{sorted(spec)}")
+        rule = spec[name]
+        if not isinstance(value, (int, float)) or \
+                isinstance(value, bool):
+            return (f"parameter '{name}' of effect '{effect_id}' must "
+                    f"be {rule['type']} in range "
+                    f"{rule['minimum']}..{rule['maximum']} "
+                    f"(default {rule['default']}), got {value!r}")
+        if value < rule["minimum"] or value > rule["maximum"]:
+            return (f"parameter '{name}' of effect '{effect_id}' must "
+                    f"be {rule['type']} in range "
+                    f"{rule['minimum']}..{rule['maximum']} "
+                    f"(default {rule['default']}), got {value}")
+    return None
+
+
+def handle_phase4(name, args):
+    """Phase 4 write/read dispatch; None means not a Phase 4 call."""
+    if name not in WRITE_TOOLS - {"bin_import", "bin_edit",
+                                  "track_edit", "guides",
+                                  "clip_insert", "clip_move",
+                                  "clip_trim", "clip_split",
+                                  "clip_remove", "clip_edit",
+                                  "timeline_batch"}:
+        return None
+    action = args.get("action")
+    if (name, action) in READ_ACTIONS:
+        if not STATE["projectOpen"]:
+            return None, True, (f"no project is open; open a project "
+                                f"before calling '{name}'")
+        if name == "effect_edit":
+            return {"presets": []}, False, None
+        if name == "keyframes":
+            return {"keyframes": STATE["keyframes"]}, False, None
+        if name == "subtitles":
+            return {"subtitles": STATE["subtitles"]}, False, None
+        if name == "audio_edit":
+            return {"loudness_lufs": STATE["loudness_lufs"]}, False, None
+        return {"proxy_enabled": STATE["proxy"]}, False, None
+
+    def apply(dry):
+        if name == "effect_edit":
+            if action == "add":
+                effect = args.get("effect")
+                if effect not in EFFECT_CATALOG:
+                    return None, (f"unknown effect {effect!r}; discover "
+                                  f"ids with effects_catalog list")
+                problem = _param_problem(effect, args.get("params"))
+                if problem:
+                    return None, problem
+                effect_id = f"effect:{uuid.uuid4()}"
+                if not dry:
+                    STATE["effects"][effect_id] = {
+                        "effect": effect, "clip_id": args.get("clip_id"),
+                        "params": args.get("params") or {}}
+                return {"effect_id": effect_id, "effect": effect}, None
+            if action in ("update", "set_transform", "set_color"):
+                entry = STATE["effects"].get(args.get("effect_id"))
+                if entry is None and action == "update":
+                    return None, (f"stale_id: {args.get('effect_id')!r} "
+                                  f"does not resolve; re-read the clip "
+                                  f"with clip_get and retry")
+                if entry is not None:
+                    problem = _param_problem(entry["effect"],
+                                             args.get("params"))
+                    if problem:
+                        return None, problem
+                    if not dry:
+                        entry["params"].update(args.get("params") or {})
+                return {"effect_id": args.get("effect_id"),
+                        "action": action}, None
+            return {"action": action,
+                    "effect_id": args.get("effect_id")}, None
+        if name == "transition_edit":
+            if action in ("mix", "crossfade"):
+                return {"action": action,
+                        "duration_frames":
+                            args.get("duration_frames", 25)}, None
+            if action == "composition_add":
+                comp_id = f"composition:{uuid.uuid4()}"
+                if not dry:
+                    STATE["compositions"][comp_id] = dict(args)
+                return {"composition_id": comp_id,
+                        "type": args.get("type", "composite")}, None
+            return {"action": action,
+                    "composition_id": args.get("composition_id")}, None
+        if name == "keyframes":
+            if action == "set":
+                entry = STATE["effects"].get(args.get("effect_id"))
+                if entry is not None:
+                    problem = _param_problem(
+                        entry["effect"],
+                        {args.get("parameter"): args.get("value")})
+                    if problem:
+                        return None, problem
+                keyframe = {"effect_id": args.get("effect_id"),
+                            "parameter": args.get("parameter"),
+                            "frame": args.get("frame"),
+                            "value": args.get("value"),
+                            "interpolation":
+                                args.get("interpolation", "linear")}
+                if not dry:
+                    STATE["keyframes"].append(keyframe)
+                return {"keyframe": keyframe}, None
+            return {"action": action}, None
+        if name == "title_edit":
+            if action == "create":
+                if not args.get("text"):
+                    return None, ("title_edit create needs 'text'; pass "
+                                  "the title text and retry")
+                bin_id = f"bin:{uuid.uuid4()}"
+                if not dry:
+                    STATE["titles"][bin_id] = dict(args)
+                return {"bin_id": bin_id,
+                        "template": args.get("template", "simple"),
+                        "editable": True}, None
+            return {"action": action, "bin_id": args.get("bin_id")}, None
+        if name == "subtitles":
+            if action == "from_transcription":
+                return None, ("from_transcription is a Phase 6 job and "
+                              "is not available yet; import an SRT/VTT "
+                              "file with action 'import' instead")
+            if action == "add":
+                if (args.get("end_frame") or 0) <= \
+                        (args.get("start_frame") or 0):
+                    return None, ("subtitle end_frame must be after "
+                                  "start_frame (frames are integers at "
+                                  "project fps)")
+                sub = {"subtitle_id": f"subtitle:{uuid.uuid4()}",
+                       "start_frame": args.get("start_frame"),
+                       "end_frame": args.get("end_frame"),
+                       "text": args.get("text", "")}
+                if not dry:
+                    STATE["subtitles"].append(sub)
+                return {"subtitle": sub}, None
+            if action == "export":
+                return {"format": args.get("format", "srt"),
+                        "path": args.get("path"),
+                        "count": len(STATE["subtitles"])}, None
+            return {"action": action}, None
+        if name == "audio_edit":
+            if action in ("volume", "pan"):
+                db = args.get("db")
+                if action == "volume" and db is not None and \
+                        not -60 <= db <= 24:
+                    return None, (f"volume db must be number in range "
+                                  f"-60..24 (default 0), got {db}")
+                return {"action": action, "db": db}, None
+            if action == "loudness_adjust":
+                target = args.get("target_lufs", -14.0)
+                return {"loudness_lufs": STATE["loudness_lufs"],
+                        "target_lufs": target,
+                        "gain_db": round(target -
+                                         STATE["loudness_lufs"], 2)}, None
+            if action == "extract_audio":
+                return {"path": args.get("path")}, None
+            return {"action": action}, None
+        if name == "media_relink":
+            if action == "relink_all_missing":
+                count = len(STATE["missing"])
+                if not dry:
+                    STATE["missing"] = []
+                return {"relinked": count,
+                        "search_folder": args.get("search_folder")}, None
+            if not dry and args.get("clip_id") in STATE["missing"]:
+                STATE["missing"].remove(args["clip_id"])
+            return {"clip_id": args.get("clip_id"),
+                    "path": args.get("path"), "relinked": 1}, None
+        if name == "media_proxy":
+            if not dry:
+                STATE["proxy"] = action == "enable"
+            return {"proxy_enabled": action == "enable"}, None
+        return {"tool": name, "action": action}, None
+
+    return run_mutation(name, args, apply)
 
 
 def handle_write(name, args):
@@ -542,7 +827,9 @@ def handle(message):
                       "revision": STATE["revision"],
                       "permissions": PERMISSIONS}
             return tool_result(request_id, status, modern=modern)
-        write = handle_write(name, args)
+        write = handle_phase4(name, args)
+        if write is None:
+            write = handle_write(name, args)
         if write is not None:
             structured, is_error, error_text = write
             return tool_result(request_id, structured, modern=modern,
@@ -568,6 +855,21 @@ def handle(message):
                                {"projectOpen": STATE["projectOpen"],
                                 "revision": STATE["revision"]},
                                modern=modern)
+        if name == "effects_catalog":
+            if args.get("action") == "get":
+                effect = EFFECT_CATALOG.get(args.get("id"))
+                if effect is None:
+                    return tool_result(
+                        request_id, None, modern=modern, is_error=True,
+                        error_text=f"unknown effect {args.get('id')!r}; "
+                                   f"use effects_catalog list")
+                return tool_result(request_id,
+                                   {"id": args["id"], **effect},
+                                   modern=modern)
+            return tool_result(request_id, {"effects": [
+                {"id": key, **value}
+                for key, value in EFFECT_CATALOG.items()]},
+                modern=modern)
         return tool_result(request_id, {"mock": True, "tool": name},
                            modern=modern)
 
@@ -627,6 +929,11 @@ def handle(message):
                 if isinstance(params.get(key), list):
                     uris.extend(u for u in params[key]
                                 if isinstance(u, str))
+            notif = params.get("notifications")
+            if isinstance(notif, dict) and isinstance(
+                    notif.get("resourceSubscriptions"), list):
+                uris.extend(u for u in notif["resourceSubscriptions"]
+                            if isinstance(u, str))
         known = {r["uri"] for r in RESOURCES}
         unknown = [u for u in uris if u not in known]
         if not uris or unknown:
@@ -639,6 +946,16 @@ def handle(message):
             STATE["subscriptions"].difference_update(uris)
         else:
             STATE["subscriptions"].update(uris)
+        if method == "subscriptions/listen":
+            PENDING_NOTIFICATIONS.append({
+                "jsonrpc": "2.0",
+                "method": "notifications/subscriptions/acknowledged",
+                "params": {
+                    "_meta": {"io.modelcontextprotocol/subscriptionId":
+                              request_id},
+                    "notifications": {"resourceSubscriptions": uris}}})
+        if method == "subscriptions/listen":
+            return None  # long-lived: ack only, no immediate result
         return result_response(
             request_id,
             {"subscribed": sorted(STATE["subscriptions"])},
@@ -704,6 +1021,10 @@ def main(argv):
                     error_text="confirmation declined via elicitation; "
                                "nothing was changed")
         if response is None:
+            while PENDING_NOTIFICATIONS:
+                sys.stdout.write(
+                    json.dumps(PENDING_NOTIFICATIONS.pop(0)) + "\n")
+            sys.stdout.flush()
             continue
         if bad_id and "id" in response:
             response["id"] = "wrong-id"

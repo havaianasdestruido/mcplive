@@ -1,0 +1,122 @@
+{
+  "name": "audio errors teach",
+  "description": "Phase 4: video-only clip + silent loudness teach next step.",
+  "restart": true,
+  "steps": [
+    {
+      "note": "new",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 90,
+        "method": "tools/call",
+        "params": {
+          "name": "project",
+          "arguments": {
+            "action": "new"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      }
+    },
+    {
+      "note": "import",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 91,
+        "method": "tools/call",
+        "params": {
+          "name": "bin_import",
+          "arguments": {
+            "paths": [
+              "tests/dataset/red.mp4",
+              "tests/dataset/green.mp4"
+            ]
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      },
+      "capture": {
+        "bin_id": "result.structuredContent.imported.0.id",
+        "bin_id2": "result.structuredContent.imported.1.id"
+      }
+    },
+    {
+      "note": "insert",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 92,
+        "method": "tools/call",
+        "params": {
+          "name": "clip_insert",
+          "arguments": {
+            "bin_id": "$capture:bin_id",
+            "track_id": "track:3",
+            "frame": 0
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      },
+      "capture": {
+        "clip_id": "result.structuredContent.clip_id"
+      }
+    },
+    {
+      "note": "loudness silence",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 93,
+        "method": "tools/call",
+        "params": {
+          "name": "audio_edit",
+          "arguments": {
+            "action": "loudness_measure",
+            "clip_id": "$capture:clip_id"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true,
+          "content": [
+            {
+              "text": "$contains:not measurable"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "note": "volume out of range",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 94,
+        "method": "tools/call",
+        "params": {
+          "name": "audio_edit",
+          "arguments": {
+            "action": "set_volume",
+            "clip_id": "$capture:clip_id",
+            "db": 99
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true
+        }
+      }
+    }
+  ]
+}

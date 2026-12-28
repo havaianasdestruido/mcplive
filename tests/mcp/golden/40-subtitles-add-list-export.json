@@ -1,0 +1,128 @@
+{
+  "name": "subtitles add/list/export + transcription gate",
+  "description": "Phase 4: subtitles add in integer frames, list, export SRT; from_transcription is a clear Phase 6 error.",
+  "restart": true,
+  "steps": [
+    {
+      "note": "new",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 73,
+        "method": "tools/call",
+        "params": {
+          "name": "project",
+          "arguments": {
+            "action": "new"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      }
+    },
+    {
+      "note": "add subtitle",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 74,
+        "method": "tools/call",
+        "params": {
+          "name": "subtitles",
+          "arguments": {
+            "action": "add",
+            "start_frame": 0,
+            "end_frame": 50,
+            "text": "Olá"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "revision": "$type:integer"
+          }
+        }
+      }
+    },
+    {
+      "note": "list subtitles",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 75,
+        "method": "tools/call",
+        "params": {
+          "name": "subtitles",
+          "arguments": {
+            "action": "list"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "subtitles": [
+              {
+                "text": "Olá",
+                "start_frame": 0,
+                "end_frame": 50
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "note": "export srt",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 76,
+        "method": "tools/call",
+        "params": {
+          "name": "subtitles",
+          "arguments": {
+            "action": "export",
+            "format": "srt",
+            "path": "/tmp/mcplive-golden.srt"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "format": "srt"
+          }
+        }
+      }
+    },
+    {
+      "note": "from_transcription gated",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 77,
+        "method": "tools/call",
+        "params": {
+          "name": "subtitles",
+          "arguments": {
+            "action": "from_transcription"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true,
+          "content": [
+            {
+              "type": "text",
+              "text": "$contains:Phase 6"
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

@@ -979,3 +979,81 @@ TEST_CASE("MCP notifications subscribe dispatch", "[MCP][Phase3][Notifications]"
     CHECK(error.value(QStringLiteral("code")).toInt() == -32002); // legacy resource-not-found
 }
 #endif
+
+// Phase 4 write tools (A1-A7): each header is optional at compile time
+// so this test builds before integration; when present, registration
+// must expose the tool with an action enum in its schema. Handler
+// behaviour needs Core/timeline and is covered by the golden harness
+// against the real binary, not here.
+#if __has_include("mcp/tools/writetools_effects.h")
+#include "mcp/tools/writetools_effects.h"
+TEST_CASE("MCP effect_edit registration", "[MCP][Phase4][Effects]")
+{
+    Mcp::ToolRegistry registry;
+    Mcp::registerEffectsWriteTools(registry);
+    const Mcp::ToolDef *tool = registry.findTool(QStringLiteral("effect_edit"));
+    REQUIRE(tool != nullptr);
+    CHECK(tool->inputSchema.value(QStringLiteral("properties")).toObject().contains(QStringLiteral("action")));
+}
+#endif
+
+#if __has_include("mcp/tools/writetools_transitions.h")
+#include "mcp/tools/writetools_transitions.h"
+TEST_CASE("MCP transition_edit registration", "[MCP][Phase4][Transitions]")
+{
+    Mcp::ToolRegistry registry;
+    Mcp::registerTransitionsWriteTools(registry);
+    CHECK(registry.findTool(QStringLiteral("transition_edit")) != nullptr);
+}
+#endif
+
+#if __has_include("mcp/tools/writetools_keyframes.h")
+#include "mcp/tools/writetools_keyframes.h"
+TEST_CASE("MCP keyframes registration", "[MCP][Phase4][Keyframes]")
+{
+    Mcp::ToolRegistry registry;
+    Mcp::registerKeyframesWriteTools(registry);
+    CHECK(registry.findTool(QStringLiteral("keyframes")) != nullptr);
+}
+#endif
+
+#if __has_include("mcp/tools/writetools_titles.h")
+#include "mcp/tools/writetools_titles.h"
+TEST_CASE("MCP title_edit registration", "[MCP][Phase4][Titles]")
+{
+    Mcp::ToolRegistry registry;
+    Mcp::registerTitlesWriteTools(registry);
+    CHECK(registry.findTool(QStringLiteral("title_edit")) != nullptr);
+}
+#endif
+
+#if __has_include("mcp/tools/writetools_subtitles.h")
+#include "mcp/tools/writetools_subtitles.h"
+TEST_CASE("MCP subtitles registration", "[MCP][Phase4][Subtitles]")
+{
+    Mcp::ToolRegistry registry;
+    Mcp::registerSubtitlesWriteTools(registry);
+    CHECK(registry.findTool(QStringLiteral("subtitles")) != nullptr);
+}
+#endif
+
+#if __has_include("mcp/tools/writetools_audio.h")
+#include "mcp/tools/writetools_audio.h"
+TEST_CASE("MCP audio_edit registration", "[MCP][Phase4][Audio]")
+{
+    Mcp::ToolRegistry registry;
+    Mcp::registerAudioWriteTools(registry);
+    CHECK(registry.findTool(QStringLiteral("audio_edit")) != nullptr);
+}
+#endif
+
+#if __has_include("mcp/tools/writetools_media.h")
+#include "mcp/tools/writetools_media.h"
+TEST_CASE("MCP media relink/proxy registration", "[MCP][Phase4][Media]")
+{
+    Mcp::ToolRegistry registry;
+    Mcp::registerMediaWriteTools(registry);
+    CHECK(registry.findTool(QStringLiteral("media_relink")) != nullptr);
+    CHECK(registry.findTool(QStringLiteral("media_proxy")) != nullptr);
+}
+#endif

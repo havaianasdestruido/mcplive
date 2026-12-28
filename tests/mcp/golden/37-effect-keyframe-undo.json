@@ -1,0 +1,190 @@
+{
+  "name": "effect add + keyframes + undo",
+  "description": "Phase 4 real flow.",
+  "restart": true,
+  "steps": [
+    {
+      "note": "new",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 60,
+        "method": "tools/call",
+        "params": {
+          "name": "project",
+          "arguments": {
+            "action": "new"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      }
+    },
+    {
+      "note": "import",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 61,
+        "method": "tools/call",
+        "params": {
+          "name": "bin_import",
+          "arguments": {
+            "paths": [
+              "tests/dataset/red.mp4",
+              "tests/dataset/green.mp4"
+            ]
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      },
+      "capture": {
+        "bin_id": "result.structuredContent.imported.0.id",
+        "bin_id2": "result.structuredContent.imported.1.id"
+      }
+    },
+    {
+      "note": "insert",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 62,
+        "method": "tools/call",
+        "params": {
+          "name": "clip_insert",
+          "arguments": {
+            "bin_id": "$capture:bin_id",
+            "track_id": "track:3",
+            "frame": 0
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      },
+      "capture": {
+        "clip_id": "result.structuredContent.clip_id"
+      }
+    },
+    {
+      "note": "add brightness",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 63,
+        "method": "tools/call",
+        "params": {
+          "name": "effect_edit",
+          "arguments": {
+            "action": "add",
+            "clip_id": "$capture:clip_id",
+            "catalog_id": "brightness",
+            "params": {
+              "level": 0.2
+            }
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      }
+    },
+    {
+      "note": "keyframe set",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 64,
+        "method": "tools/call",
+        "params": {
+          "name": "keyframes",
+          "arguments": {
+            "action": "set",
+            "clip_id": "$capture:clip_id",
+            "effect_id": "brightness",
+            "parameter": "level",
+            "frame": 0,
+            "value": 0.5,
+            "interpolation": "smooth"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      }
+    },
+    {
+      "note": "keyframe set 2",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 65,
+        "method": "tools/call",
+        "params": {
+          "name": "keyframes",
+          "arguments": {
+            "action": "set",
+            "clip_id": "$capture:clip_id",
+            "effect_id": "brightness",
+            "parameter": "level",
+            "frame": 4,
+            "value": 2
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      }
+    },
+    {
+      "note": "keyframes list",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 66,
+        "method": "tools/call",
+        "params": {
+          "name": "keyframes",
+          "arguments": {
+            "action": "list",
+            "clip_id": "$capture:clip_id",
+            "effect_id": "brightness",
+            "parameter": "level"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      }
+    },
+    {
+      "note": "undo keyframe",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 67,
+        "method": "tools/call",
+        "params": {
+          "name": "history",
+          "arguments": {
+            "action": "undo"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      }
+    }
+  ]
+}

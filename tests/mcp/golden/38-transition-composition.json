@@ -1,0 +1,121 @@
+{
+  "name": "transition list + composition error teaches",
+  "description": "Phase 4.",
+  "restart": true,
+  "steps": [
+    {
+      "note": "new",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 70,
+        "method": "tools/call",
+        "params": {
+          "name": "project",
+          "arguments": {
+            "action": "new"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      }
+    },
+    {
+      "note": "import",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 71,
+        "method": "tools/call",
+        "params": {
+          "name": "bin_import",
+          "arguments": {
+            "paths": [
+              "tests/dataset/red.mp4",
+              "tests/dataset/green.mp4"
+            ]
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      },
+      "capture": {
+        "bin_id": "result.structuredContent.imported.0.id",
+        "bin_id2": "result.structuredContent.imported.1.id"
+      }
+    },
+    {
+      "note": "insert",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 72,
+        "method": "tools/call",
+        "params": {
+          "name": "clip_insert",
+          "arguments": {
+            "bin_id": "$capture:bin_id",
+            "track_id": "track:3",
+            "frame": 0
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      },
+      "capture": {
+        "clip_id": "result.structuredContent.clip_id"
+      }
+    },
+    {
+      "note": "list transitions",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 73,
+        "method": "tools/call",
+        "params": {
+          "name": "transition_edit",
+          "arguments": {
+            "action": "list"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      }
+    },
+    {
+      "note": "mix without neighbour teaches",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 74,
+        "method": "tools/call",
+        "params": {
+          "name": "transition_edit",
+          "arguments": {
+            "action": "add_mix",
+            "clip_id": "$capture:clip_id",
+            "direction": "next"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true,
+          "content": [
+            {
+              "text": "$contains:adjacent"
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

@@ -374,11 +374,11 @@ Estimativas em semanas de uma pessoa focada (com ajuda de agentes, menos; são o
 - [x] Notificações de mudança quando humano ou agente edita (`subscriptions/listen` modern + `resources/subscribe` legacy, debounce 150 ms). Corrida: `revision_conflict` acionável, fila serial, reentrância entre clientes recusada com `busy`; buraco fechado: undo/redo agora passa pelo gate de permissão.
 - **Aceite:** harness 36/36, mcptest 558 assertions, ctest 41/42, conformance verde nas duas revisões. GUI offscreen no container trava no wizard de primeira execução do upstream, então "agente edita a janela aberta e humano desfaz com Ctrl+Z" fica como aceite manual documentado em `dev-docs/mcp/gui.md`.
 
-### Fase 4 — Efeitos, títulos, legendas, áudio (2–3 sem)
-- [ ] `effect_edit`, `transition_edit`, `keyframes` sobre catálogo validado; atalhos transform/cor.
-- [ ] `title_edit`, `subtitles` (import/export/estilos), `audio_edit` (dB, fades, loudness, ducking).
-- [ ] `media_relink`, `media_proxy`.
-- **Aceite:** agente aplica efeito com keyframes, título e legenda estilizados e ajuste de loudness, tudo desfazível e conferido em preview; parâmetro inválido é recusado com erro que ensina a faixa certa.
+### Fase 4 — Efeitos, títulos, legendas, áudio (2–3 sem) — implementada 28/12/2026
+- [x] `effect_edit`, `transition_edit`, `keyframes` sobre catálogo validado; atalhos transform/cor, presets.
+- [x] `title_edit` (XML editável, nunca imagem), `subtitles` (SRT/WebVTT import/export, estilos), `audio_edit` (dB, pan, fades, mute/solo, loudness via ffmpeg loudnorm, ducking, extract).
+- [x] `media_relink` (ambíguo nunca chuta), `media_proxy`.
+- **Aceite (headless, 28/12/2026):** efeito brightness + keyframes + parâmetro inválido recusado ensinando faixa (0..4, default 1), título lower-third, legenda, undo e save — tudo no binário real. Volume em clip só-vídeo e loudness de silêncio recusam ensinando o próximo passo. Preview visual é Fase 5. Golden 37–44 reescritos para o fluxo real; harness completo pendente de máquina livre (carga >30 de outros renders estourou timeout de startup).
 
 ### Fase 5 — Percepção, workflows e prompts (2 sem)
 - [ ] `preview_frame`, `contact_sheet`, waveform, `qc_report`, `monitor`.

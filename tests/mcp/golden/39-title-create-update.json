@@ -1,0 +1,71 @@
+{
+  "name": "title create + update",
+  "description": "Phase 4 editable title.",
+  "restart": true,
+  "steps": [
+    {
+      "note": "new",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 80,
+        "method": "tools/call",
+        "params": {
+          "name": "project",
+          "arguments": {
+            "action": "new"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      }
+    },
+    {
+      "note": "create title",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 81,
+        "method": "tools/call",
+        "params": {
+          "name": "title_edit",
+          "arguments": {
+            "action": "create",
+            "text": "Pato",
+            "template": "lower-third"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      },
+      "capture": {
+        "title_id": "result.structuredContent.id"
+      }
+    },
+    {
+      "note": "update title",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 82,
+        "method": "tools/call",
+        "params": {
+          "name": "title_edit",
+          "arguments": {
+            "action": "update",
+            "id": "$capture:title_id",
+            "text": "PatoFlamejanteTV"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      }
+    }
+  ]
+}

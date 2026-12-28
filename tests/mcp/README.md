@@ -53,6 +53,14 @@ sets `"restart": true` for a fresh connection):
 | `34-elicitation-fallback` | no elicitation capability → Phase 2 confirm_token flow |
 | `35-elicitation-accept` | elicitation capability → server `elicitation/create`, accept proceeds |
 | `36-revision-race` | same `expected_revision` twice: first wins, second `revision_conflict` |
+| `37-effect-keyframe-undo` | effect add (`effect:<uuid>`) + keyframes set/list + undo |
+| `38-transition-composition` | crossfade + composition add/update (`composition:<uuid>`) |
+| `39-title-create-update` | editable lower-third title create/update |
+| `40-subtitles-add-list-export` | subtitle frames add/list, SRT export, transcription gate (Phase 6) |
+| `41-audio-volume-loudness` | volume dB, loudness measure + dry-run adjust, fade |
+| `42-invalid-parameter-teaches-range` | out-of-range/wrong-type/unknown effect refused teaching range/default |
+| `43-relink-proxy` | relink all missing from folder, proxy status/enable |
+| `44-tools-list-phase4` | Phase 4 tools listed |
 
 On top of the golden expectations, every run enforces:
 

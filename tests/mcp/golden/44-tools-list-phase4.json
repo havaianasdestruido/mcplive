@@ -1,0 +1,45 @@
+{
+  "name": "tools/list contains Phase 4 tools",
+  "description": "Phase 4 tools are listed alongside earlier tools (contains semantics).",
+  "steps": [
+    {
+      "note": "tools/list",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 92,
+        "method": "tools/list",
+        "params": {}
+      },
+      "expect": {
+        "result": {
+          "tools": [
+            {
+              "name": "effect_edit"
+            },
+            {
+              "name": "transition_edit"
+            },
+            {
+              "name": "keyframes"
+            },
+            {
+              "name": "title_edit"
+            },
+            {
+              "name": "subtitles"
+            },
+            {
+              "name": "audio_edit"
+            },
+            {
+              "name": "media_relink"
+            },
+            {
+              "name": "media_proxy"
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

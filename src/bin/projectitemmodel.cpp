@@ -1046,7 +1046,8 @@ bool ProjectItemModel::requestAddBinClip(QString &id, const QDomElement &descrip
 bool ProjectItemModel::requestAddBinClip(QString &id, const QDomElement &description, const QString &parentId, const QString &undoText,
                                          const std::function<void(const QString &)> &readyCallBack)
 {
-    QWriteLocker locker(&m_lock);
+    // No m_lock here: the overload below takes it (non-recursive
+    // QReadWriteLock would deadlock, e.g. title creation headless).
     Fun undo = []() { return true; };
     Fun redo = []() { return true; };
     bool res = requestAddBinClip(id, description, parentId.toInt() == m_sequenceFolderId ? QStringLiteral("-1") : parentId, undo, redo, readyCallBack);

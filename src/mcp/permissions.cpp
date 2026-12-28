@@ -145,13 +145,17 @@ bool isReadAction(const QString &action)
         QStringLiteral("info"),    QStringLiteral("settings"), QStringLiteral("list"),
         QStringLiteral("get"),     QStringLiteral("presets"),  QStringLiteral("status"),
         QStringLiteral("probe"),   QStringLiteral("find"),     QStringLiteral("preview"),
-        QStringLiteral("qc"),      QStringLiteral("validate"),
+        QStringLiteral("qc"),      QStringLiteral("validate"), QStringLiteral("preset_list"),
+        QStringLiteral("loudness_measure"),
     };
     return readActions.contains(action);
 }
 
 bool isDestructiveAction(const QString &action)
 {
+    if (action.startsWith(QLatin1String("remove")) || action == QLatin1String("extract_audio")) {
+        return true;
+    }
     static const QStringList destructiveActions = {
         QStringLiteral("delete"),  QStringLiteral("remove"),   QStringLiteral("close"),
         QStringLiteral("restore"), QStringLiteral("overwrite"), QStringLiteral("purge"),
@@ -176,7 +180,9 @@ bool isReadTool(const QString &tool, const QString &action)
     static const QStringList compoundTools = {
         QStringLiteral("project"), QStringLiteral("sequences"), QStringLiteral("render"),
         QStringLiteral("history"), QStringLiteral("snapshot"),  QStringLiteral("guides"),
-        QStringLiteral("jobs"),
+        QStringLiteral("jobs"),    QStringLiteral("effect_edit"), QStringLiteral("transition_edit"),
+        QStringLiteral("keyframes"), QStringLiteral("title_edit"), QStringLiteral("subtitles"),
+        QStringLiteral("audio_edit"), QStringLiteral("media_proxy"),
     };
     if (compoundTools.contains(tool)) {
         return isReadAction(action);

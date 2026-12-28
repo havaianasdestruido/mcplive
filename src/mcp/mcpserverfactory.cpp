@@ -15,6 +15,13 @@
 #include "mcp/tools/toolregistry.h"
 #include "mcp/tools/writetools_bin.h"
 #include "mcp/tools/writetools_clips.h"
+#include "mcp/tools/writetools_media.h"
+#include "mcp/tools/writetools_audio.h"
+#include "mcp/tools/writetools_subtitles.h"
+#include "mcp/tools/writetools_titles.h"
+#include "mcp/tools/writetools_keyframes.h"
+#include "mcp/tools/writetools_transitions.h"
+#include "mcp/tools/writetools_effects.h"
 #include "mcp/tools/writetools_project.h"
 #include "mcp/tools/writetools_tracks.h"
 
@@ -47,6 +54,13 @@ std::unique_ptr<Server> makeMcpServer(const QString &mode, std::function<int()> 
     registerBinWriteTools(server->registry());
     registerTrackWriteTools(server->registry());
     registerClipWriteTools(server->registry());
+    registerEffectsWriteTools(server->registry());
+    registerTransitionsWriteTools(server->registry());
+    registerKeyframesWriteTools(server->registry());
+    registerTitlesWriteTools(server->registry());
+    registerSubtitlesWriteTools(server->registry());
+    registerAudioWriteTools(server->registry());
+    registerMediaWriteTools(server->registry());
     return server;
 }
 

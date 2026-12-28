@@ -32,6 +32,13 @@ list(APPEND kdenlive_SRCS
     mcp/tools/writetools_bin.cpp
     mcp/tools/writetools_tracks.cpp
     mcp/tools/writetools_clips.cpp
+    mcp/tools/writetools_media.cpp
+    mcp/tools/writetools_audio.cpp
+    mcp/tools/writetools_subtitles.cpp
+    mcp/tools/writetools_titles.cpp
+    mcp/tools/writetools_keyframes.cpp
+    mcp/tools/writetools_transitions.cpp
+    mcp/tools/writetools_effects.cpp
 )
 
 set(kdenlive_SRCS ${kdenlive_SRCS} PARENT_SCOPE)
