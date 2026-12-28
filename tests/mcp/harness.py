@@ -381,9 +381,15 @@ def load_cases(golden_dir, pattern=None):
 
 def _dig(obj, dotted):
     for part in dotted.split("."):
-        if not isinstance(obj, dict) or part not in obj:
+        if isinstance(obj, list) and part.isdigit():
+            index = int(part)
+            if index >= len(obj):
+                return None
+            obj = obj[index]
+        elif isinstance(obj, dict) and part in obj:
+            obj = obj[part]
+        else:
             return None
-        obj = obj[part]
     return obj
 
 

@@ -19,7 +19,9 @@
 #include "undohelper.hpp"
 
 #include <QColor>
+#include <QCoreApplication>
 #include <QDomDocument>
+#include <QElapsedTimer>
 #include <QDomElement>
 #include <QFont>
 #include <QJsonArray>
@@ -27,6 +29,7 @@
 #include <QJsonValue>
 #include <QString>
 #include <QStringList>
+#include <QThread>
 #include <QUuid>
 
 #include <memory>
@@ -466,6 +469,24 @@ bool resolveFolderId(const QJsonObject &args, QString &folderId, ToolResult &err
     return true;
 }
 
+// The MLT producer loads asynchronously after createTitleClip, so
+// getProducerProperty("xmldata") can read empty for a moment even
+// though the document is embedded. Pump events (same settle pattern
+// as bin_import) until it lands, bounded so a genuinely external
+// .kdenlivetitle clip still errors instead of hanging.
+QString waitForXmlData(const std::shared_ptr<ProjectClip> &clip, int waitMs = 10000)
+{
+    QString xmldata = clip->getProducerProperty(QStringLiteral("xmldata"));
+    QElapsedTimer timer;
+    timer.start();
+    while (xmldata.isEmpty() && timer.elapsed() < waitMs) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
+        QThread::msleep(10);
+        xmldata = clip->getProducerProperty(QStringLiteral("xmldata"));
+    }
+    return xmldata;
+}
+
 // Describe a title clip from its xmldata (first text item = main text).
 QJsonObject titleObject(const std::shared_ptr<ProjectClip> &clip)
 {
@@ -593,6 +614,7 @@ ToolResult titleCreate(const QJsonObject &args, bool dryRun)
     result.insert(QStringLiteral("action"), QStringLiteral("create"));
     result.insert(QStringLiteral("template"), templ);
     if (auto clip = pCore->projectItemModel()->getClipByBinID(binId)) {
+        waitForXmlData(clip);
         result.insert(QStringLiteral("title"), titleObject(clip));
         result.insert(QStringLiteral("id"), binClipWireId(clip));
     } else {
@@ -619,7 +641,7 @@ ToolResult titleUpdate(const QJsonObject &args, bool dryRun)
     // Start from the current style so partial updates keep the rest.
     TitleStyle style;
     QDomDocument xml;
-    const QString xmldata = clip->getProducerProperty(QStringLiteral("xmldata"));
+    const QString xmldata = waitForXmlData(clip);
     if (xmldata.isEmpty() || !xml.setContent(xmldata)) {
         return codedError(QStringLiteral("unsupported"),
                           QStringLiteral("Title clip '%1' has no embedded title document (it may reference an external .kdenlivetitle file). "
