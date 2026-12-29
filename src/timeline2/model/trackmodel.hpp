@@ -5,6 +5,12 @@
 
 #pragma once
 
+class QJsonObject;
+namespace Mcp {
+struct ToolResult;
+ToolResult handleInterchangeExport(const QJsonObject &args);
+} // namespace Mcp // mcplive
+
 #include "definitions.h"
 #include "undohelper.hpp"
 #include <QReadWriteLock>
@@ -58,6 +64,7 @@ public:
     friend class TimelineModel;
     friend class KdenliveTests;
     friend class OtioExport;
+    friend Mcp::ToolResult Mcp::handleInterchangeExport(const QJsonObject &); // mcplive
 
 private:
     /** This constructor is private, call the static construct instead */

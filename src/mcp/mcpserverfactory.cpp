@@ -30,6 +30,11 @@
 #include "mcp/tools/perception_monitor.h"
 #include "mcp/tools/analyze_tools.h"
 #include "mcp/tools/workflow_tools.h"
+#include "mcp/tools/render_tools.h"
+#include "mcp/tools/jobs_tools.h"
+#include "mcp/tools/interchange_export.h"
+#include "mcp/tools/transcribe_tools.h"
+#include "mcp/tools/render_validate.h"
 
 #include <config-kdenlive.h>
 
@@ -73,6 +78,11 @@ std::unique_ptr<Server> makeMcpServer(const QString &mode, std::function<int()> 
     registerMonitorTools(server->registry());
     registerAnalyzeTools(server->registry());
     registerWorkflowTools(server->registry());
+    registerRenderTools(server->registry());
+    registerJobsTools(server->registry());
+    registerInterchangeExportTools(server->registry()); // merged export+import dispatch
+    registerTranscribeTools(server->registry());
+    registerRenderValidateTools(server->registry());
     return server;
 }
 

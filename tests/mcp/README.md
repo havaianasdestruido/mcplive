@@ -69,6 +69,14 @@ sets `"restart": true` for a fresh connection):
 | `50-media-analyze` | silence/scenes segments; transcription gated Phase 6 |
 | `51-edit-workflow-rough-cut` | rough_cut dry_run plan, apply, one undo |
 | `52-prompts-rough-cut` | prompts/list + prompts/get rough_cut (dry_run workflow) |
+| `53-render-start-status` | render presets + start short + status (no poll in harness: flexible state) |
+| `54-render-cancel` | render start + cancel + status |
+| `55-jobs-list-status` | jobs list/status for a render job |
+| `56-interchange-export-otio` | interchange export_otio to /tmp |
+| `57-interchange-import-otio` | interchange import_otio dry_run plan |
+| `58-tasks-modern` | modern discover tasks capability + tasks/list |
+| `59-transcribe-gate` | transcribe start (job or honest backend gate) |
+| `60-render-validate` | render_validate on dataset file |
 
 On top of the golden expectations, every run enforces:
 

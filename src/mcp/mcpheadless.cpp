@@ -10,6 +10,7 @@
 #include "mcp/mcpserver.h"
 #include "mcp/mcpserverfactory.h"
 #include "mcp/notifications.h"
+#include "mcp/tasks.h"
 #include "mcp/transaction.h"
 
 #include <QElapsedTimer>
@@ -183,6 +184,7 @@ int runHeadless(const HeadlessOptions &options)
             StdioTransport *transport = stdioTransport.get();
             const quint64 notifId = Notifications::registerClient([transport](const QJsonObject &message) { transport->sendMessage(message); });
             server->setNotificationsClientId(notifId);
+            Tasks::setProgressSink([transport](const QJsonObject &message) { transport->sendMessage(message); });
             server->setElicitationHandler([server, transport](const QJsonObject &request, int timeoutMs) -> std::optional<QJsonObject> {
                 transport->sendMessage(request);
                 QElapsedTimer timer;

@@ -170,7 +170,7 @@ bool isReadTool(const QString &tool, const QString &action)
         QStringLiteral("app_status"),      QStringLiteral("bin_list"),   QStringLiteral("media_probe"),
         QStringLiteral("timeline_get"),    QStringLiteral("clip_get"),   QStringLiteral("timeline_find"),
         QStringLiteral("effects_catalog"), QStringLiteral("preview_frame"), QStringLiteral("contact_sheet"),
-        QStringLiteral("waveform"), QStringLiteral("qc_report"), QStringLiteral("media_analyze"),
+        QStringLiteral("waveform"), QStringLiteral("qc_report"), QStringLiteral("media_analyze"), QStringLiteral("render_validate"), QStringLiteral("render_presets"), QStringLiteral("transcribe"),
     };
     if (pureReadTools.contains(tool)) {
         return true;
@@ -183,7 +183,7 @@ bool isReadTool(const QString &tool, const QString &action)
         QStringLiteral("history"), QStringLiteral("snapshot"),  QStringLiteral("guides"),
         QStringLiteral("jobs"),    QStringLiteral("effect_edit"), QStringLiteral("transition_edit"),
         QStringLiteral("keyframes"), QStringLiteral("title_edit"), QStringLiteral("subtitles"),
-        QStringLiteral("audio_edit"), QStringLiteral("media_proxy"), QStringLiteral("monitor"), QStringLiteral("edit_workflow"),
+        QStringLiteral("audio_edit"), QStringLiteral("media_proxy"), QStringLiteral("monitor"), QStringLiteral("edit_workflow"), QStringLiteral("interchange"),
     };
     if (compoundTools.contains(tool)) {
         return isReadAction(action);

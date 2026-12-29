@@ -6,6 +6,7 @@
 #include "mcp/mcpgui.h"
 
 #include "mcp/notifications.h"
+#include "mcp/tasks.h"
 #include "mcp/transaction.h"
 
 #include <QCoreApplication>

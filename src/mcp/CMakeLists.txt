@@ -46,6 +46,14 @@ list(APPEND kdenlive_SRCS
     mcp/tools/analyze_tools.cpp
     mcp/tools/workflow_tools.cpp
     mcp/prompts.cpp
+    mcp/jobs.cpp
+    mcp/tasks.cpp
+    mcp/tools/render_tools.cpp
+    mcp/tools/jobs_tools.cpp
+    mcp/tools/interchange_export.cpp
+    mcp/tools/interchange_import.cpp
+    mcp/tools/transcribe_tools.cpp
+    mcp/tools/render_validate.cpp
 )
 
 set(kdenlive_SRCS ${kdenlive_SRCS} PARENT_SCOPE)

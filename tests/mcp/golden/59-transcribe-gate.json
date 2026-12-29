@@ -1,0 +1,96 @@
+{
+  "name": "transcribe honest backend",
+  "description": "Phase 6: transcription starts a job OR honest gate naming missing backend; either isError with teach or job_id. Golden pins teach path via unknown language? Flexible: status of backend.",
+  "restart": true,
+  "steps": [
+    {
+      "note": "new",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 260,
+        "method": "tools/call",
+        "params": {
+          "name": "project",
+          "arguments": {
+            "action": "new"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      }
+    },
+    {
+      "note": "import",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 261,
+        "method": "tools/call",
+        "params": {
+          "name": "bin_import",
+          "arguments": {
+            "paths": [
+              "tests/dataset/red.mp4",
+              "tests/dataset/green.mp4"
+            ]
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      },
+      "capture": {
+        "bin_id": "result.structuredContent.imported.0.id",
+        "bin_id2": "result.structuredContent.imported.1.id"
+      }
+    },
+    {
+      "note": "insert",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 262,
+        "method": "tools/call",
+        "params": {
+          "name": "clip_insert",
+          "arguments": {
+            "bin_id": "$capture:bin_id",
+            "track_id": "track:3",
+            "frame": 0
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      },
+      "capture": {
+        "clip_id": "result.structuredContent.clip_id"
+      }
+    },
+    {
+      "note": "transcribe start",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 263,
+        "method": "tools/call",
+        "params": {
+          "name": "transcribe",
+          "arguments": {
+            "action": "start",
+            "bin_id": "$capture:bin_id"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true
+        }
+      }
+    }
+  ]
+}

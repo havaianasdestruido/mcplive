@@ -1,0 +1,48 @@
+{
+  "name": "render_validate dataset",
+  "description": "Phase 6: validate a known media file (dataset; 53 output may not be done).",
+  "restart": true,
+  "steps": [
+    {
+      "note": "new",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 270,
+        "method": "tools/call",
+        "params": {
+          "name": "project",
+          "arguments": {
+            "action": "new"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      }
+    },
+    {
+      "note": "validate",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 271,
+        "method": "tools/call",
+        "params": {
+          "name": "render_validate",
+          "arguments": {
+            "path": "tests/dataset/red.mp4"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "ok": true
+          }
+        }
+      }
+    }
+  ]
+}

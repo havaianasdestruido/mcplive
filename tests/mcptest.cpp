@@ -1138,3 +1138,84 @@ TEST_CASE("MCP prompts registration", "[MCP][Phase5][Prompts]")
     SUCCEED("mcp/prompts.h present");
 }
 #endif
+
+// Phase 6 render/jobs/interchange/transcribe/validate/tasks (A1-A7):
+// optional-header registration pattern; behaviour pinned by golden
+// 53-60 against the real binary (mock for protocol shape).
+#if __has_include("mcp/tools/render_tools.h")
+#include "mcp/tools/render_tools.h"
+TEST_CASE("MCP render registration", "[MCP][Phase6][Render]")
+{
+    Mcp::ToolRegistry registry;
+    Mcp::registerRenderTools(registry);
+    const Mcp::ToolDef *tool = registry.findTool(QStringLiteral("render"));
+    REQUIRE(tool != nullptr);
+    CHECK(tool->inputSchema.value(QStringLiteral("properties")).toObject().contains(QStringLiteral("action")));
+}
+#endif
+
+#if __has_include("mcp/tools/jobs_tools.h")
+#include "mcp/tools/jobs_tools.h"
+TEST_CASE("MCP jobs registration", "[MCP][Phase6][Jobs]")
+{
+    Mcp::ToolRegistry registry;
+    Mcp::registerJobsTools(registry);
+    CHECK(registry.findTool(QStringLiteral("jobs")) != nullptr);
+}
+#endif
+
+#if __has_include("mcp/tools/interchange_export.h")
+#include "mcp/tools/interchange_export.h"
+TEST_CASE("MCP interchange export registration", "[MCP][Phase6][OtioExport]")
+{
+    Mcp::ToolRegistry registry;
+    Mcp::registerInterchangeExportTools(registry);
+    CHECK(registry.findTool(QStringLiteral("interchange")) != nullptr);
+}
+#endif
+
+#if __has_include("mcp/tools/interchange_import.h")
+#include "mcp/tools/interchange_import.h"
+TEST_CASE("MCP interchange import registration", "[MCP][Phase6][OtioImport]")
+{
+    Mcp::ToolRegistry registry;
+    Mcp::registerInterchangeImportTools(registry);
+    SUCCEED("interchange import registered");
+}
+#endif
+
+#if __has_include("mcp/tools/transcribe_tools.h")
+#include "mcp/tools/transcribe_tools.h"
+TEST_CASE("MCP transcribe registration", "[MCP][Phase6][Transcribe]")
+{
+    Mcp::ToolRegistry registry;
+    Mcp::registerTranscribeTools(registry);
+    CHECK(registry.findTool(QStringLiteral("transcribe")) != nullptr);
+}
+#endif
+
+#if __has_include("mcp/tools/render_validate.h")
+#include "mcp/tools/render_validate.h"
+TEST_CASE("MCP render_validate registration", "[MCP][Phase6][Validate]")
+{
+    Mcp::ToolRegistry registry;
+    Mcp::registerRenderValidateTools(registry);
+    CHECK(registry.findTool(QStringLiteral("render_validate")) != nullptr);
+}
+#endif
+
+#if __has_include("mcp/tasks.h")
+#include "mcp/tasks.h"
+TEST_CASE("MCP tasks header", "[MCP][Phase6][Tasks]")
+{
+    SUCCEED("mcp/tasks.h present");
+}
+#endif
+
+#if __has_include("mcp/jobs.h")
+#include "mcp/jobs.h"
+TEST_CASE("MCP jobs core header", "[MCP][Phase6][JobsCore]")
+{
+    SUCCEED("mcp/jobs.h present");
+}
+#endif

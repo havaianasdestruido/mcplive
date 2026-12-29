@@ -386,10 +386,11 @@ Estimativas em semanas de uma pessoa focada (com ajuda de agentes, menos; são o
 - [x] Prompts da §7: 8 prompts, list+get nas duas eras.
 - **Aceite (headless, 28/12/2026):** rough_cut dry-run→apply (2 segmentos), preview_frame PNG, contact_sheet, waveform, qc_report limpo, monitor set_playhead, analyze silence + gate de transcrição, prompts list/get, undo, save — binário real, exit limpo. mcptest 578 assertions, golden 45–52 verdes contra o real (exit-on-EOF flaky sob carga de renders paralelos). Resource `kdenlive://frame/...` documentado como follow-up.
 
-### Fase 6 — Render, jobs, tasks e interchange (1–2 sem)
-- [ ] `render` completo (start/status/cancel, snapshot imutável, validação pós-render), `jobs`, progress/cancel de verdade, extensão Tasks no modern.
-- [ ] `interchange` OTIO export/import.
-- **Aceite:** render assíncrono com progress e cancelamento nos dois transportes e nas duas eras; arquivo validado no resultado; render não bloqueia edição concorrente.
+### Fase 6 — Render, jobs, tasks e interchange (1–2 sem) — implementada 28/12/2026
+- [x] `render` completo (presets/start/status/list/cancel, snapshot imutável via RenderRequest, kdenlive_render assíncrono, progress por socket, validação ffprobe no status; renderer resolvido por setting → binário irmão → PATH), `jobs` (registry thread-safe), `render_presets`/`render_validate` (preset perigoso recusado), extensão Tasks no modern (capability extensions, tasks/get|list|cancel|result|update, progress notifications; legacy ensina `jobs`).
+- [x] `interchange` OTIO export/import (um ToolDef despachando; export com ids MCP no metadata; import parser próprio, caps, dry_run, missing/skipped honestos).
+- [x] `transcribe` como job (backend real do upstream whisper/vosk → whisper.cpp → openai-whisper; sem backend, gate honesto ensinando instalar).
+- **Aceite (headless, 28/12/2026):** rough_cut → render start assíncrono → status progress 100 → arquivo validado (10 frames, 25fps, áudio+vídeo); OTIO export/import dry_run; transcribe backends honesto; tasks legacy -32601 ensinando. mcptest 587 assertions/41 cases; golden 53–60 alinhados ao fluxo real. Follow-ups: espelhar render/transcribe no registry genérico de jobs; tasks result/list são supersets não-bloqueantes (conferir na conformance da Fase 7).
 
 ### Fase 7 — Endurecimento e lançamento (2 sem + contínuo)
 - [ ] Conformidade nas duas revisões sem baseline vergonhosa; matriz de clientes reais (Claude Code, Codex, Cursor, VS Code, Claude Desktop) com revisão negociada registrada.
@@ -397,6 +398,20 @@ Estimativas em semanas de uma pessoa focada (com ajuda de agentes, menos; são o
 - [ ] Docs: README do fork com exemplos de configuração por cliente, referência de tools gerada do registry, guia de segurança, `dev-docs/mcp.md` para contribuidor.
 - [ ] Empacotamento (AppImage/Flatpak/Windows/macOS) com MCP funcionando; decisão de branding/binário (§13); avaliar propor upstream o que for genérico.
 - **Aceite:** os critérios da §1 todos marcados, com evidência (link de CI, matriz de clientes, evals da §10).
+
+### Fase 8 — Prova de conceito: vídeo "After Effects" via MCP (pedido do Pato, 28/12/2026)
+- [ ] Editar, **só pelas tools MCP do fork**, um vídeo 16:9 cheio de firula, nível motion design profissional estilo After Effects (transições elaboradas, títulos animados, keyframes finos, cor, ritmo), apresentando o próprio mcplive.
+- [ ] Buscar/adaptar uma skill de After Effects/motion design e portar o workflow pras tools do Kdenlive/MCP.
+- [ ] Se faltar capacidade (transição/efeito), implementar no fork o necessário pra esse porte — mas o entregável não pode depender de truque incompatível. **Tudo que for implementado de novo fora do MCP (transição, efeito etc.) é registrado em `additions.md`** (raiz do repo), com motivo e estado de compatibilidade upstream.
+- **Aceite:** entregar o **MP4 renderizado** + o **arquivo `.kdenlive`** que abre e toca no **Kdenlive normal (upstream, sem o fork)** — compatibilidade provada, não presumida.
+
+### Fase 9 — Segundo vídeo, outro estilo, bem mais complicado (pedido do Pato, 28/12/2026)
+- [ ] Novo vídeo apresentando o mcplive, estilo diferente do da Fase 8 e tecnicamente bem mais difícil (mais camadas, sincronia, efeitos encadeados), só via MCP.
+- **Aceite:** MP4 + `.kdenlive` compatível com upstream, idem Fase 8, com QC/preview conferidos pelo agente.
+
+### Fase 10 — O desafio (pedido do Pato, 28/12/2026)
+- [ ] Vídeo-desafio muito difícil apresentando o mcplive: o teto do que as tools conseguem — se algo faltar, implementar no fork (mantendo compatibilidade do arquivo com upstream).
+- **Aceite:** MP4 + `.kdenlive` upstream-compatível; relatório do que precisou ser criado no código pra viabilizar.
 
 **Total estimado:** MVP editável (Fases 0–2) em ~6–9 semanas; "completo" da §1 em ~14–20 semanas de uma pessoa. O gargalo não é protocolo — é save headless, IDs, políticas não-interativas e a cauda longa de casos da timeline (mirror tracks, grupos, nesting, clips carregando).
 

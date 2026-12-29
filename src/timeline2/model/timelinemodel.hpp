@@ -5,6 +5,12 @@
 
 #pragma once
 
+class QJsonObject;
+namespace Mcp {
+struct ToolResult;
+ToolResult handleInterchangeExport(const QJsonObject &args);
+} // namespace Mcp // mcplive
+
 #include "definitions.h"
 #include "trackmodel.hpp"
 #include "undohelper.hpp"
@@ -109,6 +115,7 @@ public:
     friend struct TimelineFunctions;
     friend class KdenliveTests;
     friend class OtioExport;
+    friend Mcp::ToolResult Mcp::handleInterchangeExport(const QJsonObject &); // mcplive
     friend class OtioImport;
 
     bool isClosed{true};

@@ -56,7 +56,7 @@ QJsonObject serverInfo()
     return info;
 }
 
-QJsonObject serverCapabilities()
+QJsonObject serverCapabilities(bool modern)
 {
     QJsonObject tools;
     tools.insert(QStringLiteral("listChanged"), false);
@@ -77,6 +77,14 @@ QJsonObject serverCapabilities()
     capabilities.insert(QStringLiteral("prompts"), prompts);
     capabilities.insert(QStringLiteral("completions"), QJsonObject());
     capabilities.insert(QStringLiteral("logging"), QJsonObject());
+    if (modern) {
+        // Phase 6: Tasks extension, modern era only. Kept inline here
+        // (not via tasks.h) so the protocol layer stays dependency-free;
+        // Tasks::extensionsCapability() returns the same object.
+        QJsonObject extensions;
+        extensions.insert(QStringLiteral("io.modelcontextprotocol/tasks"), QJsonObject());
+        capabilities.insert(QStringLiteral("extensions"), extensions);
+    }
     return capabilities;
 }
 

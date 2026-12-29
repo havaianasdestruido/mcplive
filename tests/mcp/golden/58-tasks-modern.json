@@ -1,0 +1,62 @@
+{
+  "name": "tasks modern discover+list",
+  "description": "Phase 6: modern era tasks capability + tasks/list.",
+  "restart": true,
+  "steps": [
+    {
+      "note": "discover",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 250,
+        "method": "server/discover",
+        "params": {
+          "_meta": {
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientInfo": {
+              "name": "mcplive-harness",
+              "version": "0.1.0"
+            },
+            "io.modelcontextprotocol/clientCapabilities": {
+              "tasks": {}
+            }
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "resultType": "complete",
+          "capabilities": {
+            "extensions": {
+              "io.modelcontextprotocol/tasks": "$any"
+            }
+          }
+        }
+      }
+    },
+    {
+      "note": "tasks/list",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 251,
+        "method": "tasks/list",
+        "params": {
+          "_meta": {
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientInfo": {
+              "name": "mcplive-harness",
+              "version": "0.1.0"
+            },
+            "io.modelcontextprotocol/clientCapabilities": {
+              "tasks": {}
+            }
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "tasks": "$type:array"
+        }
+      }
+    }
+  ]
+}

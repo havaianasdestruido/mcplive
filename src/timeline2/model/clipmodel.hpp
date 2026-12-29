@@ -5,6 +5,12 @@
 
 #pragma once
 
+class QJsonObject;
+namespace Mcp {
+struct ToolResult;
+ToolResult handleInterchangeExport(const QJsonObject &args);
+} // namespace Mcp // mcplive
+
 #include "assets/keyframes/model/keyframemodellist.hpp"
 #include "moveableItem.hpp"
 #include "undohelper.hpp"
@@ -185,6 +191,7 @@ public:
     friend class TimelineController;
     friend struct TimelineFunctions;
     friend class OtioExport;
+    friend Mcp::ToolResult Mcp::handleInterchangeExport(const QJsonObject &); // mcplive
     friend class OtioImport;
 
 protected:

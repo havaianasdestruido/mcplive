@@ -68,6 +68,7 @@ CAPABILITIES = {
     "tools": {"listChanged": False},
     "resources": {"subscribe": True, "listChanged": False},
     "prompts": {"listChanged": False},
+    "tasks": {"list": {}, "cancel": {}},
     "completions": {},
     "logging": {},
 }
@@ -155,8 +156,34 @@ TOOLS = [
            "id": {"type": "string"},
            "limit": {"type": "integer", "minimum": 1},
            "cursor": {"type": "string"}}, ["action"]),
-    _tool("render", "Render presets (mock stub).",
-          {"action": _ACTION(["presets"])}, ["action"]),
+    _tool("render", "Render presets/start/status/list/cancel (mock).",
+          {"action": _ACTION(["presets", "start", "status", "list",
+                              "cancel", "validate"]),
+           "preset": {"type": "string"},
+           "output_path": {"type": "string"},
+           "path": {"type": "string"},
+           "job_id": {"type": "string"},
+           "overwrite": {"type": "boolean"},
+           "from_frame": {"type": "integer", "minimum": 0},
+           "to_frame": {"type": "integer", "minimum": 0},
+           **_MUTATION}, ["action"]),
+    _tool("render_presets", "Render preset catalog (mock).",
+          {"action": _ACTION(["list", "get"]),
+           "id": {"type": "string"}}),
+    _tool("jobs", "Job registry list/status/cancel (mock).",
+          {"action": _ACTION(["list", "status", "cancel"]),
+           "job_id": {"type": "string"}}, ["action"]),
+    _tool("interchange", "OTIO export/import (mock).",
+          {"action": _ACTION(["export_otio", "import_otio"]),
+           "path": {"type": "string"},
+           "overwrite": {"type": "boolean"}, **_MUTATION}, ["action"]),
+    _tool("transcribe", "Transcription job (mock).",
+          {"action": _ACTION(["start", "status", "cancel"]),
+           "bin_id": {"type": "string"}, "path": {"type": "string"},
+           "language": {"type": "string"},
+           "job_id": {"type": "string"}, **_MUTATION}, ["action"]),
+    _tool("render_validate", "Validate rendered file (mock).",
+          {"path": {"type": "string"}}, ["path"]),
     _tool("history", "Undo history list/undo/redo (mock).",
           {"action": _ACTION(["list", "undo", "redo"]),
            "limit": {"type": "integer", "minimum": 1},
@@ -280,18 +307,19 @@ TOOLS = [
     _tool("preview_frame", "Sequence frame as MCP image (mock).",
           {"frame": {"type": "integer", "minimum": 0},
            "sequence_id": {"type": "string"},
-           "width": {"type": "integer", "minimum": 16, "maximum": 3840},
+           "max_width": {"type": "integer", "minimum": 16, "maximum": 3840},
+           "max_height": {"type": "integer", "minimum": 16, "maximum": 3840},
+           "scale": {"type": "number"},
            "quality": {"type": "integer", "minimum": 1, "maximum": 100},
            "format": _ACTION(["jpeg", "png"])}, ["frame"]),
     _tool("contact_sheet", "N frames of a range in one image (mock).",
-          {"start_frame": {"type": "integer", "minimum": 0},
-           "end_frame": {"type": "integer", "minimum": 0},
+          {"from_frame": {"type": "integer", "minimum": 0},
+           "to_frame": {"type": "integer", "minimum": 0},
            "count": {"type": "integer", "minimum": 1, "maximum": 64},
+           "cols": {"type": "integer", "minimum": 1, "maximum": 16},
+           "clip_id": {"type": "string"},
            "sequence_id": {"type": "string"},
-           "width": {"type": "integer", "minimum": 16, "maximum": 3840},
-           "quality": {"type": "integer", "minimum": 1, "maximum": 100},
-           "format": _ACTION(["jpeg", "png"])},
-          ["start_frame", "end_frame"]),
+           "thumb_width": {"type": "integer", "minimum": 16, "maximum": 3840}}),
     _tool("waveform", "Waveform peak summary for clip/track (mock).",
           {"clip_id": {"type": "string"}, "track_id": {"type": "string"},
            "start_frame": {"type": "integer", "minimum": 0},
@@ -311,7 +339,12 @@ TOOLS = [
            "clip_id": {"type": "string"}, "bin_id": {"type": "string"},
            "path": {"type": "string"},
            "threshold_db": {"type": "number"},
-           "min_silence_frames": {"type": "integer", "minimum": 1}},
+           "min_silence_frames": {"type": "integer", "minimum": 1},
+           "noise_db": {"type": "number"},
+           "min_duration": {"type": "number"},
+           "threshold": {"type": "number"},
+           "sensitivity": {"type": "number"},
+           "limit": {"type": "integer", "minimum": 1}},
           ["action"]),
     _tool("edit_workflow", "Compound edits, dry_run plan first (mock).",
           {"action": _ACTION(["remove_silences", "rough_cut",
@@ -365,7 +398,8 @@ STATE = {"projectOpen": False, "revision": 0, "undo": [], "redo": [],
          "effects": {}, "compositions": {}, "keyframes": [],
          "titles": {}, "subtitles": [], "missing": [MOCK_CLIP_ID],
          "proxy": False, "loudness_lufs": -23.0,
-         "playhead_frame": 0, "selection": [], "playing": False}
+         "playhead_frame": 0, "selection": [], "playing": False,
+         "jobs": {}}
 PENDING_NOTIFICATIONS = []  # flushed after the current response
 MODE = os.environ.get("MCPLIVE_MCP_MODE", "headless")
 
@@ -878,20 +912,20 @@ def handle_phase5(name, args):
            "z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==")
     image = [{"type": "image", "data": png, "mimeType": "image/png"}]
     if name == "preview_frame":
-        width = args.get("width", 640)
+        width = args.get("max_width", 640)
         return ({"frame": args["frame"], "width": width,
                  "height": width * 9 // 16, "mime_type": "image/png"},
                 False, None, image)
     if name == "contact_sheet":
-        if args["end_frame"] < args["start_frame"]:
+        if args.get("to_frame", 4) < args.get("from_frame", 0):
             return None, True, ("end_frame must be >= start_frame "
                                 "(integer frames); swap them and retry"), None
         count = args.get("count", 12)
-        return ({"start_frame": args["start_frame"],
-                 "end_frame": args["end_frame"], "count": count,
-                 "frames": [args["start_frame"] +
-                            i * max(1, (args["end_frame"] -
-                                        args["start_frame"]) //
+        return ({"from_frame": args.get("from_frame", 0),
+                 "to_frame": args.get("to_frame", 4), "count": count,
+                 "frames": [args.get("from_frame", 0) +
+                            i * max(1, (args.get("to_frame", 4) -
+                                        args.get("from_frame", 0)) //
                                     max(1, count))
                             for i in range(count)],
                  "mime_type": "image/png"}, False, None, image)
@@ -923,10 +957,10 @@ def handle_phase5(name, args):
                                 "silence/beats, or import subtitles "
                                 "with subtitles action=import"), None
         if action == "silence":
-            return ({"segments": [], "threshold_db":
+            return ({"ranges": [], "threshold_db":
                      args.get("threshold_db", -40.0)}, False, None, None)
         if action == "scenes":
-            return {"scenes": [{"frame": 0}]}, False, None, None
+            return {"cuts": [{"frame": 0}]}, False, None, None
         return {"beats": []}, False, None, None
     # edit_workflow: mutation, dry_run plan first, one undo step.
     def apply(dry):
@@ -941,6 +975,51 @@ def handle_phase5(name, args):
     structured, is_error, error_text = run_mutation(
         name, args, apply)
     return structured, is_error, error_text, None
+
+
+def handle_phase6(name, args):
+    """Phase 6 dispatch; None means not a Phase 6 call."""
+    if name not in ("render", "render_presets", "jobs", "interchange",
+                    "transcribe", "render_validate"):
+        return None
+    action = args.get("action")
+    presets = [{"id": "mp4-h264", "name": "MP4 H.264"},
+               {"id": "webm-vp9", "name": "WebM VP9"}]
+    if name == "render_presets" or (name == "render" and action == "presets"):
+        return {"presets": presets}, False, None
+    if name == "render_validate" or (name == "render" and action == "validate"):
+        return {"valid": True, "path": args.get("path"),
+                "streams": [{"type": "video"}], "duration_frames": 5}, False, None
+    if name in ("render", "transcribe") and action == "start":
+        if not STATE["projectOpen"]:
+            return None, True, f"no project is open; open a project before calling '{name}'"
+        job_id = f"job:{uuid.uuid4()}"
+        STATE["jobs"][job_id] = {"job_id": job_id, "kind": name,
+                                 "state": "running", "progress": 0.5,
+                                 "output_path": args.get("output_path")}
+        return {"job_id": job_id, "state": "running",
+                "output_path": args.get("output_path")}, False, None
+    if name == "jobs" and action == "list":
+        return {"jobs": list(STATE["jobs"].values())}, False, None
+    if action in ("status", "cancel") or name == "jobs":
+        job = STATE["jobs"].get(args.get("job_id"))
+        if job is None:
+            return None, True, (f"unknown job {args.get('job_id')!r}; "
+                                f"list jobs with jobs action=list")
+        if action == "cancel":
+            job["state"] = "cancelled"
+        elif job["state"] == "running":
+            job["state"] = "done"; job["progress"] = 1.0
+        return dict(job), False, None
+    if name == "render" and action == "list":
+        return {"jobs": list(STATE["jobs"].values())}, False, None
+    if name == "interchange":
+        if not STATE["projectOpen"]:
+            return None, True, "no project is open; open a project before calling 'interchange'"
+        return {"action": action, "path": args.get("path"),
+                "dry_run": bool(args.get("dry_run")),
+                "clips": 1}, False, None
+    return {"action": action}, False, None
 
 
 def handle(message):
@@ -1021,6 +1100,11 @@ def handle(message):
                       "revision": STATE["revision"],
                       "permissions": PERMISSIONS}
             return tool_result(request_id, status, modern=modern)
+        phase6 = handle_phase6(name, args)
+        if phase6 is not None:
+            structured, is_error, error_text = phase6
+            return tool_result(request_id, structured, modern=modern,
+                               is_error=is_error, error_text=error_text)
         phase5 = handle_phase5(name, args)
         if phase5 is not None:
             structured, is_error, error_text, extra = phase5
@@ -1072,6 +1156,20 @@ def handle(message):
                 modern=modern)
         return tool_result(request_id, {"mock": True, "tool": name},
                            modern=modern)
+
+    if method == "tasks/list":
+        return result_response(request_id,
+                               {"tasks": list(STATE["jobs"].values())},
+                               modern=modern)
+    if method in ("tasks/get", "tasks/cancel"):
+        task_id = params.get("taskId") if isinstance(params, dict) else None
+        job = STATE["jobs"].get(task_id)
+        if job is None:
+            return error_response(request_id, -32602,
+                                  f"Unknown task: {task_id}")
+        if method == "tasks/cancel":
+            job["state"] = "cancelled"
+        return result_response(request_id, dict(job), modern=modern)
 
     if method == "resources/list":
         paged = paginate(RESOURCES, params)

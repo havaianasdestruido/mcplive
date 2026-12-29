@@ -1,0 +1,47 @@
+{
+  "name": "interchange import_otio dry_run",
+  "description": "Phase 6: import the file exported by 56 as dry_run plan (run after 56; mock synthesizes).",
+  "restart": true,
+  "steps": [
+    {
+      "note": "new",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 240,
+        "method": "tools/call",
+        "params": {
+          "name": "project",
+          "arguments": {
+            "action": "new"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      }
+    },
+    {
+      "note": "import otio dry",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 241,
+        "method": "tools/call",
+        "params": {
+          "name": "interchange",
+          "arguments": {
+            "action": "import_otio",
+            "path": "/workspace/mcplive-build/src/golden56.otio",
+            "dry_run": true
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      }
+    }
+  ]
+}

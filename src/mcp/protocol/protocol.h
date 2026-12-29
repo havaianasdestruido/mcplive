@@ -48,7 +48,9 @@ QJsonObject serverInfo();
 // resources from the registry, prompts and completion (both honestly
 // empty for now) and logging/setLevel. No listChanged/subscribe: the
 // server never pushes notifications in this phase.
-QJsonObject serverCapabilities();
+// @p modern adds capabilities.extensions (io.modelcontextprotocol/tasks,
+// Phase 6); legacy initialize never advertises it (plan D10).
+QJsonObject serverCapabilities(bool modern = false);
 
 // Protocol version declared by the client in params._meta, accepting both
 // the namespaced key used by the modern revision

@@ -7,6 +7,7 @@
 
 #include "permissions.h"
 #include "prompts.h"
+#include "tasks.h"
 #include "protocol/protocol.h"
 #if __has_include("notifications.h")
 #include "notifications.h"
@@ -503,7 +504,7 @@ std::optional<QJsonObject> Server::handleMessage(const QJsonObject &message)
         }
         QJsonObject result;
         result.insert(QStringLiteral("supportedVersions"), supported);
-        result.insert(QStringLiteral("capabilities"), serverCapabilities());
+        result.insert(QStringLiteral("capabilities"), serverCapabilities(modern));
         result.insert(QStringLiteral("serverInfo"), serverInfo());
         result.insert(QStringLiteral("instructions"), instructions());
         addModernCacheFields(result, modern);
@@ -639,6 +640,20 @@ std::optional<QJsonObject> Server::handleMessage(const QJsonObject &message)
             QJsonObject data;
             data.insert(QStringLiteral("name"), name);
             return makeErrorResponse(id, ErrorInvalidParams, QStringLiteral("Unknown tool: %1").arg(name), data);
+        }
+        // Phase 6 progress: if the client sent _meta.progressToken and
+        // the call started a task (structuredContent.task_id/taskId),
+        // bind them so job progress pushes notifications/progress.
+        {
+            const QJsonValue token =
+                params.value(QStringLiteral("_meta")).toObject().value(QStringLiteral("progressToken"));
+            QString taskId = toolResult->structured.value(QStringLiteral("task_id")).toString();
+            if (taskId.isEmpty()) {
+                taskId = toolResult->structured.value(QStringLiteral("taskId")).toString();
+            }
+            if (!taskId.isEmpty() && (token.isString() || token.isDouble())) {
+                Tasks::bindProgressToken(taskId, token);
+            }
         }
         return makeResultResponse(id, toolCallResultJson(*toolResult), modern);
     }
@@ -796,6 +811,14 @@ std::optional<QJsonObject> Server::handleMessage(const QJsonObject &message)
         // not emit log notifications yet.
         m_logLevel = levelValue.toString();
         return makeResultResponse(id, QJsonObject(), modern);
+    }
+
+    if (method.startsWith(QStringLiteral("tasks/"))) {
+        // Phase 6 Tasks extension (modern only; legacy gets -32601
+        // inside, pointing at the jobs tool).
+        if (const std::optional<QJsonObject> taskResponse = Tasks::handleMessage(message, modern)) {
+            return taskResponse;
+        }
     }
 
     if (method == QStringLiteral("subscriptions/listen") || method == QStringLiteral("resources/subscribe")
