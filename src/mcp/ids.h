@@ -34,6 +34,13 @@ struct ToolResult;
  * Session ids from Phase 1 (`clip:123`) keep resolving within the
  * session. All functions run on the main (GUI) thread and tolerate
  * "no project open" (empty/nullopt, never crash).
+ *
+ * Load carry (Phase 7 audit): upstream load recreates tracks,
+ * compositions and some clip producers copying only whitelists, which
+ * drops `kdenlive:mcp_id`. Until the explicit upstream carries land,
+ * persistentIdFor refreshes a fingerprint map in the document
+ * property `mcp_id_map` and resolveId rebinds a lost UUID when
+ * exactly one id-less entity still matches its fingerprint.
  */
 
 /** UUID (without braces) for kind+sessionId, minting `kdenlive:mcp_id`

@@ -1219,3 +1219,62 @@ TEST_CASE("MCP jobs core header", "[MCP][Phase6][JobsCore]")
     SUCCEED("mcp/jobs.h present");
 }
 #endif
+
+// Phase 7 big-project (a05): pagination surface of the big listings and
+// the rough_cut segment cap contract. Golden 61-64 exercise the flow;
+// these pin the schemas so a rename breaks loudly here, not in clients.
+#if __has_include("mcp/tools/readtools_timeline.h")
+#include "mcp/tools/readtools_timeline.h"
+TEST_CASE("MCP big-project timeline pagination schema", "[MCP][Phase7][BigProject]")
+{
+    Mcp::ToolRegistry registry;
+    Mcp::registerTimelineReadTools(registry);
+    const Mcp::ToolDef *tool = registry.findTool(QStringLiteral("timeline_get"));
+    REQUIRE(tool != nullptr);
+    const QJsonObject props = tool->inputSchema.value(QStringLiteral("properties")).toObject();
+    CHECK(props.contains(QStringLiteral("limit")));
+    CHECK(props.contains(QStringLiteral("cursor")));
+}
+#endif
+
+#if __has_include("mcp/tools/readtools_project.h")
+#include "mcp/tools/readtools_project.h"
+TEST_CASE("MCP big-project bin pagination schema", "[MCP][Phase7][BigProject]")
+{
+    Mcp::ToolRegistry registry;
+    Mcp::registerProjectReadTools(registry);
+    const Mcp::ToolDef *tool = registry.findTool(QStringLiteral("bin_list"));
+    REQUIRE(tool != nullptr);
+    const QJsonObject props = tool->inputSchema.value(QStringLiteral("properties")).toObject();
+    CHECK(props.contains(QStringLiteral("limit")));
+    CHECK(props.contains(QStringLiteral("cursor")));
+}
+#endif
+
+#if __has_include("mcp/tools/readtools_media.h")
+#include "mcp/tools/readtools_media.h"
+TEST_CASE("MCP big-project catalog pagination schema", "[MCP][Phase7][BigProject]")
+{
+    Mcp::ToolRegistry registry;
+    Mcp::registerMediaReadTools(registry);
+    const Mcp::ToolDef *tool = registry.findTool(QStringLiteral("effects_catalog"));
+    REQUIRE(tool != nullptr);
+    const QJsonObject props = tool->inputSchema.value(QStringLiteral("properties")).toObject();
+    CHECK(props.contains(QStringLiteral("limit")));
+    CHECK(props.contains(QStringLiteral("cursor")));
+}
+#endif
+
+#if __has_include("mcp/tools/workflow_tools.h")
+#include "mcp/tools/workflow_tools.h"
+TEST_CASE("MCP big-project rough_cut schema", "[MCP][Phase7][BigProject]")
+{
+    Mcp::ToolRegistry registry;
+    Mcp::registerWorkflowTools(registry);
+    const Mcp::ToolDef *tool = registry.findTool(QStringLiteral("edit_workflow"));
+    REQUIRE(tool != nullptr);
+    const QJsonObject props = tool->inputSchema.value(QStringLiteral("properties")).toObject();
+    CHECK(props.contains(QStringLiteral("segments")));
+    CHECK(props.contains(QStringLiteral("action")));
+}
+#endif

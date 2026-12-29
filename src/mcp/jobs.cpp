@@ -206,6 +206,11 @@ void JobRegistry::complete(const QString &id, const QJsonObject &result, const Q
 
 void JobRegistry::fail(const QString &id, const QString &error)
 {
+    fail(id, error, {});
+}
+
+void JobRegistry::fail(const QString &id, const QString &error, const QJsonObject &result)
+{
     QJsonObject snapshot;
     {
         QMutexLocker locker(&m_impl->mutex);
@@ -215,6 +220,7 @@ void JobRegistry::fail(const QString &id, const QString &error)
         }
         job->state = JobState::Failed;
         job->error = error;
+        job->result = result;
         job->message = error;
         job->updatedMs = nowMs();
         snapshot = job->toJson();

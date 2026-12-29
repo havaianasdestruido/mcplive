@@ -44,10 +44,10 @@ QStringList supportedProtocolVersions();
 QString serverName();
 QString serverVersion();
 QJsonObject serverInfo();
-// Capabilities advertised in initialize / server/discover: tools and
-// resources from the registry, prompts and completion (both honestly
-// empty for now) and logging/setLevel. No listChanged/subscribe: the
-// server never pushes notifications in this phase.
+// Capabilities advertised in initialize / server/discover: tools,
+// resources (subscribe, Phase 3), prompts (8 workflow prompts,
+// Phase 5), completion and logging/setLevel. listChanged stays
+// false: no list-change notifications are pushed yet.
 // @p modern adds capabilities.extensions (io.modelcontextprotocol/tasks,
 // Phase 6); legacy initialize never advertises it (plan D10).
 QJsonObject serverCapabilities(bool modern = false);

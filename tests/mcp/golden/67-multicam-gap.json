@@ -1,0 +1,45 @@
+{
+  "name": "multicam honest gap",
+  "description": "Phase 7: no multicam tool yet; edit_workflow unknown action must error teaching valid actions, never fake a cut.",
+  "restart": true,
+  "steps": [
+    {
+      "note": "new",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 670,
+        "method": "tools/call",
+        "params": {
+          "name": "project",
+          "arguments": {
+            "action": "new"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      }
+    },
+    {
+      "note": "multicam attempt",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 671,
+        "method": "tools/call",
+        "params": {
+          "name": "edit_workflow",
+          "arguments": {
+            "action": "multicam"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true
+        }
+      }
+    }
+  ]
+}

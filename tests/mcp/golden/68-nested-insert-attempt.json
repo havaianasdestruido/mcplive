@@ -1,0 +1,70 @@
+{
+  "name": "nested sequence insert attempt",
+  "description": "Phase 7: inserting a sequence by sequence id as bin_id; documents current behaviour (expected error teaching bin ids until nested insert lands).",
+  "restart": true,
+  "steps": [
+    {
+      "note": "new",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 680,
+        "method": "tools/call",
+        "params": {
+          "name": "project",
+          "arguments": {
+            "action": "new"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      }
+    },
+    {
+      "note": "create seq2",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 681,
+        "method": "tools/call",
+        "params": {
+          "name": "sequences",
+          "arguments": {
+            "action": "create",
+            "name": "Inner",
+            "activate": false
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      },
+      "capture": {
+        "seq2": "result.structuredContent.id"
+      }
+    },
+    {
+      "note": "insert sequence as clip",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 682,
+        "method": "tools/call",
+        "params": {
+          "name": "clip_insert",
+          "arguments": {
+            "bin_id": "$capture:seq2",
+            "frame": 0
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true
+        }
+      }
+    }
+  ]
+}

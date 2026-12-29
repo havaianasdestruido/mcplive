@@ -71,6 +71,8 @@ public:
 
     void complete(const QString &id, const QJsonObject &result = {}, const QString &message = {});
     void fail(const QString &id, const QString &error);
+    /** fail() keeping a structured result (e.g. render validation). */
+    void fail(const QString &id, const QString &error, const QJsonObject &result);
 
     /**
      * Request cancellation: marks queued/running jobs cancelled and

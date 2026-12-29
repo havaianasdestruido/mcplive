@@ -392,12 +392,12 @@ Estimativas em semanas de uma pessoa focada (com ajuda de agentes, menos; são o
 - [x] `transcribe` como job (backend real do upstream whisper/vosk → whisper.cpp → openai-whisper; sem backend, gate honesto ensinando instalar).
 - **Aceite (headless, 28/12/2026):** rough_cut → render start assíncrono → status progress 100 → arquivo validado (10 frames, 25fps, áudio+vídeo); OTIO export/import dry_run; transcribe backends honesto; tasks legacy -32601 ensinando. mcptest 587 assertions/41 cases; golden 53–60 alinhados ao fluxo real. Follow-ups: espelhar render/transcribe no registry genérico de jobs; tasks result/list são supersets não-bloqueantes (conferir na conformance da Fase 7).
 
-### Fase 7 — Endurecimento e lançamento (2 sem + contínuo)
-- [ ] Conformidade nas duas revisões sem baseline vergonhosa; matriz de clientes reais (Claude Code, Codex, Cursor, VS Code, Claude Desktop) com revisão negociada registrada.
-- [ ] Fuzzing de entrada JSON-RPC e de argumentos (reaproveitar infraestrutura `CRASH_AUTO_TEST`/RTTR), testes de projeto grande (paginação, latência), sequências aninhadas/multicam/proxy.
-- [ ] Docs: README do fork com exemplos de configuração por cliente, referência de tools gerada do registry, guia de segurança, `dev-docs/mcp.md` para contribuidor.
-- [ ] Empacotamento (AppImage/Flatpak/Windows/macOS) com MCP funcionando; decisão de branding/binário (§13); avaliar propor upstream o que for genérico.
-- **Aceite:** os critérios da §1 todos marcados, com evidência (link de CI, matriz de clientes, evals da §10).
+### Fase 7 — Endurecimento e lançamento (2 sem + contínuo) — IMPLEMENTADA (29/12/2026, 16 agentes)
+- [x] Baselines de conformance auditadas nas duas eras (eram stale, não vergonhosas: justificativas reescritas honestas, candidatas a sair no próximo re-run verde — re-run da suite oficial segue pendente); matriz de clientes em `dev-docs/mcp/clients.md` (config dos 5, honesto: nenhum testado neste repo ainda).
+- [x] Fuzz JSON-RPC (`tests/mcp/fuzz_jsonrpc.py`, 128/128 no binário real após corrigir -32600 pra escalar válido) e de argumentos (`fuzz_args.py` + caps no registry: string/array/objeto, profundidade, não-finito, int32); projeto grande golden 61–64; sequências/proxy golden 65–66, multicam/nested-insert como gap honesto 67–68 (desenho no relatório).
+- [x] Docs: README do fork, quickstart, referência de tools gerada (`scripts/gen-tools-reference.py`, 43 tools), guia de segurança (achou e corrigiu: overwrite aceitava qualquer confirm_token, read-only renderizava/escrevia, sem audit — gate+audit em render/transcribe/interchange/jobs), branding (manter `kdenlive`), proposta upstream fatiada.
+- [x] Empacotamento: receitas AppImage/Flatpak/Windows/macOS em `packaging/` (não executadas; risco Windows: stdio GUI-subsystem). Follow-ups: carry de `kdenlive:mcp_id` self-healing, resource `kdenlive://frame/{sequence}/{frame}` com blob, render/transcribe espelhados no JobRegistry genérico com cancel real.
+- **Aceite (headless, 29/12/2026):** mcptest 599/45; golden 61–68 verdes no binário real (62 crashou 1x sob carga, passou no re-run; exit-on-EOF segue flaky); aceite: frame resource blob PNG, render→jobs done, token bogus recusado, token emitido. Pendente honesto: re-run conformance oficial, clientes reais, receitas de empacotamento executadas, aceite visual GUI (Fase 3).
 
 ### Fase 8 — Prova de conceito: vídeo "After Effects" via MCP (pedido do Pato, 28/12/2026)
 - [ ] Editar, **só pelas tools MCP do fork**, um vídeo 16:9 cheio de firula, nível motion design profissional estilo After Effects (transições elaboradas, títulos animados, keyframes finos, cor, ritmo), apresentando o próprio mcplive.

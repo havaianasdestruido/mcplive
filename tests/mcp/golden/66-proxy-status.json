@@ -1,0 +1,129 @@
+{
+  "name": "media_proxy status/enable/disable",
+  "description": "Phase 7: proxy status for all, enable+disable one clip (generation is upstream ProxyTask, async).",
+  "restart": true,
+  "steps": [
+    {
+      "note": "new",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 660,
+        "method": "tools/call",
+        "params": {
+          "name": "project",
+          "arguments": {
+            "action": "new"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      }
+    },
+    {
+      "note": "import",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 661,
+        "method": "tools/call",
+        "params": {
+          "name": "bin_import",
+          "arguments": {
+            "paths": [
+              "tests/dataset/red.mp4"
+            ]
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      },
+      "capture": {
+        "bin_id": "result.structuredContent.imported.0.id"
+      }
+    },
+    {
+      "note": "proxy status all",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 662,
+        "method": "tools/call",
+        "params": {
+          "name": "media_proxy",
+          "arguments": {
+            "action": "status"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      }
+    },
+    {
+      "note": "proxy enable",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 663,
+        "method": "tools/call",
+        "params": {
+          "name": "media_proxy",
+          "arguments": {
+            "action": "enable",
+            "bin_id": "$capture:bin_id"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      }
+    },
+    {
+      "note": "proxy status one",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 664,
+        "method": "tools/call",
+        "params": {
+          "name": "media_proxy",
+          "arguments": {
+            "action": "status",
+            "bin_id": "$capture:bin_id"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      }
+    },
+    {
+      "note": "proxy disable",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 665,
+        "method": "tools/call",
+        "params": {
+          "name": "media_proxy",
+          "arguments": {
+            "action": "disable",
+            "bin_id": "$capture:bin_id"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      }
+    }
+  ]
+}

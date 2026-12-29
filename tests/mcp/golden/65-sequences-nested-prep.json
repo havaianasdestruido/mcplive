@@ -1,0 +1,175 @@
+{
+ "name": "sequences create/activate (nested prep)",
+ "description": "Phase 7: second sequence created+activated, clip inserted there, back to first; nesting a sequence clip into a timeline is NOT yet a tool (see REPORT a06).",
+ "restart": true,
+ "steps": [
+  {
+   "note": "new",
+   "send": {
+    "jsonrpc": "2.0",
+    "id": 650,
+    "method": "tools/call",
+    "params": {
+     "name": "project",
+     "arguments": {
+      "action": "new"
+     }
+    }
+   },
+   "expect": {
+    "result": {
+     "isError": false
+    }
+   }
+  },
+  {
+   "note": "list",
+   "send": {
+    "jsonrpc": "2.0",
+    "id": 651,
+    "method": "tools/call",
+    "params": {
+     "name": "sequences",
+     "arguments": {
+      "action": "list"
+     }
+    }
+   },
+   "expect": {
+    "result": {
+     "isError": false
+    }
+   },
+   "capture": {
+    "seq1": "result.structuredContent.active_sequence_id"
+   }
+  },
+  {
+   "note": "create seq2",
+   "send": {
+    "jsonrpc": "2.0",
+    "id": 652,
+    "method": "tools/call",
+    "params": {
+     "name": "sequences",
+     "arguments": {
+      "action": "create",
+      "name": "Nested inner"
+     }
+    }
+   },
+   "expect": {
+    "result": {
+     "isError": false
+    }
+   },
+   "capture": {
+    "seq2": "result.structuredContent.id"
+   }
+  },
+  {
+   "note": "import",
+   "send": {
+    "jsonrpc": "2.0",
+    "id": 653,
+    "method": "tools/call",
+    "params": {
+     "name": "bin_import",
+     "arguments": {
+      "paths": [
+       "tests/dataset/red.mp4"
+      ]
+     }
+    }
+   },
+   "expect": {
+    "result": {
+     "isError": false
+    }
+   },
+   "capture": {
+    "bin_id": "result.structuredContent.imported.0.id"
+   }
+  },
+  {
+   "note": "timeline seq2",
+   "send": {
+    "jsonrpc": "2.0",
+    "id": 659,
+    "method": "tools/call",
+    "params": {
+     "name": "timeline_get",
+     "arguments": {}
+    }
+   },
+   "expect": {
+    "result": {
+     "isError": false
+    }
+   },
+   "capture": {
+    "track_id": "result.structuredContent.tracks.0.id"
+   }
+  },
+  {
+   "note": "insert in seq2",
+   "send": {
+    "jsonrpc": "2.0",
+    "id": 654,
+    "method": "tools/call",
+    "params": {
+     "name": "clip_insert",
+     "arguments": {
+      "bin_id": "$capture:bin_id",
+      "frame": 0,
+      "track_id": "$capture:track_id"
+     }
+    }
+   },
+   "expect": {
+    "result": {
+     "isError": false
+    }
+   }
+  },
+  {
+   "note": "activate seq1",
+   "send": {
+    "jsonrpc": "2.0",
+    "id": 655,
+    "method": "tools/call",
+    "params": {
+     "name": "sequences",
+     "arguments": {
+      "action": "activate",
+      "id": "$capture:seq1"
+     }
+    }
+   },
+   "expect": {
+    "result": {
+     "isError": false
+    }
+   }
+  },
+  {
+   "note": "list again",
+   "send": {
+    "jsonrpc": "2.0",
+    "id": 656,
+    "method": "tools/call",
+    "params": {
+     "name": "sequences",
+     "arguments": {
+      "action": "list"
+     }
+    }
+   },
+   "expect": {
+    "result": {
+     "isError": false
+    }
+   }
+  }
+ ]
+}

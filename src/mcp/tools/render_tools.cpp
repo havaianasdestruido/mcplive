@@ -8,6 +8,7 @@
 #include "core.h"
 #include "doc/kdenlivedoc.h"
 #include "kdenlivesettings.h"
+#include "mcp/jobs.h"
 #include "mcp/permissions.h"
 #include "mcp/tools/toolregistry.h"
 #include "profiles/profilemodel.hpp"
@@ -27,6 +28,8 @@
 #include <QLocalServer>
 #include <QLocalSocket>
 #include <QMap>
+#include <QMetaObject>
+#include <QThread>
 #include <QProcess>
 #include <QRegularExpression>
 #include <QString>
@@ -58,10 +61,13 @@ QJsonObject prop(const QString &type, const QString &description)
 }
 
 // ---------------------------------------------------------------- job registry
-// Local static registry for now; a2-jobs owns the generic registry —
-// see REPORT.md for the interface this exposes for integration:
-// jobJson() shape {job_id,kind:"render",state,progress,...} and the
-// states queued|running|validating|completed|failed|cancelled.
+// Local registry keeps the render-specific state (process, socket,
+// validation); every job is ALSO mirrored into the generic JobRegistry
+// (Phase 7) under the SAME job_id: the registry mints the id, progress/
+// state/result sync on every transition, and `jobs cancel` reaches the
+// real process through the registry cancel callback. Local states
+// queued|running|validating|completed|failed|cancelled map to generic
+// queued|running|running|done|failed|cancelled.
 
 struct RenderJobState {
     QString id;
@@ -77,6 +83,7 @@ struct RenderJobState {
     QDateTime startedAt;
     QDateTime finishedAt;
     bool cancelRequested = false;
+    int lastMirroredProgress = -1; // throttle JobRegistry notifications
     QProcess *process = nullptr;   // kdenlive_render child, GUI thread
     QLocalSocket *socket = nullptr; // progress socket, when we own the server
 };
@@ -134,6 +141,60 @@ std::shared_ptr<RenderJobState> findJob(const QJsonObject &args, ToolResult &err
     return job;
 }
 
+// ------------------------------------------------------- JobRegistry mirror
+// All mirror calls happen on the GUI thread (tool handlers, QProcess /
+// QLocalSocket signals); JobRegistry itself is thread-safe, so this is
+// safe regardless. The cancel callback may fire on another thread (jobs
+// tool is GUI today, Tasks may not be), so it marshals back before
+// touching QProcess/QLocalSocket.
+
+void requestCancel(const std::shared_ptr<RenderJobState> &job)
+{
+    if (job->state == QLatin1String("completed") || job->state == QLatin1String("failed")
+        || job->state == QLatin1String("cancelled")) {
+        return;
+    }
+    job->cancelRequested = true;
+    if (job->socket && job->socket->state() == QLocalSocket::ConnectedState) {
+        job->socket->write("abort");
+        job->socket->flush();
+    }
+    if (job->process) {
+        job->process->kill(); // finished handler settles state=cancelled
+    } else {
+        job->state = QStringLiteral("cancelled");
+        job->finishedAt = QDateTime::currentDateTimeUtc();
+    }
+}
+
+void mirrorProgress(const std::shared_ptr<RenderJobState> &job, const QString &message = {})
+{
+    if (job->progress == job->lastMirroredProgress && message.isEmpty()) {
+        return;
+    }
+    job->lastMirroredProgress = job->progress;
+    JobRegistry::instance().updateProgress(job->id, job->progress / 100.0,
+                                           message.isEmpty()
+                                               ? QStringLiteral("rendering frame %1/%2").arg(job->frame).arg(job->totalFrames)
+                                               : message);
+}
+
+/** Sync a terminal local state into the generic registry (idempotent:
+ *  registry terminal states are final, so a cancel that already landed
+ *  there wins over a late completion/failure here). */
+void mirrorFinish(const std::shared_ptr<RenderJobState> &job)
+{
+    auto &registry = JobRegistry::instance();
+    if (job->state == QLatin1String("completed")) {
+        registry.complete(job->id, jobJson(*job), QStringLiteral("render complete and validated"));
+    } else if (job->state == QLatin1String("failed")) {
+        registry.fail(job->id, job->error, jobJson(*job));
+    } else if (job->state == QLatin1String("cancelled")) {
+        QString ignored;
+        registry.cancel(job->id, ignored); // no-op if jobs-cancel got here first
+    }
+}
+
 // ------------------------------------------------------- progress socket
 // kdenlive_render reports to org.kde.kdenlive-<pid> (the --pid arg),
 // same JSON protocol as RenderServer. Headless there is no GUI
@@ -175,6 +236,7 @@ void handleProgressJson(const QJsonObject &json, QLocalSocket *socket)
             if (job->state == QLatin1String("queued")) {
                 job->state = QStringLiteral("running");
             }
+            mirrorProgress(job);
         }
     }
     if (json.contains(QStringLiteral("setRenderingFinished")) && job) {
@@ -239,6 +301,7 @@ void ensureProgressServer()
 void validateOutput(const std::shared_ptr<RenderJobState> &job)
 {
     job->state = QStringLiteral("validating");
+    mirrorProgress(job, QStringLiteral("validating rendered file (ffprobe)"));
     auto *probe = new QProcess();
     QObject::connect(probe, &QProcess::finished, probe,
                      [job, probe](int exitCode, QProcess::ExitStatus exitStatus) {
@@ -289,7 +352,8 @@ void validateOutput(const std::shared_ptr<RenderJobState> &job)
                                                              "(see validation); the output file is not trustworthy.");
                              }
                          }
-                         probe->deleteLater();
+                         mirrorFinish(job);
+                        probe->deleteLater();
                      });
     probe->start(QStringLiteral("ffprobe"),
                  {QStringLiteral("-v"), QStringLiteral("error"), QStringLiteral("-show_streams"),
@@ -302,6 +366,7 @@ void validateOutput(const std::shared_ptr<RenderJobState> &job)
         job->validation = validation;
         job->finishedAt = QDateTime::currentDateTimeUtc();
         job->state = job->cancelRequested ? QStringLiteral("cancelled") : QStringLiteral("failed");
+        mirrorFinish(job);
         probe->deleteLater();
     }
 }
@@ -589,12 +654,32 @@ ToolResult renderStart(const QJsonObject &args)
     const RenderRequest::RenderJob &renderJob = renderJobs.front();
 
     auto job = std::make_shared<RenderJobState>();
-    job->id = QStringLiteral("job:") + QUuid::createUuid().toString(QUuid::WithoutBraces);
     job->outputPath = outputInfo.absoluteFilePath();
     job->playlistPath = renderJob.playlistPath;
     job->preset = presetLabel;
     job->totalFrames = to - from + 1;
     job->startedAt = QDateTime::currentDateTimeUtc();
+    {
+        QJsonObject detail;
+        detail.insert(QStringLiteral("output_path"), job->outputPath);
+        detail.insert(QStringLiteral("preset"), job->preset);
+        detail.insert(QStringLiteral("total_frames"), job->totalFrames);
+        detail.insert(QStringLiteral("snapshot_playlist"), job->playlistPath);
+        std::weak_ptr<RenderJobState> weak = job;
+        job->id = JobRegistry::instance().create(QStringLiteral("render"), detail, [weak]() {
+            // May run on any thread; QProcess/QLocalSocket are GUI-owned.
+            auto locked = weak.lock();
+            if (!locked) {
+                return;
+            }
+            if (QCoreApplication::instance() && QThread::currentThread() != QCoreApplication::instance()->thread()) {
+                QMetaObject::invokeMethod(
+                    QCoreApplication::instance(), [locked]() { requestCancel(locked); }, Qt::QueuedConnection);
+            } else {
+                requestCancel(locked);
+            }
+        });
+    }
     jobs().insert(job->id, job);
 
     ensureProgressServer();
@@ -634,24 +719,31 @@ ToolResult renderStart(const QJsonObject &args)
                          } else {
                              validateOutput(job);
                          }
+                         if (job->state != QLatin1String("validating")) {
+                             mirrorFinish(job);
+                         }
                          process->deleteLater();
                      });
     QObject::connect(process, &QProcess::errorOccurred, process, [job, process](QProcess::ProcessError) {
-        if (job->state == QLatin1String("queued") || job->state == QLatin1String("running")) {
+        if (!job->cancelRequested
+            && (job->state == QLatin1String("queued") || job->state == QLatin1String("running"))) {
             job->state = QStringLiteral("failed");
             job->finishedAt = QDateTime::currentDateTimeUtc();
             job->error = QStringLiteral("Could not run kdenlive_render (%1): %2. Check the installation / "
                                         "KdenliveSettings renderer path.")
                              .arg(process->program(), process->errorString());
+            mirrorFinish(job);
         }
     });
     job->state = QStringLiteral("running");
+    JobRegistry::instance().markRunning(job->id, QStringLiteral("rendering to %1").arg(job->outputPath));
     process->start();
     if (!process->waitForStarted(5000)) {
         job->state = QStringLiteral("failed");
         job->finishedAt = QDateTime::currentDateTimeUtc();
         job->error = QStringLiteral("kdenlive_render did not start (%1): %2")
                          .arg(process->program(), process->errorString());
+        mirrorFinish(job);
         QJsonObject out = jobJson(*job);
         out.insert(QStringLiteral("action"), QStringLiteral("start"));
         return ToolResult::error(job->error, out);
@@ -707,16 +799,13 @@ ToolResult renderCancel(const QJsonObject &args)
         out.insert(QStringLiteral("hint"), QStringLiteral("Job already finished; nothing to cancel."));
         return ToolResult::ok(out);
     }
-    job->cancelRequested = true;
-    if (job->socket && job->socket->state() == QLocalSocket::ConnectedState) {
-        job->socket->write("abort");
-        job->socket->flush();
-    }
-    if (job->process) {
-        job->process->kill();
-    } else {
-        job->state = QStringLiteral("cancelled");
-        job->finishedAt = QDateTime::currentDateTimeUtc();
+    // Route through the generic registry so both views agree: it marks
+    // the job cancelled and invokes our callback (requestCancel), which
+    // aborts via socket and kills kdenlive_render. If the registry
+    // already has it terminal (jobs-cancel raced us), request directly.
+    QString registryError;
+    if (!JobRegistry::instance().cancel(job->id, registryError)) {
+        requestCancel(job);
     }
     QJsonObject out = jobJson(*job);
     out.insert(QStringLiteral("action"), QStringLiteral("cancel"));
@@ -811,7 +900,13 @@ void registerRenderTools(ToolRegistry &registry)
     def.annotations.insert(QStringLiteral("destructiveHint"), true);
     def.annotations.insert(QStringLiteral("idempotentHint"), false);
     def.annotations.insert(QStringLiteral("openWorldHint"), false);
-    def.handler = [](const QJsonObject &args) { return renderTool(args); };
+    def.handler = [](const QJsonObject &args) {
+        ToolResult error;
+        if (!checkPermission(QStringLiteral("render"), args, error)) { auditLog(QStringLiteral("render"), args, false); return error; }
+        ToolResult result = renderTool(args);
+        auditLog(QStringLiteral("render"), args, !result.isError);
+        return result;
+    };
     registry.addTool(def);
 }
 

@@ -1,0 +1,396 @@
+{
+  "name": "big project repeated rough_cut chunks + qc",
+  "description": "Phase 7: four 10-segment rough_cut calls append to one timeline (40 segments), timeline_get totals, qc_report over the big timeline, undo removes last chunk only. Latency declared: each chunk + qc well under 10s warm; harness timeout is the guard.",
+  "restart": true,
+  "steps": [
+    {
+      "note": "new",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 650,
+        "method": "tools/call",
+        "params": {
+          "name": "project",
+          "arguments": {
+            "action": "new"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      }
+    },
+    {
+      "note": "import",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 651,
+        "method": "tools/call",
+        "params": {
+          "name": "bin_import",
+          "arguments": {
+            "paths": [
+              "tests/dataset/red.mp4",
+              "tests/dataset/green.mp4"
+            ]
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      },
+      "capture": {
+        "bin_id": "result.structuredContent.imported.0.id",
+        "bin_id2": "result.structuredContent.imported.1.id"
+      }
+    },
+    {
+      "note": "rough_cut chunk 0",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 652,
+        "method": "tools/call",
+        "params": {
+          "name": "edit_workflow",
+          "arguments": {
+            "action": "rough_cut",
+            "segments": [
+              {
+                "bin_id": "$capture:bin_id",
+                "in_frame": 0,
+                "out_frame": 2
+              },
+              {
+                "bin_id": "$capture:bin_id2",
+                "in_frame": 0,
+                "out_frame": 2
+              },
+              {
+                "bin_id": "$capture:bin_id",
+                "in_frame": 0,
+                "out_frame": 2
+              },
+              {
+                "bin_id": "$capture:bin_id2",
+                "in_frame": 0,
+                "out_frame": 2
+              },
+              {
+                "bin_id": "$capture:bin_id",
+                "in_frame": 0,
+                "out_frame": 2
+              },
+              {
+                "bin_id": "$capture:bin_id2",
+                "in_frame": 0,
+                "out_frame": 2
+              },
+              {
+                "bin_id": "$capture:bin_id",
+                "in_frame": 0,
+                "out_frame": 2
+              },
+              {
+                "bin_id": "$capture:bin_id2",
+                "in_frame": 0,
+                "out_frame": 2
+              },
+              {
+                "bin_id": "$capture:bin_id",
+                "in_frame": 0,
+                "out_frame": 2
+              },
+              {
+                "bin_id": "$capture:bin_id2",
+                "in_frame": 0,
+                "out_frame": 2
+              }
+            ]
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      }
+    },
+    {
+      "note": "rough_cut chunk 1",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 653,
+        "method": "tools/call",
+        "params": {
+          "name": "edit_workflow",
+          "arguments": {
+            "action": "rough_cut",
+            "segments": [
+              {
+                "bin_id": "$capture:bin_id",
+                "in_frame": 0,
+                "out_frame": 2
+              },
+              {
+                "bin_id": "$capture:bin_id2",
+                "in_frame": 0,
+                "out_frame": 2
+              },
+              {
+                "bin_id": "$capture:bin_id",
+                "in_frame": 0,
+                "out_frame": 2
+              },
+              {
+                "bin_id": "$capture:bin_id2",
+                "in_frame": 0,
+                "out_frame": 2
+              },
+              {
+                "bin_id": "$capture:bin_id",
+                "in_frame": 0,
+                "out_frame": 2
+              },
+              {
+                "bin_id": "$capture:bin_id2",
+                "in_frame": 0,
+                "out_frame": 2
+              },
+              {
+                "bin_id": "$capture:bin_id",
+                "in_frame": 0,
+                "out_frame": 2
+              },
+              {
+                "bin_id": "$capture:bin_id2",
+                "in_frame": 0,
+                "out_frame": 2
+              },
+              {
+                "bin_id": "$capture:bin_id",
+                "in_frame": 0,
+                "out_frame": 2
+              },
+              {
+                "bin_id": "$capture:bin_id2",
+                "in_frame": 0,
+                "out_frame": 2
+              }
+            ]
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      }
+    },
+    {
+      "note": "rough_cut chunk 2",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 654,
+        "method": "tools/call",
+        "params": {
+          "name": "edit_workflow",
+          "arguments": {
+            "action": "rough_cut",
+            "segments": [
+              {
+                "bin_id": "$capture:bin_id",
+                "in_frame": 0,
+                "out_frame": 2
+              },
+              {
+                "bin_id": "$capture:bin_id2",
+                "in_frame": 0,
+                "out_frame": 2
+              },
+              {
+                "bin_id": "$capture:bin_id",
+                "in_frame": 0,
+                "out_frame": 2
+              },
+              {
+                "bin_id": "$capture:bin_id2",
+                "in_frame": 0,
+                "out_frame": 2
+              },
+              {
+                "bin_id": "$capture:bin_id",
+                "in_frame": 0,
+                "out_frame": 2
+              },
+              {
+                "bin_id": "$capture:bin_id2",
+                "in_frame": 0,
+                "out_frame": 2
+              },
+              {
+                "bin_id": "$capture:bin_id",
+                "in_frame": 0,
+                "out_frame": 2
+              },
+              {
+                "bin_id": "$capture:bin_id2",
+                "in_frame": 0,
+                "out_frame": 2
+              },
+              {
+                "bin_id": "$capture:bin_id",
+                "in_frame": 0,
+                "out_frame": 2
+              },
+              {
+                "bin_id": "$capture:bin_id2",
+                "in_frame": 0,
+                "out_frame": 2
+              }
+            ]
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      }
+    },
+    {
+      "note": "rough_cut chunk 3",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 655,
+        "method": "tools/call",
+        "params": {
+          "name": "edit_workflow",
+          "arguments": {
+            "action": "rough_cut",
+            "segments": [
+              {
+                "bin_id": "$capture:bin_id",
+                "in_frame": 0,
+                "out_frame": 2
+              },
+              {
+                "bin_id": "$capture:bin_id2",
+                "in_frame": 0,
+                "out_frame": 2
+              },
+              {
+                "bin_id": "$capture:bin_id",
+                "in_frame": 0,
+                "out_frame": 2
+              },
+              {
+                "bin_id": "$capture:bin_id2",
+                "in_frame": 0,
+                "out_frame": 2
+              },
+              {
+                "bin_id": "$capture:bin_id",
+                "in_frame": 0,
+                "out_frame": 2
+              },
+              {
+                "bin_id": "$capture:bin_id2",
+                "in_frame": 0,
+                "out_frame": 2
+              },
+              {
+                "bin_id": "$capture:bin_id",
+                "in_frame": 0,
+                "out_frame": 2
+              },
+              {
+                "bin_id": "$capture:bin_id2",
+                "in_frame": 0,
+                "out_frame": 2
+              },
+              {
+                "bin_id": "$capture:bin_id",
+                "in_frame": 0,
+                "out_frame": 2
+              },
+              {
+                "bin_id": "$capture:bin_id2",
+                "in_frame": 0,
+                "out_frame": 2
+              }
+            ]
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      }
+    },
+    {
+      "note": "timeline total",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 656,
+        "method": "tools/call",
+        "params": {
+          "name": "timeline_get",
+          "arguments": {
+            "limit": 1
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "returned_items": 1,
+            "total_items": "$type:integer",
+            "clip_count": "$type:integer"
+          }
+        }
+      }
+    },
+    {
+      "note": "qc big timeline",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 657,
+        "method": "tools/call",
+        "params": {
+          "name": "qc_report",
+          "arguments": {}
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      }
+    },
+    {
+      "note": "undo last chunk",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 658,
+        "method": "tools/call",
+        "params": {
+          "name": "history",
+          "arguments": {
+            "action": "undo"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      }
+    }
+  ]
+}

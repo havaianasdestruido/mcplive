@@ -217,6 +217,16 @@ void StdioTransport::processLine(const QByteArray &rawLine)
     QJsonParseError parseError;
     const QJsonDocument document = QJsonDocument::fromJson(line, &parseError);
     if (parseError.error != QJsonParseError::NoError) {
+        // QJsonDocument only parses objects/arrays at top level, so a
+        // bare JSON scalar (null/true/42/"ping") lands here even though
+        // it is valid JSON: that is -32600 Invalid Request, not -32700.
+        QJsonParseError scalarError;
+        QJsonDocument::fromJson(QByteArray("[") + line + QByteArray("]"), &scalarError);
+        if (scalarError.error == QJsonParseError::NoError) {
+            sendError(-32600, QStringLiteral("Invalid Request"),
+                      QStringLiteral("message must be a JSON object"));
+            return;
+        }
         sendError(-32700, QStringLiteral("Parse error"), parseError.errorString());
         return;
     }

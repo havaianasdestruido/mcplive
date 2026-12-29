@@ -9,6 +9,7 @@
 #include "bin/projectitemmodel.h"
 #include "core.h"
 #include "kdenlivesettings.h"
+#include "mcp/jobs.h"
 #include "mcp/permissions.h"
 #include "mcp/tools/toolregistry.h"
 #include "profiles/profilemodel.hpp"
@@ -23,7 +24,10 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonValue>
+#include <QCoreApplication>
 #include <QMap>
+#include <QMetaObject>
+#include <QThread>
 #include <QObject>
 #include <QProcess>
 #include <QRegularExpression>
@@ -297,6 +301,7 @@ struct Job {
     QString binId;
     Fps fps;
     double progress = -1; // 0..1, -1 unknown
+    double lastMirroredProgress = -2; // throttle JobRegistry notifications
     QString error;
     QString logTail;
     std::vector<Segment> segments;
@@ -352,6 +357,26 @@ void appendLog(Job &job, const QString &chunk)
     }
 }
 
+// ------------------------------------------------------- JobRegistry mirror
+// Same contract as render: the generic registry mints the job_id, local
+// state stays authoritative for segments/result, progress/state/result
+// sync into JobRegistry, and `jobs cancel` kills the real process via
+// the registry cancel callback (marshalled to the GUI thread, which owns
+// QProcess/QTimer). Local extracting|running -> generic running,
+// done -> done, error -> failed, cancelled -> cancelled.
+
+void mirrorProgress(const std::shared_ptr<Job> &job)
+{
+    if (job->progress < 0 || job->progress == job->lastMirroredProgress) {
+        return;
+    }
+    job->lastMirroredProgress = job->progress;
+    JobRegistry::instance().updateProgress(job->id, job->progress,
+                                           QStringLiteral("transcribing (%1, %2)").arg(job->backend, job->state));
+}
+
+void requestCancel(const std::shared_ptr<Job> &job); // defined after finishJob
+
 void finishJob(const std::shared_ptr<Job> &job, const QString &state, const QString &error = QString())
 {
     job->state = state;
@@ -369,6 +394,43 @@ void finishJob(const std::shared_ptr<Job> &job, const QString &state, const QStr
         job->process->deleteLater();
         job->process = nullptr;
     }
+    // Mirror terminal state (idempotent: registry terminal is final, so
+    // a jobs-cancel that landed first wins over a late done/error).
+    auto &registry = JobRegistry::instance();
+    if (state == QLatin1String("done")) {
+        QJsonObject result;
+        result.insert(QStringLiteral("segment_count"), int(job->segments.size()));
+        result.insert(QStringLiteral("backend"), job->backend);
+        result.insert(QStringLiteral("model"), job->model);
+        const QString language = !job->detectedLanguage.isEmpty() ? job->detectedLanguage : job->language;
+        if (!language.isEmpty()) {
+            result.insert(QStringLiteral("language"), language);
+        }
+        result.insert(QStringLiteral("source"), job->sourcePath);
+        result.insert(QStringLiteral("hint"),
+                      QStringLiteral("Segments via transcribe action \"result\" with this job_id."));
+        registry.complete(job->id, result, QStringLiteral("transcription done"));
+    } else if (state == QLatin1String("error")) {
+        QJsonObject result;
+        result.insert(QStringLiteral("backend"), job->backend);
+        result.insert(QStringLiteral("source"), job->sourcePath);
+        registry.fail(job->id, error, result);
+    } else if (state == QLatin1String("cancelled")) {
+        QString ignored;
+        registry.cancel(job->id, ignored); // no-op if jobs-cancel got here first
+    }
+}
+
+void requestCancel(const std::shared_ptr<Job> &job)
+{
+    if (job->state == QLatin1String("done") || job->state == QLatin1String("error")
+        || job->state == QLatin1String("cancelled")) {
+        return;
+    }
+    if (job->process) {
+        job->process->kill();
+    }
+    finishJob(job, QStringLiteral("cancelled"));
 }
 
 // ------------------------------------------------------------ SRT / JSON
@@ -507,6 +569,7 @@ void startProcess(const std::shared_ptr<Job> &job, const QString &program, const
     process->setProcessChannelMode(QProcess::MergedChannels);
     QObject::connect(process, &QProcess::readyReadStandardOutput, process, [job, process]() {
         appendLog(*job, QString::fromUtf8(process->readAllStandardOutput()));
+        mirrorProgress(job);
     });
     QObject::connect(process, static_cast<void (QProcess::*)(int, QProcess::ExitStatus)>(&QProcess::finished), process,
                      [job, onFinished](int exitCode, QProcess::ExitStatus status) {
@@ -538,6 +601,8 @@ void startProcess(const std::shared_ptr<Job> &job, const QString &program, const
 void runRecognizer(const std::shared_ptr<Job> &job, const Backend &backend, const QString &wavPath)
 {
     job->state = QStringLiteral("running");
+    JobRegistry::instance().updateProgress(job->id, job->progress < 0 ? 0.0 : job->progress,
+                                           QStringLiteral("transcribing (%1)").arg(job->backend));
     const QString tmpDir = job->tmp->path();
     const QString base = QFileInfo(wavPath).completeBaseName();
     QString program;
@@ -738,7 +803,6 @@ ToolResult startJob(const QJsonObject &args)
     }
 
     auto job = std::make_shared<Job>();
-    job->id = QString(QLatin1String("job:") + QUuid::createUuid().toString(QUuid::WithoutBraces));
     job->backend = chosen->id;
     job->model = model;
     job->language = language;
@@ -750,12 +814,35 @@ ToolResult startJob(const QJsonObject &args)
     if (!job->tmp->isValid()) {
         return codedError(QStringLiteral("io_error"), QStringLiteral("Could not create a temporary directory for the transcription job."));
     }
+    {
+        QJsonObject detail;
+        detail.insert(QStringLiteral("backend"), job->backend);
+        detail.insert(QStringLiteral("model"), job->model);
+        detail.insert(QStringLiteral("source"), job->sourcePath);
+        if (!job->binId.isEmpty()) {
+            detail.insert(QStringLiteral("bin_id"), job->binId);
+        }
+        std::weak_ptr<Job> weak = job;
+        job->id = JobRegistry::instance().create(QStringLiteral("transcription"), detail, [weak]() {
+            auto locked = weak.lock();
+            if (!locked) {
+                return;
+            }
+            if (QCoreApplication::instance() && QThread::currentThread() != QCoreApplication::instance()->thread()) {
+                QMetaObject::invokeMethod(
+                    QCoreApplication::instance(), [locked]() { requestCancel(locked); }, Qt::QueuedConnection);
+            } else {
+                requestCancel(locked);
+            }
+        });
+    }
     jobs().insert(job->id, job);
     pruneJobs();
 
     const Backend backendCopy = *chosen;
     const QString wavPath = QDir(job->tmp->path()).absoluteFilePath(QStringLiteral("audio.wav"));
     job->state = QStringLiteral("extracting");
+    JobRegistry::instance().markRunning(job->id, QStringLiteral("extracting audio (ffmpeg)"));
     startProcess(job, ffmpeg,
                  {QStringLiteral("-hide_banner"), QStringLiteral("-nostats"), QStringLiteral("-y"), QStringLiteral("-i"), source.path,
                   QStringLiteral("-vn"), QStringLiteral("-ac"), QStringLiteral("1"), QStringLiteral("-ar"), QStringLiteral("16000"),
@@ -860,10 +947,13 @@ ToolResult transcribe(const QJsonObject &args)
             out.insert(QStringLiteral("note"), QStringLiteral("Job already finished; nothing to cancel."));
             return ToolResult::ok(out);
         }
-        if (job->process) {
-            job->process->kill();
+        // Through the generic registry: marks cancelled + callback
+        // (requestCancel) kills the process. Already-terminal there
+        // (jobs-cancel raced us) -> request directly.
+        QString registryError;
+        if (!JobRegistry::instance().cancel(job->id, registryError)) {
+            requestCancel(job);
         }
-        finishJob(job, QStringLiteral("cancelled"));
         QJsonObject out = jobStatusJson(*job);
         out.insert(QStringLiteral("action"), action);
         return ToolResult::ok(out);
@@ -960,7 +1050,13 @@ void registerTranscribeTools(ToolRegistry &registry)
     def.annotations.insert(QStringLiteral("destructiveHint"), false);
     def.annotations.insert(QStringLiteral("idempotentHint"), false);
     def.annotations.insert(QStringLiteral("openWorldHint"), false);
-    def.handler = [](const QJsonObject &args) { return transcribe(args); };
+    def.handler = [](const QJsonObject &args) {
+        ToolResult error;
+        if (!checkPermission(QStringLiteral("transcribe"), args, error)) { auditLog(QStringLiteral("transcribe"), args, false); return error; }
+        ToolResult result = transcribe(args);
+        auditLog(QStringLiteral("transcribe"), args, !result.isError);
+        return result;
+    };
     registry.addTool(def);
 }
 

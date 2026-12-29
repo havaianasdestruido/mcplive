@@ -14,6 +14,7 @@
 #include "timeline2/model/timelineitemmodel.hpp"
 
 #include <QDebug>
+#include <QJsonDocument>
 #include <QModelIndex>
 #include <QUndoStack>
 #include <QUuid>
@@ -61,6 +62,7 @@ std::vector<std::shared_ptr<TimelineItemModel>> timelines()
 struct EntityRef {
     int sessionId = -1;
     QString uuid; // current property value, normalized, "" if absent
+    std::shared_ptr<TimelineItemModel> model; // owning timeline (fingerprint)
     std::function<void(const QString &)> write; // set property
 };
 
@@ -81,6 +83,7 @@ std::optional<EntityRef> findEntity(const QString &kind, int sessionId)
                 return std::nullopt;
             }
             EntityRef ref;
+            ref.model = model;
             ref.sessionId = sessionId;
             const char *raw = producer->get(kMcpIdProperty);
             ref.uuid = normalizeUuid(raw ? QString::fromUtf8(raw) : QString());
@@ -89,6 +92,7 @@ std::optional<EntityRef> findEntity(const QString &kind, int sessionId)
         }
         if (kind == QLatin1String("track") && model->isTrack(sessionId)) {
             EntityRef ref;
+            ref.model = model;
             ref.sessionId = sessionId;
             ref.uuid = normalizeUuid(model->getTrackProperty(sessionId, QLatin1String(kMcpIdProperty)).toString());
             ref.write = [model, sessionId](const QString &uuid) {
@@ -104,6 +108,7 @@ std::optional<EntityRef> findEntity(const QString &kind, int sessionId)
                 return std::nullopt;
             }
             EntityRef ref;
+            ref.model = model;
             ref.sessionId = sessionId;
             const char *raw = compo->getAsset()->get(kMcpIdProperty);
             ref.uuid = normalizeUuid(raw ? QString::fromUtf8(raw) : QString());
@@ -139,6 +144,138 @@ std::vector<int> allSessionIds(const QString &kind)
         }
     }
     return out;
+}
+
+// ------------------------------------------------- load-carry healing
+//
+// Audit (Phase 7, spike-stable-ids §4): upstream load recreates the
+// objects carrying kdenlive:mcp_id and copies only whitelists, so the
+// property dies on load for tracks (meltBuilder setTrackProperty
+// whitelist), compositions (CompositionModel::construct copies only
+// asset params + force_track) and clips whose loaded producer is
+// discarded by giveMasterAndGetTimelineProducer (shared master,
+// disabled, timewarp/remap, placeholder). The explicit upstream
+// carries are listed in the Phase 7 REPORT; until they land, ids.cpp
+// self-heals: every mint/exposure refreshes a fingerprint map in the
+// document property below (round-trips as
+// kdenlive:docproperties.mcp_id_map; key must contain no dot, the
+// loader splits on it), and resolveId() rebinds a lost UUID to the
+// single entity whose fingerprint still matches and which carries no
+// id yet. Ambiguous or stale fingerprints never bind.
+
+constexpr const char *kIdMapProperty = "mcp_id_map";
+
+/** Stable-enough identity of one entity across save/load. Position is
+ *  part of it on purpose: a moved entity simply fails to heal (safe)
+ *  instead of binding to whatever now sits at the old spot... unless
+ *  an identical twin moved into the exact spot, which the
+ *  exactly-one-candidate rule in healLostId() cannot distinguish. */
+QString fingerprint(const QString &kind, const EntityRef &entity)
+{
+    if (!entity.model) {
+        return QString();
+    }
+    const QString seq = entity.model->uuid().toString(QUuid::WithoutBraces);
+    if (kind == QLatin1String("clip")) {
+        auto producer = entity.model->getClipProducer(entity.sessionId);
+        if (!producer) {
+            return QString();
+        }
+        return QStringLiteral("clip|%1|%2|%3|%4|%5|%6")
+            .arg(seq, entity.model->getClipBinId(entity.sessionId))
+            .arg(entity.model->getClipPosition(entity.sessionId))
+            .arg(entity.model->getClipPlaytime(entity.sessionId))
+            .arg(producer->get_in())
+            .arg(producer->get_out());
+    }
+    if (kind == QLatin1String("track")) {
+        return QStringLiteral("track|%1|%2|%3|%4")
+            .arg(seq)
+            .arg(entity.model->getTrackPosition(entity.sessionId))
+            .arg(entity.model->isAudioTrack(entity.sessionId) ? 1 : 0)
+            .arg(entity.model->getTrackProperty(entity.sessionId, QStringLiteral("kdenlive:track_name")).toString());
+    }
+    if (kind == QLatin1String("composition")) {
+        return QStringLiteral("composition|%1|%2|%3")
+            .arg(seq)
+            .arg(entity.model->getItemPosition(entity.sessionId))
+            .arg(entity.model->getItemPlaytime(entity.sessionId));
+    }
+    return QString();
+}
+
+QJsonObject loadIdMap()
+{
+    KdenliveDoc *d = doc();
+    if (d == nullptr) {
+        return QJsonObject();
+    }
+    const QJsonDocument parsed = QJsonDocument::fromJson(d->getDocumentProperty(QLatin1String(kIdMapProperty)).toUtf8());
+    return parsed.isObject() ? parsed.object() : QJsonObject();
+}
+
+/** Refresh the fingerprint map for every entity that currently has an
+ *  id. Called from persistentIdFor (mutation side only; reads never
+ *  write document properties). Prunes entries whose UUID is no longer
+ *  live, so deleted entities cannot resurrect onto a twin. */
+void refreshIdMap()
+{
+    KdenliveDoc *d = doc();
+    if (d == nullptr) {
+        return;
+    }
+    QJsonObject map;
+    for (const QString &kind : {QStringLiteral("clip"), QStringLiteral("track"), QStringLiteral("composition")}) {
+        for (const int sessionId : allSessionIds(kind)) {
+            const auto entity = findEntity(kind, sessionId);
+            if (!entity || entity->uuid.isEmpty()) {
+                continue;
+            }
+            const QString fp = fingerprint(kind, *entity);
+            if (!fp.isEmpty()) {
+                map.insert(entity->uuid, fp);
+            }
+        }
+    }
+    const QString serialized = QString::fromUtf8(QJsonDocument(map).toJson(QJsonDocument::Compact));
+    if (d->getDocumentProperty(QLatin1String(kIdMapProperty)) != serialized) {
+        // No setModified: same lazy-persist contract as minting.
+        d->setDocumentProperty(QLatin1String(kIdMapProperty), serialized);
+    }
+}
+
+/** Rebind a UUID lost on load. Returns the healed session id, or -1.
+ *  Binds only when exactly one live entity matches the stored
+ *  fingerprint and carries no id of its own. */
+int healLostId(const QString &kind, const QString &uuid)
+{
+    const QString wanted = loadIdMap().value(uuid).toString();
+    if (wanted.isEmpty() || !wanted.startsWith(kind + QLatin1Char('|'))) {
+        return -1;
+    }
+    int match = -1;
+    for (const int candidate : allSessionIds(kind)) {
+        const auto entity = findEntity(kind, candidate);
+        if (!entity || !entity->uuid.isEmpty()) {
+            continue;
+        }
+        if (fingerprint(kind, *entity) == wanted) {
+            if (match != -1) {
+                return -1; // ambiguous twin: never guess
+            }
+            match = candidate;
+        }
+    }
+    if (match == -1) {
+        return -1;
+    }
+    const auto entity = findEntity(kind, match);
+    if (!entity || !entity->write) {
+        return -1;
+    }
+    entity->write(uuid);
+    qWarning() << "MCP: healed lost" << kind << "id" << uuid << "on session id" << match << "(upstream load dropped kdenlive:mcp_id)";
+    return match;
 }
 
 // ------------------------------------------------------------- revision
@@ -214,6 +351,7 @@ QString persistentIdFor(const QString &kind, int sessionId)
             }
         }
         if (!entity->uuid.isEmpty()) {
+            refreshIdMap();
             return entity->uuid;
         }
     }
@@ -222,6 +360,7 @@ QString persistentIdFor(const QString &kind, int sessionId)
     // Deliberately no setModified: lazy backfill persists on next save
     // (spike §8). The revision still bumps — observable state changed.
     bumpRevision();
+    refreshIdMap();
     return minted;
 }
 
@@ -272,6 +411,16 @@ std::optional<ResolvedId> resolveId(const QString &id)
             out.persistent = true;
             return out;
         }
+    }
+    // Load-carry healing: upstream load may have dropped the property
+    // (see healLostId). One unambiguous fingerprint match rebinds it.
+    const int healed = healLostId(out.kind, out.uuid);
+    if (healed != -1) {
+        bumpRevision();
+        refreshIdMap();
+        out.sessionId = healed;
+        out.persistent = true;
+        return out;
     }
     return std::nullopt; // stale_id: uuid not in the open project
 }

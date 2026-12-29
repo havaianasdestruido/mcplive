@@ -73,6 +73,14 @@ std::unique_ptr<Server> makeMcpServer(const QString &mode, std::function<int()> 
     registerAudioWriteTools(server->registry());
     registerMediaWriteTools(server->registry());
     registerPreviewTools(server->registry());
+    {
+        ResourceTemplateDef frameTemplate;
+        frameTemplate.uriTemplate = frameResourceUriTemplate();
+        frameTemplate.definition = frameResourceTemplateDefinition();
+        frameTemplate.matches = [](const QString &uri) { return isFrameResourceUri(uri); };
+        frameTemplate.read = [](const QString &uri) { return readFrameResource(uri); };
+        server->registry().addResourceTemplate(frameTemplate);
+    }
     registerContactWaveTools(server->registry());
     registerQcTools(server->registry());
     registerMonitorTools(server->registry());

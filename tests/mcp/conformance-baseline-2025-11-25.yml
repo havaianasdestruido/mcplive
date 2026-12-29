@@ -3,42 +3,67 @@
 #
 # Expected conformance failures for mcplive at spec revision
 # 2025-11-25 (legacy wire), suite @modelcontextprotocol/conformance
-# 0.2.0. See dev-docs/mcp/conformance.md for how to run and why each
-# group is acceptable in Phase 1. Measured 2026-12-26 against the real
-# server (9 scenarios pass: initialize, session-lifecycle, ping,
-# tools-list, resources-list, prompts-list, completion-complete,
-# logging-set-level, dns-rebinding-protection). This file only
-# shrinks; a listed scenario that passes fails the run (stale entry).
+# 0.2.0. See dev-docs/mcp/conformance.md for how to run.
+# Measured 2026-12-26 against the real server (9 scenarios pass:
+# initialize, session-lifecycle, ping, tools-list, resources-list,
+# prompts-list, completion-complete, logging-set-level,
+# dns-rebinding-protection). Audited Phase 7 (2026-12-29): entries
+# below remain because the suite drives them through fixture
+# tools/prompts/resources called by name (test_simple_text,
+# test_error_handling, test://static-text, ...) that an application
+# server does not expose -- NOT because the underlying capability is
+# missing. Since Phase 1 we gained prompts/get (8 prompts, Phase 5),
+# image content blocks (preview_frame/contact_sheet, Phase 5),
+# legacy elicitation/create + resources/subscribe (Phase 3) and
+# notifications/progress (Phase 6); each is covered by the golden
+# harness against our real names. Removing an entry requires a suite
+# re-run proving it passes (stale entry fails the run by design);
+# do not remove on capability grounds alone.
+# This file only shrinks.
 
 server:
-  # Fixture tools/resources the suite calls by name (test_simple_text,
-  # test_error_handling, test://static-text) do not exist in a real
-  # editor; our own tools/resources are covered by the golden harness.
+  # Fixture tools/resources the suite calls by name; do not exist in
+  # a real editor. Our equivalents: app_status/read tools,
+  # kdenlive:// resources (golden harness).
   - tools-call-simple-text
   - tools-call-error
   - resources-read-text
-  # Fixture content types we do not produce yet (Phase 5).
+  # Fixture content types via fixture tools. Image blocks exist
+  # (preview_frame); audio/embedded/mixed content blocks and binary
+  # resources are not produced by any mcplive tool/resource today.
   - tools-call-image
   - tools-call-audio
   - tools-call-embedded-resource
   - tools-call-mixed-content
   - resources-read-binary
-  # Prompts are Phase 5 (prompts-list already answers empty).
+  # Fixture prompts by name. prompts/get exists (8 workflow prompts,
+  # text messages with arguments); embedded-resource/image prompt
+  # messages are not produced.
   - prompts-get-simple
   - prompts-get-with-args
   - prompts-get-embedded-resource
   - prompts-get-with-image
-  # No resource templates/subscriptions yet (templates list is empty).
+  # resources/templates/list answers (empty: no templates exposed
+  # yet; frame resource template is a Phase 7 follow-up).
+  # subscribe/unsubscribe dispatch exists (Phase 3) but the suite
+  # subscribes to a fixture URI this server does not expose.
   - resources-templates-read
   - resources-subscribe
   - resources-unsubscribe
-  # Server-to-client requests not in v1 (no Sampling per PLAN.md).
+  # Sampling: deliberately not implemented (PLAN.md). Elicitation
+  # exists for destructive confirmation (boolean schema only);
+  # SEP-1034 defaults / SEP-1330 enums probe richer schemas via
+  # fixture tools we do not expose.
   - tools-call-sampling
   - tools-call-elicitation
   - elicitation-sep1034-defaults
   - elicitation-sep1330-enums
-  # Progress/logging during a call: Phase 2+ long operations.
+  # Progress notifications exist for jobs (Phase 6) but are bound to
+  # render/transcribe jobs, not to the fixture tool the suite calls;
+  # per-call logging notifications are not emitted.
   - tools-call-with-progress
   - tools-call-with-logging
-  # SSE streams: GET is 405 by design in Phase 1.
+  # SSE streams: GET is 405 by design (no server-initiated stream
+  # on the legacy HTTP transport; notifications go over the POST
+  # response / stdio / local socket).
   - server-sse-polling

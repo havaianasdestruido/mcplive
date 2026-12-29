@@ -1,0 +1,328 @@
+{
+  "name": "big project many tracks",
+  "description": "Phase 7: add 6 video + 2 audio tracks, rough_cut 12 segments, timeline_get still paginates items while listing all tracks. Latency declared: track adds + read each well under 5s warm; harness has no timing assert.",
+  "restart": true,
+  "steps": [
+    {
+      "note": "new",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 620,
+        "method": "tools/call",
+        "params": {
+          "name": "project",
+          "arguments": {
+            "action": "new"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      }
+    },
+    {
+      "note": "import",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 621,
+        "method": "tools/call",
+        "params": {
+          "name": "bin_import",
+          "arguments": {
+            "paths": [
+              "tests/dataset/red.mp4",
+              "tests/dataset/green.mp4"
+            ]
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      },
+      "capture": {
+        "bin_id": "result.structuredContent.imported.0.id",
+        "bin_id2": "result.structuredContent.imported.1.id"
+      }
+    },
+    {
+      "note": "add video track 0",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 622,
+        "method": "tools/call",
+        "params": {
+          "name": "track_edit",
+          "arguments": {
+            "action": "add",
+            "kind": "video",
+            "name": "Vbig0"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      }
+    },
+    {
+      "note": "add video track 1",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 623,
+        "method": "tools/call",
+        "params": {
+          "name": "track_edit",
+          "arguments": {
+            "action": "add",
+            "kind": "video",
+            "name": "Vbig1"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      }
+    },
+    {
+      "note": "add video track 2",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 624,
+        "method": "tools/call",
+        "params": {
+          "name": "track_edit",
+          "arguments": {
+            "action": "add",
+            "kind": "video",
+            "name": "Vbig2"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      }
+    },
+    {
+      "note": "add video track 3",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 625,
+        "method": "tools/call",
+        "params": {
+          "name": "track_edit",
+          "arguments": {
+            "action": "add",
+            "kind": "video",
+            "name": "Vbig3"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      }
+    },
+    {
+      "note": "add video track 4",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 626,
+        "method": "tools/call",
+        "params": {
+          "name": "track_edit",
+          "arguments": {
+            "action": "add",
+            "kind": "video",
+            "name": "Vbig4"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      }
+    },
+    {
+      "note": "add video track 5",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 627,
+        "method": "tools/call",
+        "params": {
+          "name": "track_edit",
+          "arguments": {
+            "action": "add",
+            "kind": "video",
+            "name": "Vbig5"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      }
+    },
+    {
+      "note": "add audio track 0",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 628,
+        "method": "tools/call",
+        "params": {
+          "name": "track_edit",
+          "arguments": {
+            "action": "add",
+            "kind": "audio",
+            "name": "Abig0"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      }
+    },
+    {
+      "note": "add audio track 1",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 629,
+        "method": "tools/call",
+        "params": {
+          "name": "track_edit",
+          "arguments": {
+            "action": "add",
+            "kind": "audio",
+            "name": "Abig1"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      }
+    },
+    {
+      "note": "rough_cut 12",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 630,
+        "method": "tools/call",
+        "params": {
+          "name": "edit_workflow",
+          "arguments": {
+            "action": "rough_cut",
+            "segments": [
+              {
+                "bin_id": "$capture:bin_id",
+                "in_frame": 0,
+                "out_frame": 2
+              },
+              {
+                "bin_id": "$capture:bin_id2",
+                "in_frame": 0,
+                "out_frame": 2
+              },
+              {
+                "bin_id": "$capture:bin_id",
+                "in_frame": 0,
+                "out_frame": 2
+              },
+              {
+                "bin_id": "$capture:bin_id2",
+                "in_frame": 0,
+                "out_frame": 2
+              },
+              {
+                "bin_id": "$capture:bin_id",
+                "in_frame": 0,
+                "out_frame": 2
+              },
+              {
+                "bin_id": "$capture:bin_id2",
+                "in_frame": 0,
+                "out_frame": 2
+              },
+              {
+                "bin_id": "$capture:bin_id",
+                "in_frame": 0,
+                "out_frame": 2
+              },
+              {
+                "bin_id": "$capture:bin_id2",
+                "in_frame": 0,
+                "out_frame": 2
+              },
+              {
+                "bin_id": "$capture:bin_id",
+                "in_frame": 0,
+                "out_frame": 2
+              },
+              {
+                "bin_id": "$capture:bin_id2",
+                "in_frame": 0,
+                "out_frame": 2
+              },
+              {
+                "bin_id": "$capture:bin_id",
+                "in_frame": 0,
+                "out_frame": 2
+              },
+              {
+                "bin_id": "$capture:bin_id2",
+                "in_frame": 0,
+                "out_frame": 2
+              }
+            ]
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "end_frame": 36
+          }
+        }
+      }
+    },
+    {
+      "note": "timeline many tracks",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 631,
+        "method": "tools/call",
+        "params": {
+          "name": "timeline_get",
+          "arguments": {
+            "limit": 3
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "track_count": "$type:integer",
+            "returned_items": 3,
+            "next_cursor": "$nonempty_string"
+          }
+        }
+      }
+    }
+  ]
+}

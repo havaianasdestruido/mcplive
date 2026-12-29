@@ -472,10 +472,11 @@ void registerInterchangeExportTools(ToolRegistry &registry)
     def.outputSchema = outputSchema;
     def.annotations = annotations;
     def.handler = [](const QJsonObject &args) {
-        if (args.value(QStringLiteral("action")).toString() == QLatin1String("import_otio")) {
-            return interchangeImport(args);
-        }
-        return handleInterchangeExport(args);
+        ToolResult error;
+        if (!checkPermission(QStringLiteral("interchange"), args, error)) { auditLog(QStringLiteral("interchange"), args, false); return error; }
+        ToolResult result = args.value(QStringLiteral("action")).toString() == QLatin1String("import_otio") ? interchangeImport(args) : handleInterchangeExport(args);
+        auditLog(QStringLiteral("interchange"), args, !result.isError);
+        return result;
     };
     registry.addTool(def);
 }

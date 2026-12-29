@@ -1,0 +1,172 @@
+{
+  "name": "big listings pagination bin+catalog",
+  "description": "Phase 7: bin_list and effects_catalog cursor pagination (note: bin/timeline use next_cursor, catalog uses nextCursor - pinned as-is), bad cursor teaches. Latency declared under 5s/page warm.",
+  "restart": true,
+  "steps": [
+    {
+      "note": "new",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 640,
+        "method": "tools/call",
+        "params": {
+          "name": "project",
+          "arguments": {
+            "action": "new"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      }
+    },
+    {
+      "note": "import",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 641,
+        "method": "tools/call",
+        "params": {
+          "name": "bin_import",
+          "arguments": {
+            "paths": [
+              "tests/dataset/red.mp4",
+              "tests/dataset/green.mp4"
+            ]
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      },
+      "capture": {
+        "bin_id": "result.structuredContent.imported.0.id",
+        "bin_id2": "result.structuredContent.imported.1.id"
+      }
+    },
+    {
+      "note": "bin page1 limit1",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 642,
+        "method": "tools/call",
+        "params": {
+          "name": "bin_list",
+          "arguments": {
+            "limit": 1
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "count": 1,
+            "next_cursor": "$nonempty_string"
+          }
+        }
+      },
+      "capture": {
+        "bcursor": "result.structuredContent.next_cursor"
+      }
+    },
+    {
+      "note": "bin page2",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 643,
+        "method": "tools/call",
+        "params": {
+          "name": "bin_list",
+          "arguments": {
+            "limit": 1,
+            "cursor": "$capture:bcursor"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "count": 1
+          }
+        }
+      }
+    },
+    {
+      "note": "effects page1 limit5",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 644,
+        "method": "tools/call",
+        "params": {
+          "name": "effects_catalog",
+          "arguments": {
+            "action": "list",
+            "limit": 5
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "total": "$type:integer",
+            "nextCursor": "$nonempty_string"
+          }
+        }
+      },
+      "capture": {
+        "ecursor": "result.structuredContent.nextCursor"
+      }
+    },
+    {
+      "note": "effects page2",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 645,
+        "method": "tools/call",
+        "params": {
+          "name": "effects_catalog",
+          "arguments": {
+            "action": "list",
+            "limit": 5,
+            "cursor": "$capture:ecursor"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "offset": 5
+          }
+        }
+      }
+    },
+    {
+      "note": "effects bad cursor",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 646,
+        "method": "tools/call",
+        "params": {
+          "name": "effects_catalog",
+          "arguments": {
+            "action": "list",
+            "cursor": "banana"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true
+        }
+      }
+    }
+  ]
+}

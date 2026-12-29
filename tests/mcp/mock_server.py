@@ -196,7 +196,8 @@ TOOLS = [
            **_MUTATION}, ["action", "id"]),
     _tool("track_edit", "Add/remove/rename/lock tracks (mock).",
           {"action": _ACTION(["add", "remove", "rename", "lock"]),
-           "track": {"type": "string"}, **_MUTATION}, ["action"]),
+           "track": {"type": "string"}, "kind": {"type": "string"},
+           "name": {"type": "string"}, **_MUTATION}, ["action"]),
     _tool("guides", "Timeline guides (mock).",
           {"action": _ACTION(["list", "add", "remove"]),
            "frame": {"type": "integer"}, **_MUTATION}, ["action"]),
@@ -795,6 +796,11 @@ def handle_phase4(name, args):
             if not dry:
                 STATE["proxy"] = action == "enable"
             return {"proxy_enabled": action == "enable"}, None
+        if name == "track_edit" and action == "add":
+            if not dry:
+                STATE["big_tracks"] = STATE.get("big_tracks", 4) + 1
+            return {"tool": name, "action": action,
+                    "kind": args.get("kind")}, None
         return {"tool": name, "action": action}, None
 
     return run_mutation(name, args, apply)
@@ -839,6 +845,8 @@ def handle_write(name, args):
                          "name": str(path).rsplit("/", 1)[-1],
                          "kind": "clip"}
                         for path in (args.get("paths") or [])]
+            if not dry:
+                STATE.setdefault("bin_items", []).extend(imported)
             return {"imported": imported}, None
         if name == "clip_insert":
             return {"clip_id": f"clip:{uuid.uuid4()}",
@@ -969,8 +977,14 @@ def handle_phase5(name, args):
             return None, ("rough_cut needs segments: a list of "
                           "{bin_id, in_frame, out_frame}; dry_run "
                           "first to see the plan")
+        total = sum((s.get("out_frame", 0) - s.get("in_frame", 0) + 1)
+                    for s in segments if isinstance(s, dict))
+        if not dry:
+            STATE["big_clips"] = STATE.get("big_clips", 0) + len(segments)
+            STATE["big_end"] = STATE.get("big_end", 0) + total
         return {"action": args["action"],
                 "planned_clips": len(segments),
+                "end_frame": STATE.get("big_end", 0) + (total if dry else 0),
                 "segments": segments}, None
     structured, is_error, error_text = run_mutation(
         name, args, apply)
@@ -1139,6 +1153,46 @@ def handle(message):
                                {"projectOpen": STATE["projectOpen"],
                                 "revision": STATE["revision"]},
                                modern=modern)
+        if name in ("timeline_get", "bin_list"):
+            items = ([{"id": f"clip:{i}"} for i in
+                      range(STATE.get("big_clips", 0))]
+                     if name == "timeline_get"
+                     else STATE.get("bin_items", []))
+            limit = args.get("limit") or 200
+            cur = args.get("cursor")
+            try:
+                off = int(cur) if cur else 0
+                if off < 0: raise ValueError
+            except (TypeError, ValueError):
+                return tool_result(request_id, None, modern=modern,
+                    is_error=True, error_text="cursor invalid; pass "
+                    "next_cursor verbatim or omit cursor")
+            page = items[off:off + limit]
+            nxt = str(off + limit) if off + limit < len(items) else None
+            out = {"total_items": len(items), "total": len(items),
+                   "returned_items": len(page), "count": len(page),
+                   "next_cursor": nxt, "items": page,
+                   "track_count": STATE.get("big_tracks", 4),
+                   "clip_count": STATE.get("big_clips", 0),
+                   "tracks": []}
+            return tool_result(request_id, out, modern=modern)
+        if name == "effects_catalog" and args.get("action") == "list":
+            allfx = [{"id": f"fx{i}", "name": f"Effect {i}"}
+                     for i in range(12)]
+            limit = args.get("limit") or 50
+            cur = args.get("cursor")
+            try:
+                off = int(cur) if cur else 0
+                if off < 0: raise ValueError
+            except (TypeError, ValueError):
+                return tool_result(request_id, None, modern=modern,
+                    is_error=True, error_text="Invalid cursor: pass "
+                    "nextCursor verbatim or omit cursor")
+            out = {"effects": allfx[off:off + limit],
+                   "total": len(allfx), "offset": off}
+            if off + limit < len(allfx):
+                out["nextCursor"] = str(off + limit)
+            return tool_result(request_id, out, modern=modern)
         if name == "effects_catalog":
             if args.get("action") == "get":
                 effect = EFFECT_CATALOG.get(args.get("id"))

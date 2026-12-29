@@ -43,7 +43,18 @@ struct ToolDef {
     std::function<ToolResult(const QJsonObject &args)> handler;
 };
 
-/** One readable MCP resource (fixed URI; templates are a later phase). */
+/** One templated MCP resource (Phase 7): uriTemplate with {vars},
+ *  matches() decides if a concrete URI belongs to it, read(uri)
+ *  returns structured content; a "blob" field is emitted as blob
+ *  contents instead of text. */
+struct ResourceTemplateDef {
+    QString uriTemplate;
+    QJsonObject definition; // resources/templates/list entry
+    std::function<bool(const QString &uri)> matches;
+    std::function<ToolResult(const QString &uri)> read;
+};
+
+/** One readable MCP resource (fixed URI). */
 struct ResourceDef {
     QString uri; // ex.: mcplive://project/info
     QString name;
@@ -74,6 +85,9 @@ class ToolRegistry
 public:
     void addTool(ToolDef def);
     void addResource(ResourceDef def);
+    void addResourceTemplate(ResourceTemplateDef def);
+    const std::vector<ResourceTemplateDef> &resourceTemplates() const;
+    const ResourceTemplateDef *findResourceTemplate(const QString &uri) const;
     const std::vector<ToolDef> &tools() const;
     const ToolDef *findTool(const QString &name) const;
     const std::vector<ResourceDef> &resources() const;
@@ -86,6 +100,7 @@ public:
 private:
     std::vector<ToolDef> m_tools;
     std::vector<ResourceDef> m_resources;
+    std::vector<ResourceTemplateDef> m_resourceTemplates;
 };
 
 } // namespace Mcp

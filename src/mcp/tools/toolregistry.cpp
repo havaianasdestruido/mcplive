@@ -6,7 +6,6 @@
 #include "toolregistry.h"
 
 #include <QJsonArray>
-#include <QJsonDocument>
 #include <QJsonValue>
 #include <QRegularExpression>
 #include <QStringList>
@@ -90,8 +89,12 @@ QString describeValue(const QJsonValue &value)
     QString rendered;
     if (value.isString()) {
         rendered = QStringLiteral("\"%1\"").arg(value.toString());
-    } else if (value.isArray() || value.isObject()) {
-        rendered = QString::fromUtf8(QJsonDocument(value.isArray() ? QJsonDocument(value.toArray()) : QJsonDocument(value.toObject())).toJson(QJsonDocument::Compact));
+    } else if (value.isArray()) {
+        // Never serialize a whole (possibly huge) container just to
+        // truncate it for an error message.
+        rendered = QStringLiteral("[%1 items]").arg(value.toArray().size());
+    } else if (value.isObject()) {
+        rendered = QStringLiteral("{%1 properties}").arg(value.toObject().size());
     } else if (value.isBool()) {
         rendered = value.toBool() ? QStringLiteral("true") : QStringLiteral("false");
     } else if (value.isNull() || value.isUndefined()) {
@@ -198,9 +201,18 @@ bool matchesType(const QString &type, const QJsonValue &value)
     return true;
 }
 
-void validateValue(const QString &path, const QJsonObject &schema, const QJsonValue &value, QStringList &errors);
+// Hostile-argument caps (Phase 7 fuzz_args): schemas rarely declare
+// maxLength/maxItems, so the validator itself bounds what a handler can
+// be handed. A schema may raise a cap by declaring a larger limit.
+constexpr int kMaxErrors = 50;
+constexpr int kMaxDepth = 32;
+constexpr int kMaxStringLength = 262144;
+constexpr int kMaxArrayItems = 10000;
+constexpr int kMaxObjectProperties = 10000;
 
-void validateObject(const QString &path, const QJsonObject &schema, const QJsonObject &object, QStringList &errors)
+void validateValue(const QString &path, const QJsonObject &schema, const QJsonValue &value, QStringList &errors, int depth = 0);
+
+void validateObject(const QString &path, const QJsonObject &schema, const QJsonObject &object, QStringList &errors, int depth)
 {
     const QJsonObject properties = schema.value(QLatin1String("properties")).toObject();
 
@@ -232,24 +244,31 @@ void validateObject(const QString &path, const QJsonObject &schema, const QJsonO
                       .arg(object.size());
     }
 
+    if (object.size() > kMaxObjectProperties) {
+        errors << QStringLiteral("field '%1' has too many properties: %2 (limit %3). Fix: remove properties.")
+                      .arg(path.isEmpty() ? QStringLiteral("(root)") : path)
+                      .arg(object.size())
+                      .arg(kMaxObjectProperties);
+        return;
+    }
     const QJsonValue additional = schema.value(QLatin1String("additionalProperties"));
     for (auto it = object.constBegin(); it != object.constEnd(); ++it) {
         const QString fieldPath = path.isEmpty() ? it.key() : path + QLatin1Char('.') + it.key();
         if (properties.contains(it.key())) {
-            validateValue(fieldPath, properties.value(it.key()).toObject(), it.value(), errors);
+            validateValue(fieldPath, properties.value(it.key()).toObject(), it.value(), errors, depth + 1);
         } else if (additional.isBool() && !additional.toBool()) {
             QStringList allowed = properties.keys();
             allowed.sort();
             errors << QStringLiteral("unknown field '%1'. Fix: remove it; allowed fields are: %2.")
                           .arg(fieldPath, allowed.isEmpty() ? QStringLiteral("(none)") : allowed.join(QStringLiteral(", ")));
         } else if (additional.isObject()) {
-            validateValue(fieldPath, additional.toObject(), it.value(), errors);
+            validateValue(fieldPath, additional.toObject(), it.value(), errors, depth + 1);
         }
         // additionalProperties absent or true: anything goes.
     }
 }
 
-void validateArray(const QString &path, const QJsonObject &schema, const QJsonArray &array, QStringList &errors)
+void validateArray(const QString &path, const QJsonObject &schema, const QJsonArray &array, QStringList &errors, int depth)
 {
     if (schema.contains(QLatin1String("minItems")) && array.size() < schema.value(QLatin1String("minItems")).toInt()) {
         errors << QStringLiteral("field '%1' must contain at least %2 items, got %3. Fix: add more items.")
@@ -264,18 +283,26 @@ void validateArray(const QString &path, const QJsonObject &schema, const QJsonAr
                       .arg(array.size());
     }
 
+    const int declaredMaxItems = schema.value(QLatin1String("maxItems")).toInt();
+    if (array.size() > qMax(kMaxArrayItems, declaredMaxItems)) {
+        errors << QStringLiteral("field '%1' has too many items: %2 (limit %3). Fix: pass fewer items.")
+                      .arg(path)
+                      .arg(array.size())
+                      .arg(qMax(kMaxArrayItems, declaredMaxItems));
+        return;
+    }
     const QJsonValue items = schema.value(QLatin1String("items"));
     if (items.isObject()) {
         const QJsonObject itemSchema = items.toObject();
-        for (qsizetype i = 0; i < array.size(); ++i) {
-            validateValue(QStringLiteral("%1[%2]").arg(path).arg(i), itemSchema, array.at(i), errors);
+        for (qsizetype i = 0; i < array.size() && errors.size() < kMaxErrors; ++i) {
+            validateValue(QStringLiteral("%1[%2]").arg(path).arg(i), itemSchema, array.at(i), errors, depth + 1);
         }
     } else if (items.isArray()) {
         // Tuple form: per-index schemas; extra items rejected only when
         // additionalItems is explicitly false.
         const QJsonArray tuple = items.toArray();
         for (qsizetype i = 0; i < array.size() && i < tuple.size(); ++i) {
-            validateValue(QStringLiteral("%1[%2]").arg(path).arg(i), tuple.at(i).toObject(), array.at(i), errors);
+            validateValue(QStringLiteral("%1[%2]").arg(path).arg(i), tuple.at(i).toObject(), array.at(i), errors, depth + 1);
         }
         const QJsonValue additionalItems = schema.value(QLatin1String("additionalItems"));
         if (array.size() > tuple.size() && additionalItems.isBool() && !additionalItems.toBool()) {
@@ -284,8 +311,17 @@ void validateArray(const QString &path, const QJsonObject &schema, const QJsonAr
     }
 }
 
-void validateValue(const QString &path, const QJsonObject &schema, const QJsonValue &value, QStringList &errors)
+void validateValue(const QString &path, const QJsonObject &schema, const QJsonValue &value, QStringList &errors, int depth)
 {
+    if (errors.size() >= kMaxErrors) {
+        return; // error budget: one hostile call must not flood the reply
+    }
+    if (depth > kMaxDepth) {
+        errors << QStringLiteral("field '%1' is nested more than %2 levels deep. Fix: flatten the value.")
+                      .arg(path.isEmpty() ? QStringLiteral("(root)") : path)
+                      .arg(kMaxDepth);
+        return;
+    }
     if (schema.isEmpty()) {
         return;
     }
@@ -344,6 +380,17 @@ void validateValue(const QString &path, const QJsonObject &schema, const QJsonVa
 
     if (value.isDouble()) {
         const double d = value.toDouble();
+        if (!std::isfinite(d)) {
+            errors << QStringLiteral("field '%1' must be a finite number, got %2. Fix: pass a finite value.")
+                          .arg(shownPath, describeValue(value));
+            return;
+        }
+        const bool integerSchema = typeValue.isString() && typeValue.toString() == QLatin1String("integer");
+        if (integerSchema && (d < -2147483648.0 || d > 2147483647.0)) {
+            errors << QStringLiteral("field '%1' must fit in a 32-bit integer, got %2. Fix: pass a value between -2147483648 and 2147483647.")
+                          .arg(shownPath, describeValue(value));
+            return;
+        }
         if (schema.contains(QLatin1String("minimum")) && d < schema.value(QLatin1String("minimum")).toDouble()) {
             errors << QStringLiteral("field '%1' must be %2, got %3. Fix: increase the value.")
                           .arg(shownPath, describeSchema(schema), describeValue(value));
@@ -374,6 +421,13 @@ void validateValue(const QString &path, const QJsonObject &schema, const QJsonVa
                           .arg(shownPath, describeSchema(schema))
                           .arg(text.size());
         }
+        const int declaredMaxLength = schema.value(QLatin1String("maxLength")).toInt();
+        if (text.size() > qMax(kMaxStringLength, declaredMaxLength)) {
+            errors << QStringLiteral("field '%1' is too long: %2 characters (limit %3). Fix: pass a shorter string.")
+                          .arg(shownPath)
+                          .arg(text.size())
+                          .arg(qMax(kMaxStringLength, declaredMaxLength));
+        }
         const QJsonValue pattern = schema.value(QLatin1String("pattern"));
         if (pattern.isString()) {
             const QRegularExpression regex(pattern.toString());
@@ -386,10 +440,10 @@ void validateValue(const QString &path, const QJsonObject &schema, const QJsonVa
     }
 
     if (value.isObject()) {
-        validateObject(path, schema, value.toObject(), errors);
+        validateObject(path, schema, value.toObject(), errors, depth);
     }
     if (value.isArray()) {
-        validateArray(shownPath, schema, value.toArray(), errors);
+        validateArray(shownPath, schema, value.toArray(), errors, depth);
     }
 }
 
@@ -415,6 +469,32 @@ void ToolRegistry::addResource(ResourceDef def)
         }
     }
     m_resources.push_back(std::move(def));
+}
+
+void ToolRegistry::addResourceTemplate(ResourceTemplateDef def)
+{
+    for (ResourceTemplateDef &existing : m_resourceTemplates) {
+        if (existing.uriTemplate == def.uriTemplate) {
+            existing = std::move(def);
+            return;
+        }
+    }
+    m_resourceTemplates.push_back(std::move(def));
+}
+
+const std::vector<ResourceTemplateDef> &ToolRegistry::resourceTemplates() const
+{
+    return m_resourceTemplates;
+}
+
+const ResourceTemplateDef *ToolRegistry::findResourceTemplate(const QString &uri) const
+{
+    for (const ResourceTemplateDef &tmpl : m_resourceTemplates) {
+        if (tmpl.matches && tmpl.matches(uri)) {
+            return &tmpl;
+        }
+    }
+    return nullptr;
 }
 
 const std::vector<ToolDef> &ToolRegistry::tools() const

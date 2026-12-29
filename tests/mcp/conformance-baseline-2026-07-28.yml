@@ -4,37 +4,63 @@
 # Expected conformance failures for mcplive at spec revision
 # 2026-07-28 (modern stateless wire), suite
 # @modelcontextprotocol/conformance 0.2.0. See
-# dev-docs/mcp/conformance.md for how to run and why each group is
-# acceptable in Phase 1. PREDICTED baseline: replace with
-# checks.json evidence at the first integrated run. This file only
-# shrinks; a listed scenario that passes fails the run (stale entry).
+# dev-docs/mcp/conformance.md (Phase 7 audit) for the per-entry
+# verdict. This file only shrinks; a listed scenario that passes
+# fails the run (stale entry), so entries are removed ONLY after a
+# green re-run proves it -- never on code inspection alone.
+#
+# Phase 7 audit (2026-12-29): no entry removed yet. The Phase 1
+# justifications ("Phase 5 will fix prompts/image", "MRTR not in
+# v1", "progress Phase 2+") are stale: prompts (Phase 5), image
+# content (Phase 5), MRTR elicitation with HMAC requestState
+# (Phase 3) and progress notifications (Phase 6) all exist now.
+# What remains is mostly fixture-gating: the suite calls
+# everything-server fixture tools/prompts by name
+# (test_missing_capability, test_streaming_elicitation,
+# test_logging_tool, ...), which a real editor does not have.
+# Entries marked CANDIDATE are implemented in mcplive's own flow
+# and may pass or narrow to per-check entries on the next run.
 
 server:
-  # Measured 2026-12-26, re-measured Phase 2: modern _meta validation
-  # and HTTP status mapping implemented; server-stateless remaining
-  # failures are only "not testable" fixture-tool checks
-  # (test_missing_capability/test_streaming_elicitation/test_logging_tool
-  # do not exist in a real editor).
-  # Fixture tools/resources called by name do not exist in a real editor.
-  # Phase 2 (A7) closes this; remove only after a green re-run.
+  # Fixture-gated: remaining checks call fixture tools by name.
+  # Stateless wire itself (_meta validation, HTTP status mapping,
+  # discover) is implemented and golden-tested.
   - server-stateless
   - tools-call-simple-text
   - tools-call-error
   - resources-read-text
-  # Fixture content types we do not produce yet (Phase 5).
+  # tools-call-image: CANDIDATE -- preview_frame/contact_sheet
+  # return real MCP image blocks since Phase 5, but the scenario
+  # calls a fixture tool, so it likely still fails by name.
   - tools-call-image
+  # Genuinely not produced (by design): no audio content blocks
+  # (waveform returns numeric peaks), no embedded-resource or
+  # mixed-content tool results, no binary resources yet (frame
+  # resource is a Phase 7 follow-up). Justified, not bugs.
   - tools-call-audio
   - tools-call-embedded-resource
   - tools-call-mixed-content
   - resources-read-binary
-  # Prompts are Phase 5 (prompts-list already answers empty).
+  # Prompts exist since Phase 5 (8 workflow prompts, list+get both
+  # eras, golden 52). simple/with-args: CANDIDATE, fixture-gated
+  # by prompt name. embedded-resource/with-image prompts are not
+  # produced (our prompts are text) -- justified.
   - prompts-get-simple
   - prompts-get-with-args
   - prompts-get-embedded-resource
   - prompts-get-with-image
-  # No resource templates yet (templates list is empty).
+  # No resource templates yet (templates/list answers empty);
+  # frame template resource is a Phase 7 follow-up -- remove
+  # only after it lands AND a re-run passes.
   - resources-templates-read
-  # MRTR / server-to-client requests not in v1 (no Sampling).
+  # MRTR: elicitation input_required is implemented (Phase 3:
+  # resultType/inputRequests/requestState, HMAC-bound state,
+  # tamper/expiry rejected) but only reachable via the
+  # destructive-confirmation flow, not fixture tools. The
+  # elicitation/state entries below are CANDIDATEs pending
+  # re-run; sampling and list-roots are deliberately NOT
+  # implemented (PLAN: no Sampling in v1; roots not needed by
+  # an editor with allowed-roots) -- permanent justification.
   - input-required-result-basic-elicitation
   - input-required-result-basic-sampling
   - input-required-result-basic-list-roots
@@ -47,6 +73,10 @@ server:
   - input-required-result-tampered-state
   - input-required-result-capability-check
   - input-required-result-ignore-extra-params
-  # Progress during a call: Phase 2+ long operations.
+  # CANDIDATE: progress notifications implemented Phase 6
+  # (_meta.progressToken bound to job/task progress), but the
+  # scenario's fixture tool does not exist here.
   - tools-call-with-progress
-  # SSE streams: GET is 405 by design in Phase 1.
+  # SSE streams: GET is 405 by design (no server-initiated
+  # stream in v1; subscriptions/listen covers notifications).
+  # No baselined SSE scenario names in the 0.2.0 modern set.

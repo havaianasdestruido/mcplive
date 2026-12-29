@@ -249,6 +249,93 @@ ToolResult previewFrame(const QJsonObject &args)
 
 } // namespace
 
+QString frameResourceUriTemplate()
+{
+    return QStringLiteral("kdenlive://frame/{sequence}/{frame}");
+}
+
+QJsonObject frameResourceTemplateDefinition()
+{
+    QJsonObject def;
+    def.insert(QStringLiteral("uriTemplate"), frameResourceUriTemplate());
+    def.insert(QStringLiteral("name"), QStringLiteral("frame"));
+    def.insert(QStringLiteral("title"), QStringLiteral("Timeline frame image"));
+    def.insert(QStringLiteral("description"),
+               QStringLiteral("One rendered frame of a sequence as an image. {sequence} is a sequence UUID (see the sequences tool; \"active\" for the active sequence), "
+                              "{frame} an integer timeline frame. Optional query: max_width, max_height, format=png|jpeg, quality. Read-only; same renderer as preview_frame."));
+    def.insert(QStringLiteral("mimeType"), QStringLiteral("image/png"));
+    return def;
+}
+
+bool isFrameResourceUri(const QString &uri)
+{
+    return uri.startsWith(QLatin1String("kdenlive://frame/"));
+}
+
+ToolResult readFrameResource(const QString &uri)
+{
+    const QString shape = QStringLiteral("kdenlive://frame/{sequence}/{frame} (e.g. kdenlive://frame/active/0 or kdenlive://frame/<sequence-uuid>/120, "
+                                         "optional ?max_width=960&format=jpeg)");
+    if (!isFrameResourceUri(uri)) {
+        return ToolResult::error(QStringLiteral("Not a frame resource URI: %1. Expected %2.").arg(uri, shape));
+    }
+    QString rest = uri.mid(QStringLiteral("kdenlive://frame/").size());
+    QString query;
+    const int qmark = rest.indexOf(QLatin1Char('?'));
+    if (qmark >= 0) {
+        query = rest.mid(qmark + 1);
+        rest = rest.left(qmark);
+    }
+    const QStringList parts = rest.split(QLatin1Char('/'), Qt::SkipEmptyParts);
+    if (parts.size() != 2) {
+        return ToolResult::error(QStringLiteral("Malformed frame resource URI: %1. Expected %2.").arg(uri, shape));
+    }
+    bool frameOk = false;
+    const int frame = parts.at(1).toInt(&frameOk);
+    if (!frameOk || frame < 0) {
+        return ToolResult::error(QStringLiteral("Frame '%1' in %2 is not a non-negative integer timeline frame. Expected %3.").arg(parts.at(1), uri, shape));
+    }
+    QJsonObject args;
+    args.insert(QStringLiteral("frame"), frame);
+    if (parts.at(0) != QLatin1String("active")) {
+        args.insert(QStringLiteral("sequence_id"), parts.at(0));
+    }
+    for (const QString &pair : query.split(QLatin1Char('&'), Qt::SkipEmptyParts)) {
+        const int eq = pair.indexOf(QLatin1Char('='));
+        if (eq <= 0) {
+            return ToolResult::error(QStringLiteral("Malformed query '%1' in %2. Expected %3.").arg(pair, uri, shape));
+        }
+        const QString key = pair.left(eq);
+        const QString value = pair.mid(eq + 1);
+        if (key == QLatin1String("max_width") || key == QLatin1String("max_height") || key == QLatin1String("quality")) {
+            bool ok = false;
+            const int number = value.toInt(&ok);
+            if (!ok) {
+                return ToolResult::error(QStringLiteral("Query %1=%2 in %3 is not an integer. Expected %4.").arg(key, value, uri, shape));
+            }
+            args.insert(key, number);
+        } else if (key == QLatin1String("format")) {
+            args.insert(key, value);
+        } else {
+            return ToolResult::error(QStringLiteral("Unknown query key '%1' in %2. Supported: max_width, max_height, format, quality.").arg(key, uri));
+        }
+    }
+    ToolResult rendered = previewFrame(args);
+    if (rendered.isError) {
+        return rendered; // already teaches valid range / sequence
+    }
+    QJsonObject content;
+    content.insert(QStringLiteral("uri"), uri);
+    content.insert(QStringLiteral("mimeType"), rendered.structured.value(QStringLiteral("mime_type")).toString(QStringLiteral("image/png")));
+    content.insert(QStringLiteral("blob"), rendered.structured.value(QStringLiteral("image_base64")).toString());
+    content.insert(QStringLiteral("sequence_id"), rendered.structured.value(QStringLiteral("sequence_id")));
+    content.insert(QStringLiteral("frame"), rendered.structured.value(QStringLiteral("frame")));
+    content.insert(QStringLiteral("duration_frames"), rendered.structured.value(QStringLiteral("duration_frames")));
+    content.insert(QStringLiteral("width"), rendered.structured.value(QStringLiteral("width")));
+    content.insert(QStringLiteral("height"), rendered.structured.value(QStringLiteral("height")));
+    return ToolResult::ok(content);
+}
+
 void registerPreviewTools(ToolRegistry &registry)
 {
     ToolDef def;

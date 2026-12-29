@@ -190,3 +190,51 @@ green (modulo baseline) for Phase 1 acceptance. When they disagree,
 the conformance `checks.json` wire-schema errors win: they validate
 against the dated spec schema our golden cases deliberately
 under-pin.
+
+## Phase 7 audit — modern baseline (2026-12-29)
+
+Every entry in `conformance-baseline-2026-07-28.yml` re-audited
+against the Phase 6 code. **No entry was removed**: the suite
+fails on stale entries, so removal requires a green re-run, not
+code inspection. What changed is the justification — the Phase 1
+reasons were stale and, in places, embarrassing ("prompts are
+Phase 5", "MRTR not in v1") for features that have existed for
+phases. Verdicts:
+
+| Group | Verdict |
+|---|---|
+| `server-stateless`, `tools-call-simple-text`, `tools-call-error`, `resources-read-text` | Fixture-gated. Stateless wire, text/error tool results and text resources all work (golden); the scenarios call everything-server fixture tools by name, which a real editor must not ship. Justified. |
+| `tools-call-image` | **Candidate.** Real image blocks since Phase 5 (`preview_frame`, `contact_sheet`); likely still fixture-gated by tool name. |
+| `tools-call-audio`, `tools-call-embedded-resource`, `tools-call-mixed-content`, `resources-read-binary` | Not produced, by design: waveform is numeric peaks, no embedded/mixed results, no binary resources yet (frame resource is a Phase 7 follow-up). Justified; revisit if a tool ever needs them. |
+| `prompts-get-simple`, `prompts-get-with-args` | **Candidate.** 8 workflow prompts, list+get both eras (golden 52); fixture-gated by prompt name. |
+| `prompts-get-embedded-resource`, `prompts-get-with-image` | Not produced (text prompts). Justified. |
+| `resources-templates-read` | Templates list is empty; frame template pending. Remove only after it lands and a re-run passes. |
+| `input-required-result-*` (elicitation/state family) | **Candidate.** MRTR elicitation implemented Phase 3 (`resultType: input_required`, `inputRequests`, HMAC-bound `requestState`, tamper/expiry rejected) but reachable only via destructive confirmation, not fixture tools. |
+| `input-required-result-basic-sampling`, `-basic-list-roots` | Deliberately not implemented (PLAN: no Sampling in v1; allowed-roots instead of client roots). Permanent justification. |
+| `tools-call-with-progress` | **Candidate.** Progress notifications implemented Phase 6 (`_meta.progressToken` bound to job/task progress); fixture-gated. |
+
+### Tasks extension supersets (Phase 6)
+
+`capabilities.extensions["io.modelcontextprotocol/tasks"]` is
+advertised only on modern `server/discover`. The dated extension
+schema is not in this repo; implementation follows MCP tasks
+vocabulary. Two deliberate supersets vs the plan's research note
+(modern has no `tasks/list`/`tasks/result`): both are implemented
+non-blocking (`tasks/result` returns current state + poll hint
+instead of blocking; `tasks/list` enumerates known tasks). Risk:
+a strict client/conformance check may flag unknown methods only
+if it probes them expecting `-32601` — unlikely, and both are
+useful. Recommendation: keep, document here, and drop only if a
+conformance run or a real client objects. `ttl`/`pollInterval`
+units (assumed ms) and empty capability object sub-flags remain
+unverified against the dated schema — honest under-pinning.
+
+### Next run checklist
+
+1. Re-run both revisions (proxy recipe above); triage
+   `checks.json`.
+2. Remove CANDIDATE entries that now pass; narrow survivors to
+   per-check entries (`- scenario:check-id`) where only the
+   fixture-name check fails.
+3. Any failure outside the baseline is a bug; any baseline entry
+   that passes must leave in the same commit.

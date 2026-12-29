@@ -6,6 +6,7 @@
 #include "mcp/tools/jobs_tools.h"
 
 #include "mcp/jobs.h"
+#include "mcp/permissions.h"
 #include "mcp/tools/toolregistry.h"
 
 #include <QJsonArray>
@@ -197,7 +198,13 @@ void registerJobsTools(ToolRegistry &registry)
     def.inputSchema = inputSchema;
     def.outputSchema = outputSchema;
     def.annotations = annotations;
-    def.handler = [](const QJsonObject &args) { return jobsHandler(args); };
+    def.handler = [](const QJsonObject &args) {
+        ToolResult error;
+        if (!checkPermission(QStringLiteral("jobs"), args, error)) { auditLog(QStringLiteral("jobs"), args, false); return error; }
+        ToolResult result = jobsHandler(args);
+        auditLog(QStringLiteral("jobs"), args, !result.isError);
+        return result;
+    };
     registry.addTool(def);
 }
 

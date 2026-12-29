@@ -679,16 +679,21 @@ std::optional<QJsonObject> Server::handleMessage(const QJsonObject &message)
     }
 
     if (method == QStringLiteral("resources/templates/list")) {
-        // No templated resources yet; every resource is concrete and
-        // listed by resources/list. Still validate the cursor so client
-        // pagination bugs surface instead of silently succeeding.
+        const std::vector<ResourceTemplateDef> &templates = m_registry.resourceTemplates();
         std::size_t offset = 0;
         QString nextCursor;
-        if (!pageRange(params, 0, offset, nextCursor)) {
+        if (!pageRange(params, templates.size(), offset, nextCursor)) {
             return makeErrorResponse(id, ErrorInvalidParams, QStringLiteral("Invalid params: unknown cursor."));
         }
+        QJsonArray page;
+        for (std::size_t i = offset; i < templates.size() && i < offset + PageSize; ++i) {
+            page.append(templates[i].definition);
+        }
         QJsonObject result;
-        result.insert(QStringLiteral("resourceTemplates"), QJsonArray());
+        result.insert(QStringLiteral("resourceTemplates"), page);
+        if (!nextCursor.isEmpty()) {
+            result.insert(QStringLiteral("nextCursor"), nextCursor);
+        }
         addModernCacheFields(result, modern);
         return makeResultResponse(id, result, modern);
     }
@@ -701,6 +706,35 @@ std::optional<QJsonObject> Server::handleMessage(const QJsonObject &message)
         }
         const QString uri = uriValue.toString();
         const ResourceDef *def = m_registry.findResource(uri);
+        if (def == nullptr) {
+            // Templated resources (Phase 7 frame resource): blob contents.
+            const ResourceTemplateDef *tmpl = m_registry.findResourceTemplate(uri);
+            if (tmpl != nullptr && tmpl->read) {
+                const ToolResult readResult = tmpl->read(uri);
+                if (readResult.isError) {
+                    QJsonObject data;
+                    data.insert(QStringLiteral("uri"), uri);
+                    return makeErrorResponse(id, ErrorInternal,
+                                             readResult.errorText.isEmpty() ? QStringLiteral("Failed to read resource: %1").arg(uri)
+                                                                            : readResult.errorText,
+                                             data);
+                }
+                QJsonObject content;
+                content.insert(QStringLiteral("uri"), uri);
+                content.insert(QStringLiteral("mimeType"),
+                               readResult.structured.value(QStringLiteral("mimeType")).toString(QStringLiteral("application/octet-stream")));
+                if (readResult.structured.contains(QStringLiteral("blob"))) {
+                    content.insert(QStringLiteral("blob"), readResult.structured.value(QStringLiteral("blob")));
+                } else {
+                    content.insert(QStringLiteral("text"),
+                                   QString::fromUtf8(QJsonDocument(readResult.structured).toJson(QJsonDocument::Compact)));
+                }
+                QJsonObject result;
+                result.insert(QStringLiteral("contents"), QJsonArray{content});
+                addModernCacheFields(result, modern, 0);
+                return makeResultResponse(id, result, modern);
+            }
+        }
         if (def == nullptr || !def->read) {
             QJsonObject data;
             data.insert(QStringLiteral("uri"), uri);
