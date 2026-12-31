@@ -1,0 +1,174 @@
+{
+  "name": "ai tools read-only permission + schema validation",
+  "description": "Phase 15: MCPLIVE_MCP_PERMISSIONS=read-only still allows ai backends reads but denies ai start (isError naming read-only); schema validation teaches unknown arguments and invalid action enum values naming the argument.",
+  "restart": true,
+  "env": {
+    "MCPLIVE_MCP_PERMISSIONS": "read-only"
+  },
+  "steps": [
+    {
+      "note": "read-only backends ok",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 840,
+        "method": "tools/call",
+        "params": {
+          "name": "ai_models",
+          "arguments": {
+            "action": "backends"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "action": "backends",
+            "cloud_requires_opt_in": true,
+            "backends": [
+              {
+                "backend": "$nonempty_string",
+                "available": "$type:boolean",
+                "detail": "$nonempty_string"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "note": "read-only tool backends ok",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 841,
+        "method": "tools/call",
+        "params": {
+          "name": "ai_upscale",
+          "arguments": {
+            "action": "backends"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "action": "backends",
+            "cloud_requires_opt_in": true,
+            "backends": [
+              {
+                "backend": "$nonempty_string",
+                "available": "$type:boolean",
+                "detail": "$nonempty_string"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "note": "read-only start denied",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 842,
+        "method": "tools/call",
+        "params": {
+          "name": "ai_upscale",
+          "arguments": {
+            "action": "start",
+            "path": "tests/dataset/red.mp4",
+            "scale": 2
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true,
+          "content": [
+            {
+              "type": "text",
+              "text": "$contains:read-only"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "note": "read-only generate denied",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 843,
+        "method": "tools/call",
+        "params": {
+          "name": "ai_generate",
+          "arguments": {
+            "action": "start",
+            "prompt": "a red cube"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true,
+          "content": [
+            {
+              "type": "text",
+              "text": "$contains:read-only"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "note": "unknown argument teaches",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 844,
+        "method": "tools/call",
+        "params": {
+          "name": "ai_detect",
+          "arguments": {
+            "action": "backends",
+            "bogus_arg": 1
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true,
+          "content": [
+            {
+              "type": "text",
+              "text": "$contains:bogus_arg"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "note": "invalid action teaches",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 845,
+        "method": "tools/call",
+        "params": {
+          "name": "ai_detect",
+          "arguments": {
+            "action": "explode"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true,
+          "content": [
+            {
+              "type": "text",
+              "text": "$contains:action"
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

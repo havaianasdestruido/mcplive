@@ -1,0 +1,173 @@
+{
+  "name": "render subtitles burn/embed/none",
+  "description": "Phase 13 a10: export.subtitles dry_run none ok; burn without subtitles, embed in mp4 and invalid mode teach. Real burn/embed exercised in acceptance.",
+  "restart": true,
+  "steps": [
+    {
+      "note": "new",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 780,
+        "method": "tools/call",
+        "params": {
+          "name": "project",
+          "arguments": {
+            "action": "new"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      }
+    },
+    {
+      "note": "import",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 781,
+        "method": "tools/call",
+        "params": {
+          "name": "bin_import",
+          "arguments": {
+            "paths": [
+              "tests/dataset/red.mp4"
+            ]
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      },
+      "capture": {
+        "bin_id": "result.structuredContent.imported.0.id"
+      }
+    },
+    {
+      "note": "insert",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 782,
+        "method": "tools/call",
+        "params": {
+          "name": "clip_insert",
+          "arguments": {
+            "bin_id": "$capture:bin_id",
+            "track_id": "track:3",
+            "frame": 0
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      }
+    },
+    {
+      "note": "subtitles none dry run",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 783,
+        "method": "tools/call",
+        "params": {
+          "name": "render",
+          "arguments": {
+            "action": "start",
+            "output_path": "/tmp/mcplive-golden78-none.mp4",
+            "dry_run": true,
+            "export": {
+              "subtitles": "none"
+            }
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "dry_run": true,
+            "subtitles": "none",
+            "has_subtitles": false
+          }
+        }
+      }
+    },
+    {
+      "note": "burn without subtitles teaches",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 784,
+        "method": "tools/call",
+        "params": {
+          "name": "render",
+          "arguments": {
+            "action": "start",
+            "output_path": "/tmp/mcplive-golden78-burn.mp4",
+            "dry_run": true,
+            "export": {
+              "subtitles": "burn"
+            }
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true
+        }
+      }
+    },
+    {
+      "note": "embed in mp4 teaches mkv",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 785,
+        "method": "tools/call",
+        "params": {
+          "name": "render",
+          "arguments": {
+            "action": "start",
+            "output_path": "/tmp/mcplive-golden78-embed.mp4",
+            "dry_run": true,
+            "format": "mp4",
+            "export": {
+              "subtitles": "embed"
+            }
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true
+        }
+      }
+    },
+    {
+      "note": "invalid mode teaches",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 786,
+        "method": "tools/call",
+        "params": {
+          "name": "render",
+          "arguments": {
+            "action": "start",
+            "output_path": "/tmp/mcplive-golden78-bad.mp4",
+            "dry_run": true,
+            "export": {
+              "subtitles": "karaoke"
+            }
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true
+        }
+      }
+    }
+  ]
+}

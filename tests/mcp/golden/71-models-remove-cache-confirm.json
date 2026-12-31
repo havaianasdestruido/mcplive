@@ -1,0 +1,171 @@
+{
+  "name": "models remove + cache cleanup confirm_token (Fase 14)",
+  "description": "remove and cache cleanup are destructive: first call returns confirmation_required + token and mutates nothing; repeating with the captured token succeeds; second remove is not_installed.",
+  "restart": true,
+  "steps": [
+    {
+      "note": "models remove",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 710,
+        "method": "tools/call",
+        "params": {
+          "name": "models",
+          "arguments": {
+            "action": "remove",
+            "model_id": "vosk:mock-en"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true,
+          "structuredContent": {
+            "code": "confirmation_required",
+            "confirmation_required": true,
+            "confirm_token": "$nonempty_string"
+          }
+        }
+      },
+      "capture": {
+        "token": "result.structuredContent.confirm_token"
+      }
+    },
+    {
+      "note": "still installed before confirm",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 711,
+        "method": "tools/call",
+        "params": {
+          "name": "models",
+          "arguments": {
+            "action": "status",
+            "model_id": "vosk:mock-en"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "model": {
+              "state": "installed"
+            }
+          }
+        }
+      }
+    },
+    {
+      "note": "models remove",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 712,
+        "method": "tools/call",
+        "params": {
+          "name": "models",
+          "arguments": {
+            "action": "remove",
+            "model_id": "vosk:mock-en",
+            "confirm_token": "$capture:token"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "action": "remove",
+            "model_id": "vosk:mock-en",
+            "bytes_freed": "$type:integer"
+          }
+        }
+      }
+    },
+    {
+      "note": "models remove",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 713,
+        "method": "tools/call",
+        "params": {
+          "name": "models",
+          "arguments": {
+            "action": "remove",
+            "model_id": "vosk:mock-en"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true,
+          "structuredContent": {
+            "code": "not_installed"
+          }
+        }
+      }
+    },
+    {
+      "note": "models cache",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 714,
+        "method": "tools/call",
+        "params": {
+          "name": "models",
+          "arguments": {
+            "action": "cache",
+            "cleanup": "all",
+            "older_than_days": 0
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true,
+          "structuredContent": {
+            "code": "confirmation_required",
+            "confirm_token": "$nonempty_string"
+          }
+        }
+      },
+      "capture": {
+        "ctoken": "result.structuredContent.confirm_token"
+      }
+    },
+    {
+      "note": "models cache",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 715,
+        "method": "tools/call",
+        "params": {
+          "name": "models",
+          "arguments": {
+            "action": "cache",
+            "cleanup": "all",
+            "older_than_days": 0,
+            "confirm_token": "$capture:ctoken"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "action": "cache",
+            "removed": [
+              {
+                "kind": "partial"
+              }
+            ],
+            "bytes_freed": 40000,
+            "cache": {
+              "partial_bytes": 0
+            }
+          }
+        }
+      }
+    }
+  ]
+}

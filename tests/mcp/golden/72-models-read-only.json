@@ -1,0 +1,147 @@
+{
+  "name": "models read-only permission (Fase 14)",
+  "description": "MCPLIVE_MCP_PERMISSIONS=read-only: list/cache report/dry-run cleanup work; download, remove and real cache cleanup are permission_denied.",
+  "restart": true,
+  "env": {
+    "MCPLIVE_MCP_PERMISSIONS": "read-only"
+  },
+  "steps": [
+    {
+      "note": "models list",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 720,
+        "method": "tools/call",
+        "params": {
+          "name": "models",
+          "arguments": {
+            "action": "list"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "action": "list"
+          }
+        }
+      }
+    },
+    {
+      "note": "models cache",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 721,
+        "method": "tools/call",
+        "params": {
+          "name": "models",
+          "arguments": {
+            "action": "cache"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "action": "cache"
+          }
+        }
+      }
+    },
+    {
+      "note": "models cache",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 722,
+        "method": "tools/call",
+        "params": {
+          "name": "models",
+          "arguments": {
+            "action": "cache",
+            "cleanup": "partials",
+            "dry_run": true
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "dry_run": true
+          }
+        }
+      }
+    },
+    {
+      "note": "models download",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 723,
+        "method": "tools/call",
+        "params": {
+          "name": "models",
+          "arguments": {
+            "action": "download",
+            "model_id": "whisper:turbo"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true,
+          "structuredContent": {
+            "code": "permission_denied"
+          }
+        }
+      }
+    },
+    {
+      "note": "models remove",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 724,
+        "method": "tools/call",
+        "params": {
+          "name": "models",
+          "arguments": {
+            "action": "remove",
+            "model_id": "vosk:mock-en"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true,
+          "structuredContent": {
+            "code": "permission_denied"
+          }
+        }
+      }
+    },
+    {
+      "note": "models cache",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 725,
+        "method": "tools/call",
+        "params": {
+          "name": "models",
+          "arguments": {
+            "action": "cache",
+            "cleanup": "all"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true,
+          "structuredContent": {
+            "code": "permission_denied"
+          }
+        }
+      }
+    }
+  ]
+}

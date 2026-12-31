@@ -1,0 +1,234 @@
+{
+  "name": "render metadata",
+  "description": "Phase 13 a08: export.metadata, project metadata, strip, custom tags; errors teach.",
+  "restart": true,
+  "steps": [
+    {
+      "note": "new",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 761,
+        "method": "tools/call",
+        "params": {
+          "name": "project",
+          "arguments": {
+            "action": "new"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      }
+    },
+    {
+      "note": "import",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 762,
+        "method": "tools/call",
+        "params": {
+          "name": "bin_import",
+          "arguments": {
+            "paths": [
+              "tests/dataset/red.mp4"
+            ]
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      },
+      "capture": {
+        "bin_id": "result.structuredContent.imported.0.id"
+      }
+    },
+    {
+      "note": "insert",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 763,
+        "method": "tools/call",
+        "params": {
+          "name": "clip_insert",
+          "arguments": {
+            "bin_id": "$capture:bin_id",
+            "track_id": "track:3",
+            "frame": 0
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      }
+    },
+    {
+      "note": "unknown metadata field teaches",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 764,
+        "method": "tools/call",
+        "params": {
+          "name": "render",
+          "arguments": {
+            "action": "start",
+            "output_path": "/tmp/mcplive-golden76.mp4",
+            "dry_run": true,
+            "export": {
+              "metadata": {
+                "rating": "5"
+              }
+            }
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true
+        }
+      }
+    },
+    {
+      "note": "bad year teaches",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 765,
+        "method": "tools/call",
+        "params": {
+          "name": "render",
+          "arguments": {
+            "action": "start",
+            "output_path": "/tmp/mcplive-golden76.mp4",
+            "dry_run": true,
+            "export": {
+              "metadata": {
+                "year": "26"
+              }
+            }
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true
+        }
+      }
+    },
+    {
+      "note": "strip + metadata teaches",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 766,
+        "method": "tools/call",
+        "params": {
+          "name": "render",
+          "arguments": {
+            "action": "start",
+            "output_path": "/tmp/mcplive-golden76.mp4",
+            "dry_run": true,
+            "export": {
+              "strip_metadata": true,
+              "metadata": {
+                "title": "x"
+              }
+            }
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true
+        }
+      }
+    },
+    {
+      "note": "bad custom tag teaches",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 767,
+        "method": "tools/call",
+        "params": {
+          "name": "render",
+          "arguments": {
+            "action": "start",
+            "output_path": "/tmp/mcplive-golden76.mp4",
+            "dry_run": true,
+            "export": {
+              "metadata": {
+                "custom": {
+                  "bad name": "x"
+                }
+              }
+            }
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true
+        }
+      }
+    },
+    {
+      "note": "metadata dry run ok",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 768,
+        "method": "tools/call",
+        "params": {
+          "name": "render",
+          "arguments": {
+            "action": "start",
+            "output_path": "/tmp/mcplive-golden76.mp4",
+            "dry_run": true,
+            "export": {
+              "include_project_metadata": true,
+              "metadata": {
+                "title": "Meu Video",
+                "author": "Pato",
+                "year": 2026,
+                "custom": {
+                  "episode": "1"
+                }
+              }
+            }
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      }
+    },
+    {
+      "note": "strip dry run ok",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 769,
+        "method": "tools/call",
+        "params": {
+          "name": "render",
+          "arguments": {
+            "action": "start",
+            "output_path": "/tmp/mcplive-golden76.mp4",
+            "dry_run": true,
+            "export": {
+              "strip_metadata": true
+            }
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      }
+    }
+  ]
+}

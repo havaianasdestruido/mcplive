@@ -54,10 +54,14 @@ sets `"restart": true` for a fresh connection):
 | `35-elicitation-accept` | elicitation capability → server `elicitation/create`, accept proceeds |
 | `36-revision-race` | same `expected_revision` twice: first wins, second `revision_conflict` |
 | `37-effect-keyframe-undo` | effect add (`effect:<uuid>`) + keyframes set/list + undo |
+| `88-keyframes-stability` | onda 6 a15 (a04/a09/a12): string-value range bypass, strict frames/value, easing round-trip, list pagination, move/remove guards, rect validation, audiopan raw range |
 | `38-transition-composition` | crossfade + composition add/update (`composition:<uuid>`) |
 | `39-title-create-update` | editable lower-third title create/update |
+| `87-title-edit-stability` | onda 6 a15 (a03/a10): XML-invalid chars, strict types, ignored-field errors, name cap, duration-only update, no-op changed:false, subtitle clear, unicode round-trip |
 | `40-subtitles-add-list-export` | subtitle frames add/list, SRT export, transcription gate (Phase 6) |
+| `86-subtitles-stability` | onda 6 a15 (a02/a10): duplicate-start, strict frames, ASS injection via style/font name, control chars, update dry_run validation/preview, style strictness, import dry_run SRT/SBV estimate, export-overwrite + remove confirm_token |
 | `41-audio-volume-loudness` | volume dB, loudness measure + dry-run adjust, fade |
+| `85-audio-edit-stability` | onda 6 a15 (a01/a08): strict types, get/loudness expected_revision, fade resize undo/redo, solo unmutes, ducking video-track + frame-0 dedupe, replaced/pan_keyframed, extract dry_run w/o token |
 | `42-invalid-parameter-teaches-range` | out-of-range/wrong-type/unknown effect refused teaching range/default |
 | `43-relink-proxy` | relink all missing from folder, proxy status/enable |
 | `44-tools-list-phase4` | Phase 4 tools listed |
@@ -77,6 +81,28 @@ sets `"restart": true` for a fresh connection):
 | `58-tasks-modern` | modern discover tasks capability + tasks/list |
 | `59-transcribe-gate` | transcribe start (job or honest backend gate) |
 | `60-render-validate` | render_validate on dataset file |
+| `69-export-options` | Phase 13 export{} invalid platform teaches |
+| `83-export-matrix` | Phase 13 a15 platform/typed export dry_run params + teaching errors (mock + real) |
+| `69-models-list-cache` | Fase 14: `models` listed; list states incl. `partial` + `python_deps` + cache summary; cache report/dry-run read-only |
+| `70-models-download-job` | Fase 14: download/install_deps jobs, cancel keeps `.part`, coded teaching errors (`code`/`hint`/`retryable`) |
+| `71-models-remove-cache-confirm` | Fase 14: remove + cache cleanup behind `confirm_token`; nothing mutates before confirm |
+| `72-models-read-only` | Fase 14: read-only session lists/reports but download/remove/cleanup are `permission_denied` |
+| `69-tools-list-phase15` | Phase 15 ai_* tools listed across both pages (50/page, `$capture:cursor`) |
+| `70-ai-models` | ai_models list/backends; download teaches, dry_run plan, cloud w/o opt-in refused, no_backend honest |
+| `71-ai-translate` | ai_translate backends/validation/dry_run/cloud-refused/no_backend |
+| `72-ai-voice` | ai_voice backends/validation/dry_run/cloud-refused/no_backend |
+| `73-ai-matting` | ai_matting backends/validation/dry_run/cloud-refused/no_backend |
+| `74-ai-upscale` | ai_upscale backends/validation/dry_run/cloud-refused/no_backend |
+| `75-ai-stabilize` | ai_stabilize backends/validation/dry_run/cloud-refused/no_backend |
+| `76-ai-detect` | ai_detect backends/validation/dry_run/cloud-refused/no_backend |
+| `77-ai-silence` | ai_silence backends/validation/dry_run/cloud-refused/no_backend |
+| `78-ai-separate` | ai_separate backends/validation/dry_run/cloud-refused/no_backend |
+| `79-ai-denoise` | ai_denoise backends/validation/dry_run/cloud-refused/no_backend |
+| `80-ai-colorize` | ai_colorize backends/validation/dry_run/cloud-refused/no_backend |
+| `81-ai-interpolate` | ai_interpolate backends/validation/dry_run/cloud-refused/no_backend |
+| `82-ai-generate` | ai_generate backends/validation/dry_run/cloud-refused/no_backend |
+| `83-ai-search` | ai_search backends/validation/dry_run/cloud-refused/no_backend |
+| `84-ai-permissions-validation` | read-only denies ai start, allows backends; unknown arg / invalid action teach |
 
 On top of the golden expectations, every run enforces:
 
@@ -107,6 +133,7 @@ Self-test against the bundled mock (no C++ binary needed):
 ```sh
 python3 tests/mcp/harness.py            # defaults to mock_server.py
 python3 tests/mcp/selftest.py           # + negative tests (pollution, bad id)
+python3 tests/mcp/test_export_options.py  # Phase 13 export{} matrix vs mock (43 cases)
 ```
 
 Against the real server (cases 19–20 assume it was launched
@@ -168,3 +195,30 @@ pin codes, names and shapes the contract guarantees; use wildcards for
 versions, free text and provider-defined payloads. If a case needs a
 fresh connection (different protocol era, fresh document), set
 `"restart": true`.
+
+## Phase 15 ai_* contract (golden 69-84, appended)
+
+The 14 Phase 15 tools (`ai_models`, `ai_translate`, `ai_voice`,
+`ai_matting`, `ai_upscale`, `ai_stabilize`, `ai_detect`, `ai_silence`,
+`ai_separate`, `ai_denoise`, `ai_colorize`, `ai_interpolate`,
+`ai_generate`, `ai_search`) share the transcribe-shaped job contract:
+`action` is `backends|start|status|result|cancel` (`ai_models`:
+`list|backends|download`); `backends` always lists the known backends
+as `{backend, available, detail}` plus `cloud_requires_opt_in: true`
+(local first); conditional requirements (`target_language`, `text`,
+`prompt`, `query`, a media source, ...) are taught by the handler
+naming the argument, not schema-required, so `backends`/`status`
+calls don't need them; `dry_run: true` on start/download returns
+`{dry_run: true, plan: {tool, ...}}` and runs/downloads nothing (it
+succeeds even with no backend installed); `backend: "cloud"` without
+`allow_cloud: true` is refused with
+`structuredContent.code == "cloud_opt_in_required"` naming
+`allow_cloud`; and a real local start/download with no backend/model
+installed fails honestly with `code == "no_backend"` plus the
+`backends` array instead of faking a job. Cases 70-83 assume CI has
+no AI backend/model installed (same assumption as
+`59-transcribe-gate`); the success path (job progress/result applied
+to the timeline) needs a real backend fixture and is not pinned by
+these cases. Case 69 assumes the ai tools are registered after the
+43 pre-Phase-15 tools in the order above, so they straddle the
+50-tool `tools/list` page boundary.

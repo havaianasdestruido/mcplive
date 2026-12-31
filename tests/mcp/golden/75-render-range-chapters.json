@@ -1,0 +1,250 @@
+{
+  "name": "render range and chapters",
+  "description": "Phase 13 a07: trecho by seconds/timecode/guides, chapters sidecar formats; errors teach.",
+  "restart": true,
+  "steps": [
+    {
+      "note": "new",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 750,
+        "method": "tools/call",
+        "params": {
+          "name": "project",
+          "arguments": {
+            "action": "new"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      }
+    },
+    {
+      "note": "import",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 751,
+        "method": "tools/call",
+        "params": {
+          "name": "bin_import",
+          "arguments": {
+            "paths": [
+              "tests/dataset/red.mp4"
+            ]
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      },
+      "capture": {
+        "bin_id": "result.structuredContent.imported.0.id"
+      }
+    },
+    {
+      "note": "insert",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 752,
+        "method": "tools/call",
+        "params": {
+          "name": "clip_insert",
+          "arguments": {
+            "bin_id": "$capture:bin_id",
+            "track_id": "track:3",
+            "frame": 0
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      }
+    },
+    {
+      "note": "guide intro",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 753,
+        "method": "tools/call",
+        "params": {
+          "name": "guides",
+          "arguments": {
+            "action": "add",
+            "frame": 0,
+            "comment": "Intro"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      }
+    },
+    {
+      "note": "bad timecode teaches",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 754,
+        "method": "tools/call",
+        "params": {
+          "name": "render",
+          "arguments": {
+            "action": "start",
+            "output_path": "/tmp/mcplive-golden75.mp4",
+            "dry_run": true,
+            "from_timecode": "99:99"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true
+        }
+      }
+    },
+    {
+      "note": "unknown guide lists available",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 755,
+        "method": "tools/call",
+        "params": {
+          "name": "render",
+          "arguments": {
+            "action": "start",
+            "output_path": "/tmp/mcplive-golden75.mp4",
+            "dry_run": true,
+            "from_guide": "nope"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true
+        }
+      }
+    },
+    {
+      "note": "conflicting bounds teach",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 756,
+        "method": "tools/call",
+        "params": {
+          "name": "render",
+          "arguments": {
+            "action": "start",
+            "output_path": "/tmp/mcplive-golden75.mp4",
+            "dry_run": true,
+            "from_frame": 0,
+            "from_seconds": 10
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true
+        }
+      }
+    },
+    {
+      "note": "point guide_range teaches",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 757,
+        "method": "tools/call",
+        "params": {
+          "name": "render",
+          "arguments": {
+            "action": "start",
+            "output_path": "/tmp/mcplive-golden75.mp4",
+            "dry_run": true,
+            "guide_range": "Intro"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true
+        }
+      }
+    },
+    {
+      "note": "chapters without guides in range teaches",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 758,
+        "method": "tools/call",
+        "params": {
+          "name": "render",
+          "arguments": {
+            "action": "start",
+            "output_path": "/tmp/mcplive-golden75.mp4",
+            "dry_run": true,
+            "from_frame": 5,
+            "chapters_format": "youtube"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true
+        }
+      }
+    },
+    {
+      "note": "range by guide + youtube chapters dry run",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 759,
+        "method": "tools/call",
+        "params": {
+          "name": "render",
+          "arguments": {
+            "action": "start",
+            "output_path": "/tmp/mcplive-golden75.mp4",
+            "dry_run": true,
+            "from_guide": "Intro",
+            "chapters_format": "youtube"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      }
+    },
+    {
+      "note": "seconds range + ffmpeg chapters dry run",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 760,
+        "method": "tools/call",
+        "params": {
+          "name": "render",
+          "arguments": {
+            "action": "start",
+            "output_path": "/tmp/mcplive-golden75.mp4",
+            "dry_run": true,
+            "from_seconds": 0,
+            "chapters_format": "ffmpeg"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      }
+    }
+  ]
+}

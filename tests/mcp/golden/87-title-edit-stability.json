@@ -1,0 +1,587 @@
+{
+  "name": "title_edit stability regressions (a03/a10)",
+  "description": "Onda 6 a15: XML-invalid control chars, strict types (bold/duration/template), ignored-field errors (id on create, template/folder_id on update, edit fields on get, background_color on simple), name cap, duration-only update preserving text, no-op changed:false, subtitle clear dry+real, unicode round-trip. Rich-text destruction (a03#1) needs a titler-authored fixture with <richtext> children and is not pinned here.",
+  "restart": true,
+  "steps": [
+    {
+      "note": "new",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8701,
+        "method": "tools/call",
+        "params": {
+          "name": "project",
+          "arguments": {
+            "action": "new"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      }
+    },
+    {
+      "note": "create control char in text refused: XML poison (a03)",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8702,
+        "method": "tools/call",
+        "params": {
+          "name": "title_edit",
+          "arguments": {
+            "action": "create",
+            "text": "a\u0001b"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true,
+          "content": [
+            {
+              "text": "$contains:text"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "note": "create bold string refused, not false (a03)",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8703,
+        "method": "tools/call",
+        "params": {
+          "name": "title_edit",
+          "arguments": {
+            "action": "create",
+            "text": "Pato",
+            "bold": "true"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true,
+          "content": [
+            {
+              "text": "$contains:bold"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "note": "create fractional duration refused, not truncated (a03)",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8704,
+        "method": "tools/call",
+        "params": {
+          "name": "title_edit",
+          "arguments": {
+            "action": "create",
+            "text": "Pato",
+            "duration_frames": 1.9
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true,
+          "content": [
+            {
+              "text": "$contains:duration_frames"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "note": "create template number refused, not simple (a03)",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8705,
+        "method": "tools/call",
+        "params": {
+          "name": "title_edit",
+          "arguments": {
+            "action": "create",
+            "text": "Pato",
+            "template": 42
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true,
+          "content": [
+            {
+              "text": "$contains:template"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "note": "create with id refused, not ignored (a03)",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8706,
+        "method": "tools/call",
+        "params": {
+          "name": "title_edit",
+          "arguments": {
+            "action": "create",
+            "text": "Pato",
+            "id": "bin:x"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true,
+          "content": [
+            {
+              "text": "$contains:id"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "note": "create simple with background_color refused, not no-op (a03)",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8707,
+        "method": "tools/call",
+        "params": {
+          "name": "title_edit",
+          "arguments": {
+            "action": "create",
+            "text": "Pato",
+            "template": "simple",
+            "background_color": "#000000A0"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true,
+          "content": [
+            {
+              "text": "$contains:background_color"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "note": "create name over 200 chars refused (a03)",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8708,
+        "method": "tools/call",
+        "params": {
+          "name": "title_edit",
+          "arguments": {
+            "action": "create",
+            "text": "Pato",
+            "name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true,
+          "content": [
+            {
+              "text": "$contains:name"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "note": "create lower-third",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8709,
+        "method": "tools/call",
+        "params": {
+          "name": "title_edit",
+          "arguments": {
+            "action": "create",
+            "text": "Pato",
+            "subtitle_text": "sub",
+            "template": "lower-third",
+            "duration_frames": 50
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "template": "lower-third"
+          }
+        }
+      },
+      "capture": {
+        "title_id": "result.structuredContent.id"
+      }
+    },
+    {
+      "note": "get title",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8710,
+        "method": "tools/call",
+        "params": {
+          "name": "title_edit",
+          "arguments": {
+            "action": "get",
+            "id": "$capture:title_id"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "title": {
+              "text": "Pato",
+              "duration_frames": 50,
+              "text_item_count": 2,
+              "texts": [
+                {
+                  "text": "Pato"
+                },
+                {
+                  "text": "sub"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "note": "update with template refused, not ignored (a03)",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8711,
+        "method": "tools/call",
+        "params": {
+          "name": "title_edit",
+          "arguments": {
+            "action": "update",
+            "id": "$capture:title_id",
+            "template": "simple"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true,
+          "content": [
+            {
+              "text": "$contains:template"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "note": "update with folder_id refused, not ignored (a03)",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8712,
+        "method": "tools/call",
+        "params": {
+          "name": "title_edit",
+          "arguments": {
+            "action": "update",
+            "id": "$capture:title_id",
+            "folder_id": "folder:x"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true,
+          "content": [
+            {
+              "text": "$contains:folder_id"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "note": "get with edit field refused (a03)",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8713,
+        "method": "tools/call",
+        "params": {
+          "name": "title_edit",
+          "arguments": {
+            "action": "get",
+            "id": "$capture:title_id",
+            "text": "x"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true,
+          "content": [
+            {
+              "text": "$contains:text"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "note": "update duration only: text preserved, duration synced (a03)",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8714,
+        "method": "tools/call",
+        "params": {
+          "name": "title_edit",
+          "arguments": {
+            "action": "update",
+            "id": "$capture:title_id",
+            "duration_frames": 75
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "changed": true,
+            "title": {
+              "text": "Pato",
+              "duration_frames": 75
+            }
+          }
+        }
+      }
+    },
+    {
+      "note": "update no-op reports changed:false, no undo step (a03)",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8715,
+        "method": "tools/call",
+        "params": {
+          "name": "title_edit",
+          "arguments": {
+            "action": "update",
+            "id": "$capture:title_id"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "changed": false
+          }
+        }
+      }
+    },
+    {
+      "note": "clear subtitle dry_run preview (a03)",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8716,
+        "method": "tools/call",
+        "params": {
+          "name": "title_edit",
+          "arguments": {
+            "action": "update",
+            "id": "$capture:title_id",
+            "subtitle_text": "",
+            "dry_run": true
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "subtitle_would_be_cleared": true,
+            "rich_text_formatting_would_be_removed": false
+          }
+        }
+      }
+    },
+    {
+      "note": "clear subtitle real (a03: empty string was ignored)",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8717,
+        "method": "tools/call",
+        "params": {
+          "name": "title_edit",
+          "arguments": {
+            "action": "update",
+            "id": "$capture:title_id",
+            "subtitle_text": ""
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "changed": true,
+            "title": {
+              "text_item_count": 1,
+              "text": "Pato"
+            }
+          }
+        }
+      }
+    },
+    {
+      "note": "update unicode text",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8718,
+        "method": "tools/call",
+        "params": {
+          "name": "title_edit",
+          "arguments": {
+            "action": "update",
+            "id": "$capture:title_id",
+            "text": "Olá 🎬 & <teste>"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "changed": true,
+            "rich_text_formatting_removed": false,
+            "title": {
+              "text": "Olá 🎬 & <teste>"
+            }
+          }
+        }
+      }
+    },
+    {
+      "note": "get unicode round-trip intact",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8719,
+        "method": "tools/call",
+        "params": {
+          "name": "title_edit",
+          "arguments": {
+            "action": "get",
+            "id": "$capture:title_id"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "title": {
+              "text": "Olá 🎬 & <teste>",
+              "duration_frames": 75
+            }
+          }
+        }
+      }
+    },
+    {
+      "note": "update invalid color refused",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8720,
+        "method": "tools/call",
+        "params": {
+          "name": "title_edit",
+          "arguments": {
+            "action": "update",
+            "id": "$capture:title_id",
+            "color": "#ZZZ"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true,
+          "content": [
+            {
+              "text": "$contains:color"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "note": "update font_size over range refused",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8721,
+        "method": "tools/call",
+        "params": {
+          "name": "title_edit",
+          "arguments": {
+            "action": "update",
+            "id": "$capture:title_id",
+            "font_size": 999
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true,
+          "content": [
+            {
+              "text": "$contains:font_size"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "note": "update stale id refused",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8722,
+        "method": "tools/call",
+        "params": {
+          "name": "title_edit",
+          "arguments": {
+            "action": "update",
+            "id": "bin:00000000-0000-4000-8000-000000000099",
+            "text": "x"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true,
+          "content": [
+            {
+              "text": "$contains:bin:"
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

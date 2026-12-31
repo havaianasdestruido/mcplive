@@ -1,0 +1,47 @@
+{
+  "name": "export options dry run",
+  "description": "Phase 13: typed export options + platform, dry_run only.",
+  "restart": true,
+  "steps": [
+    {
+      "note": "new",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 690,
+        "method": "tools/call",
+        "params": {
+          "name": "project",
+          "arguments": {
+            "action": "new"
+          }
+        }
+      },
+      "expect": {
+        "result": {}
+      }
+    },
+    {
+      "note": "invalid platform teaches",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 691,
+        "method": "tools/call",
+        "params": {
+          "name": "render",
+          "arguments": {
+            "action": "start",
+            "output_path": "/tmp/x.mp4",
+            "export": {
+              "platform": "myspace"
+            }
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true
+        }
+      }
+    }
+  ]
+}

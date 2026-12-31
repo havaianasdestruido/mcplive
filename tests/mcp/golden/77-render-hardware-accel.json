@@ -1,0 +1,220 @@
+{
+  "name": "render hardware accel",
+  "description": "Phase 13 a09: hwaccel backends, crf translation, hw_decode, gpu_effects; errors teach. auto not in golden (machine-dependent).",
+  "restart": true,
+  "steps": [
+    {
+      "note": "new",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 770,
+        "method": "tools/call",
+        "params": {
+          "name": "project",
+          "arguments": {
+            "action": "new"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      }
+    },
+    {
+      "note": "import",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 771,
+        "method": "tools/call",
+        "params": {
+          "name": "bin_import",
+          "arguments": {
+            "paths": [
+              "tests/dataset/red.mp4"
+            ]
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      },
+      "capture": {
+        "bin_id": "result.structuredContent.imported.0.id"
+      }
+    },
+    {
+      "note": "insert",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 772,
+        "method": "tools/call",
+        "params": {
+          "name": "clip_insert",
+          "arguments": {
+            "bin_id": "$capture:bin_id",
+            "track_id": "track:3",
+            "frame": 0
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      }
+    },
+    {
+      "note": "unknown backend teaches",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 773,
+        "method": "tools/call",
+        "params": {
+          "name": "render",
+          "arguments": {
+            "action": "start",
+            "output_path": "/tmp/mcplive-golden77.mp4",
+            "dry_run": true,
+            "export": {
+              "hwaccel": "metal"
+            }
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true
+        }
+      }
+    },
+    {
+      "note": "vp9 on nvenc teaches",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 774,
+        "method": "tools/call",
+        "params": {
+          "name": "render",
+          "arguments": {
+            "action": "start",
+            "output_path": "/tmp/mcplive-golden77.webm",
+            "dry_run": true,
+            "format": "webm",
+            "export": {
+              "hwaccel": "nvenc"
+            }
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true
+        }
+      }
+    },
+    {
+      "note": "videotoolbox without bitrate teaches",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 775,
+        "method": "tools/call",
+        "params": {
+          "name": "render",
+          "arguments": {
+            "action": "start",
+            "output_path": "/tmp/mcplive-golden77.mp4",
+            "dry_run": true,
+            "export": {
+              "hwaccel": "videotoolbox",
+              "crf": 20
+            }
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true
+        }
+      }
+    },
+    {
+      "note": "bad hw_decode teaches",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 776,
+        "method": "tools/call",
+        "params": {
+          "name": "render",
+          "arguments": {
+            "action": "start",
+            "output_path": "/tmp/mcplive-golden77.mp4",
+            "dry_run": true,
+            "export": {
+              "hw_decode": "magic"
+            }
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true
+        }
+      }
+    },
+    {
+      "note": "nvenc crf translation dry run",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 777,
+        "method": "tools/call",
+        "params": {
+          "name": "render",
+          "arguments": {
+            "action": "start",
+            "output_path": "/tmp/mcplive-golden77.mp4",
+            "dry_run": true,
+            "export": {
+              "hwaccel": "nvenc",
+              "crf": 21
+            }
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      }
+    },
+    {
+      "note": "vaapi bitrate + hw_decode none dry run",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 778,
+        "method": "tools/call",
+        "params": {
+          "name": "render",
+          "arguments": {
+            "action": "start",
+            "output_path": "/tmp/mcplive-golden77.mp4",
+            "dry_run": true,
+            "export": {
+              "hwaccel": "vaapi",
+              "video_bitrate": "12M",
+              "hw_decode": "none"
+            }
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      }
+    }
+  ]
+}

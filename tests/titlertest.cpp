@@ -89,6 +89,7 @@ TEST_CASE("Title text center alignment", "[Titler]")
 
 // RichText: regression tests exercise the real MyTextItem callbacks.
 #include "titler/richtextformat.h"
+#include <QGraphicsBlurEffect>
 #include <QGraphicsScene>
 #include <QImage>
 #include <QPainter>
@@ -2576,4 +2577,51 @@ TEST_CASE("Selective shadow silhouette follows actual text alpha", "[Titler][Sel
             REQUIRE(mismatched == 0);
         }
     }
+}
+
+TEST_CASE("Malformed title XML loads with clamped values", "[Titler][Stability]")
+{
+    // No width/height (old title), garbage duration, out-of-range font and
+    // colour values, truncated rotation and a missing image: loading must
+    // initialise every output instead of reading uninitialised size.
+    QDomDocument doc;
+    REQUIRE(doc.setContent(QStringLiteral(
+        "<kdenlivetitle duration=\"-50\">"
+        "<item type=\"QGraphicsTextItem\" z-index=\"1\"><position x=\"nan\" y=\"inf\"><transform rotation=\"1,2\">x</transform></position>"
+        "<content font=\"Arial\" font-weight=\"99999\" font-pixel-size=\"-5\" font-color=\"999,-1,0,999\" alignment=\"2147483647\">ol\xc3\xa1 \xf0\x9f\x8e\xac</content></item>"
+        "<item type=\"QGraphicsPixmapItem\" z-index=\"2\"><position x=\"0\" y=\"0\"><transform/></position>"
+        "<content url=\"/nonexistent/missing.png\"/></item>"
+        "<background color=\"999,-1,0,999\"/>"
+        "</kdenlivetitle>")));
+    QList<QGraphicsItem *> items;
+    int width = -123, height = -456, missing = -1;
+    TitleDocument::loadFromXml(QString(), doc, items, width, height, nullptr, nullptr, nullptr, nullptr, missing);
+    CHECK(width == 0);
+    CHECK(height == 0);
+    CHECK(missing == 1);
+    CHECK(items.size() == 2);
+    qDeleteAll(items);
+}
+
+TEST_CASE("Rich text shadow render caps huge layer allocation", "[Titler][SelectiveShadow]")
+{
+    QTextDocument doc;
+    doc.setPlainText(QString(400, QLatin1Char('W')));
+    QFont font;
+    font.setPixelSize(400);
+    doc.setDefaultFont(font);
+    QTextCursor cursor(&doc);
+    cursor.select(QTextCursor::Document);
+    QTextCharFormat format;
+    format.setProperty(TitlerShadowV1::Enabled, 1);
+    format.setProperty(TitlerShadowV1::Color, QColor(0, 0, 0, 100));
+    format.setProperty(TitlerShadowV1::Blur, 0);
+    cursor.mergeCharFormat(format);
+    REQUIRE(doc.size().width() > 16384);
+    const auto layers = TitlerShadowV1::render(&doc, TitlerShadowV1::Style{}, QPen(Qt::NoPen));
+    for (const auto &layer : layers) {
+        REQUIRE(layer.image.width() <= 16384);
+        REQUIRE(layer.image.height() <= 16384);
+    }
+    REQUIRE(layers.isEmpty());
 }

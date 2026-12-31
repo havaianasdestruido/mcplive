@@ -1,0 +1,250 @@
+{
+  "name": "render audio options",
+  "description": "Phase 13 a06: audio/video enable, audio_only, aq vs ab, channel_layout, sample_rate teach; valid dry_runs pass.",
+  "restart": true,
+  "steps": [
+    {
+      "note": "new",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 740,
+        "method": "tools/call",
+        "params": {
+          "name": "project",
+          "arguments": {
+            "action": "new"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      }
+    },
+    {
+      "note": "import",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 741,
+        "method": "tools/call",
+        "params": {
+          "name": "bin_import",
+          "arguments": {
+            "paths": [
+              "tests/dataset/red.mp4"
+            ]
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      },
+      "capture": {
+        "bin_id": "result.structuredContent.imported.0.id"
+      }
+    },
+    {
+      "note": "insert",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 742,
+        "method": "tools/call",
+        "params": {
+          "name": "clip_insert",
+          "arguments": {
+            "bin_id": "$capture:bin_id",
+            "track_id": "track:3",
+            "frame": 0
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      }
+    },
+    {
+      "note": "both off teaches GUI rule",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 743,
+        "method": "tools/call",
+        "params": {
+          "name": "render",
+          "arguments": {
+            "action": "start",
+            "output_path": "/tmp/mcplive-golden74.mp4",
+            "dry_run": true,
+            "export": {
+              "audio_enabled": false,
+              "video_enabled": false
+            }
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true
+        }
+      }
+    },
+    {
+      "note": "audio_only + audio none teaches",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 744,
+        "method": "tools/call",
+        "params": {
+          "name": "render",
+          "arguments": {
+            "action": "start",
+            "output_path": "/tmp/mcplive-golden74.mp3",
+            "dry_run": true,
+            "format": "mp3",
+            "export": {
+              "audio_only": true,
+              "audio_codec": "none"
+            }
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true
+        }
+      }
+    },
+    {
+      "note": "quality+bitrate teaches",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 745,
+        "method": "tools/call",
+        "params": {
+          "name": "render",
+          "arguments": {
+            "action": "start",
+            "output_path": "/tmp/mcplive-golden74.mp3",
+            "dry_run": true,
+            "format": "mp3",
+            "export": {
+              "audio_only": true,
+              "audio_quality": 5,
+              "audio_bitrate": "192k"
+            }
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true
+        }
+      }
+    },
+    {
+      "note": "layout vs channels teaches",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 746,
+        "method": "tools/call",
+        "params": {
+          "name": "render",
+          "arguments": {
+            "action": "start",
+            "output_path": "/tmp/mcplive-golden74.mp4",
+            "dry_run": true,
+            "export": {
+              "channel_layout": "5.1",
+              "channels": 2
+            }
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true
+        }
+      }
+    },
+    {
+      "note": "nonstandard sample rate teaches",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 747,
+        "method": "tools/call",
+        "params": {
+          "name": "render",
+          "arguments": {
+            "action": "start",
+            "output_path": "/tmp/mcplive-golden74.mp4",
+            "dry_run": true,
+            "export": {
+              "sample_rate": 12345
+            }
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true
+        }
+      }
+    },
+    {
+      "note": "audio-only mp3 dry run ok",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 748,
+        "method": "tools/call",
+        "params": {
+          "name": "render",
+          "arguments": {
+            "action": "start",
+            "output_path": "/tmp/mcplive-golden74.mp3",
+            "dry_run": true,
+            "format": "mp3",
+            "export": {
+              "audio_only": true,
+              "channel_layout": "stereo",
+              "sample_rate": 48000
+            }
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      }
+    },
+    {
+      "note": "no-audio mp4 dry run ok",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 749,
+        "method": "tools/call",
+        "params": {
+          "name": "render",
+          "arguments": {
+            "action": "start",
+            "output_path": "/tmp/mcplive-golden74.mp4",
+            "dry_run": true,
+            "export": {
+              "audio_enabled": false,
+              "crf": 20
+            }
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      }
+    }
+  ]
+}

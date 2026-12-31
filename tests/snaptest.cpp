@@ -6,6 +6,7 @@
 #include "test_utils.hpp"
 // test specific headers
 #include "timeline2/model/snapmodel.hpp"
+#include <climits>
 
 TEST_CASE("Snap points model test", "[SnapModel]")
 {
@@ -126,5 +127,24 @@ TEST_CASE("Snap points model test", "[SnapModel]")
         REQUIRE(snap.getClosestPoint(11) == 15);
         REQUIRE(snap.getClosestPoint(9) == 15);
         REQUIRE(snap.getClosestPoint(999) == 15);
+    }
+    SECTION("Ignoring absent points creates no phantom snap point")
+    {
+        SnapModel snap2;
+        snap2.addPoint(100);
+        snap2.ignore({100, 200, 200});
+        snap2.unIgnore();
+        REQUIRE(snap2._snaps().count(200) == 0);
+        REQUIRE(snap2._snaps().at(100) == 1);
+    }
+
+    SECTION("Extreme positions do not overflow")
+    {
+        SnapModel snap3;
+        snap3.addPoint(5);
+        REQUIRE(snap3.getNextPoint(INT_MAX) == INT_MAX);
+        REQUIRE(snap3.getClosestPoint(INT_MIN) == 5);
+        (void)snap3.proposeSize(INT_MAX - 10, INT_MAX, 100, true, 10);
+        (void)snap3.proposeSize(INT_MIN, INT_MIN + 10, INT_MAX, false, 10);
     }
 }

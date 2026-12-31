@@ -470,6 +470,145 @@ TEST_CASE("MCP ToolRegistry callTool validation", "[MCP][ToolRegistry]")
     }
 }
 
+// Stability (a05): hostile arguments against the schema validator,
+// prompts/get and list cursors. Each case used to reach the handler or
+// flood the reply before the caps were enforced on every branch.
+TEST_CASE("MCP hostile argument caps", "[MCP][ToolRegistry][Stability]")
+{
+    Mcp::ToolRegistry registry;
+    int calls = 0;
+    QJsonObject properties;
+    properties.insert(QStringLiteral("a"), prop(QStringLiteral("string")));
+    registry.addTool(makeTool(QStringLiteral("strict"), schemaWith(properties), &calls));
+
+    SECTION("10000 unknown fields: error budget caps the reply")
+    {
+        QJsonObject args;
+        for (int i = 0; i < 10000; ++i) {
+            args.insert(QStringLiteral("unknown_%1").arg(i), 1);
+        }
+        const auto result = registry.callTool(QStringLiteral("strict"), args);
+        REQUIRE(result.has_value());
+        CHECK(result->isError);
+        CHECK(result->structured.value(QStringLiteral("validationErrors")).toArray().size() <= 50);
+        CHECK(result->errorText.size() < 20000);
+        CHECK(calls == 0);
+    }
+
+    SECTION("free-form nested object still gets depth/size caps")
+    {
+        QJsonObject freeSchema;
+        freeSchema.insert(QStringLiteral("type"), QStringLiteral("object"));
+        freeSchema.insert(QStringLiteral("additionalProperties"), true);
+        QJsonObject props;
+        props.insert(QStringLiteral("free"), freeSchema);
+        registry.addTool(makeTool(QStringLiteral("freeform"), schemaWith(props), &calls));
+        QJsonValue deep = QString(300000, QLatin1Char('x'));
+        for (int i = 0; i < 200; ++i) {
+            QJsonObject level;
+            level.insert(QStringLiteral("n"), deep);
+            deep = level;
+        }
+        QJsonObject args;
+        args.insert(QStringLiteral("free"), deep.toObject());
+        const auto result = registry.callTool(QStringLiteral("freeform"), args);
+        REQUIRE(result.has_value());
+        CHECK(result->isError);
+        CHECK(calls == 0);
+    }
+
+    SECTION("union integer type rejects values beyond int32")
+    {
+        QJsonObject spec;
+        spec.insert(QStringLiteral("type"), QJsonArray{QStringLiteral("integer"), QStringLiteral("null")});
+        QJsonObject props;
+        props.insert(QStringLiteral("n"), spec);
+        registry.addTool(makeTool(QStringLiteral("unionint"), schemaWith(props), &calls));
+        QJsonObject args;
+        args.insert(QStringLiteral("n"), 1e20);
+        const auto result = registry.callTool(QStringLiteral("unionint"), args);
+        REQUIRE(result.has_value());
+        CHECK(result->isError);
+        CHECK(calls == 0);
+    }
+
+    SECTION("maxLength counts code points, not UTF-16 units")
+    {
+        QJsonObject spec = prop(QStringLiteral("string"));
+        spec.insert(QStringLiteral("maxLength"), 2);
+        QJsonObject props;
+        props.insert(QStringLiteral("e"), spec);
+        registry.addTool(makeTool(QStringLiteral("emoji"), schemaWith(props), &calls));
+        QJsonObject args;
+        args.insert(QStringLiteral("e"), QString::fromUtf8("\xF0\x9F\x98\x80\xF0\x9F\x98\x80"));
+        const auto result = registry.callTool(QStringLiteral("emoji"), args);
+        REQUIRE(result.has_value());
+        CHECK(!result->isError);
+        CHECK(calls == 1);
+    }
+
+    SECTION("lone surrogate string is rejected")
+    {
+        QJsonObject args;
+        QString bad;
+        bad.append(QChar(0xD800));
+        args.insert(QStringLiteral("a"), bad);
+        const auto result = registry.callTool(QStringLiteral("strict"), args);
+        REQUIRE(result.has_value());
+        CHECK(result->isError);
+        CHECK(calls == 0);
+    }
+
+    SECTION("prompts/get caps argument size and rejects unknown/non-string")
+    {
+        Mcp::Server server;
+        QJsonObject huge;
+        huge.insert(QStringLiteral("goal"), QString(100000, QLatin1Char('g')));
+        QJsonObject params;
+        params.insert(QStringLiteral("name"), QStringLiteral("rough_cut"));
+        params.insert(QStringLiteral("arguments"), huge);
+        CHECK(errorOf(server.handleMessage(makeRequest(QStringLiteral("prompts/get"), params)))
+                  .value(QStringLiteral("code"))
+                  .toInt()
+              == -32602);
+
+        QJsonObject wrongType;
+        wrongType.insert(QStringLiteral("goal"), QJsonObject());
+        params.insert(QStringLiteral("arguments"), wrongType);
+        CHECK(errorOf(server.handleMessage(makeRequest(QStringLiteral("prompts/get"), params)))
+                  .value(QStringLiteral("code"))
+                  .toInt()
+              == -32602);
+
+        QJsonObject unknown;
+        unknown.insert(QStringLiteral("goal"), QStringLiteral("cut"));
+        unknown.insert(QStringLiteral("bogus"), QStringLiteral("x"));
+        params.insert(QStringLiteral("arguments"), unknown);
+        CHECK(errorOf(server.handleMessage(makeRequest(QStringLiteral("prompts/get"), params)))
+                  .value(QStringLiteral("code"))
+                  .toInt()
+              == -32602);
+    }
+
+    SECTION("oversized resources/read uri and signed cursor are invalid params")
+    {
+        Mcp::Server server;
+        QJsonObject params;
+        params.insert(QStringLiteral("uri"), QString(5000, QLatin1Char('u')));
+        CHECK(errorOf(server.handleMessage(makeRequest(QStringLiteral("resources/read"), params)))
+                  .value(QStringLiteral("code"))
+                  .toInt()
+              == -32602);
+        // base64("+5"): strict-digit cursor decoding rejects the sign.
+        QJsonObject listParams;
+        listParams.insert(QStringLiteral("cursor"), QStringLiteral("KzU="));
+        CHECK(errorOf(server.handleMessage(makeRequest(QStringLiteral("tools/list"), listParams)))
+                  .value(QStringLiteral("code"))
+                  .toInt()
+              == -32602);
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Phase 1: server dispatch for resources/prompts/completion/logging,
 // cancellation and pagination. Tools/resources are registered by the
@@ -683,8 +822,10 @@ TEST_CASE("MCP tools/list pagination", "[MCP][Server][Phase1]")
     SECTION("cursor past the end is an empty page")
     {
         QJsonObject params;
-        // base64("999999"), the documented opaque-offset encoding.
-        params.insert(QStringLiteral("cursor"), QStringLiteral("OTk5OTk5"));
+        // base64("offset:999999"): the canonical server-issued cursor
+        // form (sec-b4). A bare base64 number is a cursor this server
+        // never issued and is rejected below, not guessed at.
+        params.insert(QStringLiteral("cursor"), QStringLiteral("b2Zmc2V0Ojk5OTk5OQ=="));
         const QJsonObject result = resultOf(server.handleMessage(makeRequest(QStringLiteral("tools/list"), params)));
         CHECK(result.value(QStringLiteral("tools")).toArray().isEmpty());
     }
@@ -695,6 +836,11 @@ TEST_CASE("MCP tools/list pagination", "[MCP][Server][Phase1]")
         params.insert(QStringLiteral("cursor"), QStringLiteral("!!!not-base64!!!"));
         const QJsonObject error = errorOf(server.handleMessage(makeRequest(QStringLiteral("tools/list"), params)));
         CHECK(error.value(QStringLiteral("code")).toInt() == -32602);
+        // base64("999999"): well-formed base64, but not the canonical
+        // "offset:<n>" form, so still a forged cursor.
+        params.insert(QStringLiteral("cursor"), QStringLiteral("OTk5OTk5"));
+        const QJsonObject bareError = errorOf(server.handleMessage(makeRequest(QStringLiteral("tools/list"), params)));
+        CHECK(bareError.value(QStringLiteral("code")).toInt() == -32602);
     }
 }
 
@@ -784,6 +930,61 @@ TEST_CASE("MCP runMutation dry_run and error paths", "[MCP][Phase2][Transaction]
         CHECK_FALSE(called);
         CHECK(result.isError);
     }
+    SECTION("fractional or huge expected_revision never matches")
+    {
+        for (double bad : {0.5, 1e30, -1.0}) {
+            QJsonObject args;
+            args.insert(QStringLiteral("expected_revision"), bad);
+            bool called = false;
+            const Mcp::ToolResult result = Mcp::runMutation(
+                QStringLiteral("test_mutation"), args, [&called](bool) {
+                    called = true;
+                    return Mcp::ToolResult::ok(QJsonObject());
+                });
+            CHECK_FALSE(called);
+            CHECK(result.isError);
+        }
+    }
+    SECTION("fn error resets depth and the next mutation runs")
+    {
+        // No throwing-fn section: the app builds -fno-exceptions (only
+        // tests/ enables them), so runMutation cannot contain an
+        // exception -- one thrown here unwinds through frames with no
+        // cleanup registered, the DepthGuard destructor never runs,
+        // and mutationDepth leaks for the rest of the process (that
+        // leak is what used to fail the nested-dry_run section below
+        // and the MRTR elicitation case with a spurious "busy").
+        // Contract (transaction.h): fn reports failure via ToolResult
+        // and must not throw. What is guaranteed, and checked here,
+        // is depth reset on the error path.
+        const Mcp::ToolResult result = Mcp::runMutation(
+            QStringLiteral("test_mutation"), QJsonObject(),
+            [](bool) { return Mcp::ToolResult::error(QStringLiteral("boom: fix it")); });
+        CHECK(result.isError);
+        CHECK_FALSE(Mcp::mutationInProgress());
+        // Next mutation is not stuck behind a dangling macro/depth.
+        const Mcp::ToolResult next = Mcp::runMutation(
+            QStringLiteral("test_mutation"), QJsonObject(),
+            [](bool) { return Mcp::ToolResult::ok(QJsonObject()); });
+        CHECK_FALSE(next.isError);
+        CHECK_FALSE(Mcp::mutationInProgress());
+    }
+    SECTION("nested call inherits outer dry_run")
+    {
+        bool innerDry = false;
+        QJsonObject args;
+        args.insert(QStringLiteral("dry_run"), true);
+        const Mcp::ToolResult result = Mcp::runMutation(
+            QStringLiteral("test_mutation"), args, [&innerDry](bool) {
+                return Mcp::runMutationNested(QStringLiteral("inner"), QJsonObject(),
+                                               [&innerDry](bool dryRun) {
+                                                   innerDry = dryRun;
+                                                   return Mcp::ToolResult::ok(QJsonObject());
+                                               });
+            });
+        CHECK_FALSE(result.isError);
+        CHECK(innerDry);
+    }
     SECTION("mutationArgsSchema adds the three conventions")
     {
         QJsonObject properties;
@@ -801,6 +1002,8 @@ TEST_CASE("MCP runMutation dry_run and error paths", "[MCP][Phase2][Transaction]
 
 #if __has_include("mcp/permissions.h")
 #include "mcp/permissions.h"
+#include <QDir>
+#include <QTemporaryDir>
 TEST_CASE("MCP permissions helpers", "[MCP][Phase2][Permissions]")
 {
     // Mode is one of the three contract values (env-driven, default edit).
@@ -818,6 +1021,162 @@ TEST_CASE("MCP permissions helpers", "[MCP][Phase2][Permissions]")
     {
         CHECK_FALSE(Mcp::pathAllowed(QString(), true));
         CHECK_FALSE(Mcp::pathAllowed(QString(), false));
+    }
+    SECTION("gate checks each path argument against its own direction's roots")
+    {
+        // Disjoint read/write roots: the input "path" of an audio job
+        // start is a read, its "output_path" a write. Checking the
+        // input against the write roots refused read-only media and
+        // allowed reading from write-only roots.
+        QTemporaryDir roots;
+        REQUIRE(roots.isValid());
+        REQUIRE(QDir().mkpath(QString(roots.path() + QStringLiteral("/read"))));
+        REQUIRE(QDir().mkpath(QString(roots.path() + QStringLiteral("/write"))));
+        const QByteArray oldRead = qgetenv("MCPLIVE_MCP_READ_ROOTS");
+        const QByteArray oldWrite = qgetenv("MCPLIVE_MCP_WRITE_ROOTS");
+        const QByteArray oldMode = qgetenv("MCPLIVE_MCP_PERMISSIONS");
+        qputenv("MCPLIVE_MCP_READ_ROOTS", (QString(roots.path() + QStringLiteral("/read"))).toUtf8());
+        qputenv("MCPLIVE_MCP_WRITE_ROOTS", (QString(roots.path() + QStringLiteral("/write"))).toUtf8());
+        qputenv("MCPLIVE_MCP_PERMISSIONS", "edit");
+        const QString inRead = QString(roots.path() + QStringLiteral("/read/in.wav"));
+        const QString inWrite = QString(roots.path() + QStringLiteral("/write/in.wav"));
+        Mcp::ToolResult error;
+        for (const QString &tool : {QStringLiteral("transcribe"), QStringLiteral("ai_silence"),
+                                    QStringLiteral("ai_separate"), QStringLiteral("ai_denoise"),
+                                    QStringLiteral("ai_colorize"), QStringLiteral("ai_detect"),
+                                    QStringLiteral("ai_interpolate"), QStringLiteral("ai_matting"),
+                                    QStringLiteral("ai_stabilize"), QStringLiteral("ai_upscale")}) {
+            INFO(tool.toStdString());
+            CHECK(Mcp::checkPermission(tool, {{QStringLiteral("action"), QStringLiteral("start")},
+                                              {QStringLiteral("path"), inRead}}, error));
+            CHECK_FALSE(Mcp::checkPermission(tool, {{QStringLiteral("action"), QStringLiteral("start")},
+                                                    {QStringLiteral("path"), inWrite}}, error));
+            CHECK(error.structured.value(QStringLiteral("code")).toString()
+                  == QStringLiteral("outside_allowed_roots"));
+        }
+        // The output side of the same call stays write-checked.
+        CHECK(Mcp::checkPermission(QStringLiteral("ai_denoise"),
+                                   {{QStringLiteral("action"), QStringLiteral("start")},
+                                    {QStringLiteral("path"), inRead},
+                                    {QStringLiteral("output_path"), QString(roots.path() + QStringLiteral("/write/o.wav"))}},
+                                   error));
+        CHECK_FALSE(Mcp::checkPermission(QStringLiteral("ai_denoise"),
+                                         {{QStringLiteral("action"), QStringLiteral("start")},
+                                          {QStringLiteral("path"), inRead},
+                                          {QStringLiteral("output_path"), QString(roots.path() + QStringLiteral("/read/o.wav"))}},
+                                         error));
+        // ai_search "paths" are read inputs for index and query.
+        for (const QString &action : {QStringLiteral("index"), QStringLiteral("query")}) {
+            INFO(action.toStdString());
+            CHECK(Mcp::checkPermission(QStringLiteral("ai_search"),
+                                       {{QStringLiteral("action"), action},
+                                        {QStringLiteral("paths"), QJsonArray{inRead}}},
+                                       error));
+            CHECK_FALSE(Mcp::checkPermission(QStringLiteral("ai_search"),
+                                             {{QStringLiteral("action"), action},
+                                              {QStringLiteral("paths"), QJsonArray{inWrite}}},
+                                             error));
+        }
+        // ai_voice "destination" is an enum (bin|clip|file), not a
+        // path; only its "output_path" is root-checked.
+        CHECK(Mcp::checkPermission(QStringLiteral("ai_voice"),
+                                   {{QStringLiteral("action"), QStringLiteral("start")},
+                                    {QStringLiteral("destination"), QStringLiteral("bin")}},
+                                   error));
+        CHECK(Mcp::checkPermission(QStringLiteral("ai_voice"),
+                                   {{QStringLiteral("action"), QStringLiteral("start")},
+                                    {QStringLiteral("destination"), QStringLiteral("file")},
+                                    {QStringLiteral("output_path"), QString(roots.path() + QStringLiteral("/write/v.wav"))}},
+                                   error));
+        CHECK_FALSE(Mcp::checkPermission(QStringLiteral("ai_voice"),
+                                         {{QStringLiteral("action"), QStringLiteral("start")},
+                                          {QStringLiteral("destination"), QStringLiteral("file")},
+                                          {QStringLiteral("output_path"), QString(roots.path() + QStringLiteral("/read/v.wav"))}},
+                                         error));
+        // Remaining ai_* pure path keys, each in its own direction:
+        // workflow/reference/model files are read, the stabilize
+        // analysis file is written.
+        CHECK(Mcp::checkPermission(QStringLiteral("ai_generate"),
+                                   {{QStringLiteral("action"), QStringLiteral("start")},
+                                    {QStringLiteral("workflow_path"), inRead},
+                                    {QStringLiteral("output_path"), QString(roots.path() + QStringLiteral("/write/g.png"))}},
+                                   error));
+        CHECK_FALSE(Mcp::checkPermission(QStringLiteral("ai_generate"),
+                                         {{QStringLiteral("action"), QStringLiteral("start")},
+                                          {QStringLiteral("workflow_path"), inWrite},
+                                          {QStringLiteral("output_path"), QString(roots.path() + QStringLiteral("/write/g.png"))}},
+                                         error));
+        CHECK(Mcp::checkPermission(QStringLiteral("ai_voice"),
+                                   {{QStringLiteral("action"), QStringLiteral("start")},
+                                    {QStringLiteral("reference_audio_path"), inRead}},
+                                   error));
+        CHECK_FALSE(Mcp::checkPermission(QStringLiteral("ai_voice"),
+                                         {{QStringLiteral("action"), QStringLiteral("start")},
+                                          {QStringLiteral("reference_audio_path"), inWrite}},
+                                         error));
+        CHECK_FALSE(Mcp::checkPermission(QStringLiteral("ai_silence"),
+                                         {{QStringLiteral("action"), QStringLiteral("start")},
+                                          {QStringLiteral("path"), inRead},
+                                          {QStringLiteral("model_path"), inWrite}},
+                                         error));
+        CHECK(Mcp::checkPermission(QStringLiteral("ai_stabilize"),
+                                   {{QStringLiteral("action"), QStringLiteral("start")},
+                                    {QStringLiteral("path"), inRead},
+                                    {QStringLiteral("analysis_path"), QString(roots.path() + QStringLiteral("/write/a.trf"))}},
+                                   error));
+        CHECK_FALSE(Mcp::checkPermission(QStringLiteral("ai_stabilize"),
+                                         {{QStringLiteral("action"), QStringLiteral("start")},
+                                          {QStringLiteral("path"), inRead},
+                                          {QStringLiteral("analysis_path"), QString(roots.path() + QStringLiteral("/read/a.trf"))}},
+                                         error));
+        // Neighboring tools audited with the ai_* ones: media_relink
+        // and interchange import read their "path", render writes
+        // its chapters sidecar.
+        CHECK(Mcp::checkPermission(QStringLiteral("media_relink"), {{QStringLiteral("path"), inRead}}, error));
+        CHECK_FALSE(Mcp::checkPermission(QStringLiteral("media_relink"), {{QStringLiteral("path"), inWrite}}, error));
+        CHECK(Mcp::checkPermission(QStringLiteral("media_relink"),
+                                   {{QStringLiteral("search_folder"), QString(roots.path() + QStringLiteral("/read"))}}, error));
+        CHECK_FALSE(Mcp::checkPermission(QStringLiteral("media_relink"),
+                                         {{QStringLiteral("search_folder"), QString(roots.path() + QStringLiteral("/write"))}}, error));
+        CHECK(Mcp::checkPermission(QStringLiteral("interchange"),
+                                   {{QStringLiteral("action"), QStringLiteral("import_otio")},
+                                    {QStringLiteral("path"), inRead}},
+                                   error));
+        CHECK_FALSE(Mcp::checkPermission(QStringLiteral("interchange"),
+                                         {{QStringLiteral("action"), QStringLiteral("import_otio")},
+                                          {QStringLiteral("path"), inWrite}},
+                                         error));
+        CHECK(Mcp::checkPermission(QStringLiteral("interchange"),
+                                   {{QStringLiteral("action"), QStringLiteral("export_otio")},
+                                    {QStringLiteral("path"), QString(roots.path() + QStringLiteral("/write/x.otio"))}},
+                                   error));
+        CHECK_FALSE(Mcp::checkPermission(QStringLiteral("render"),
+                                         {{QStringLiteral("action"), QStringLiteral("start")},
+                                          {QStringLiteral("output_path"), QString(roots.path() + QStringLiteral("/write/r.mp4"))},
+                                          {QStringLiteral("chapters_path"), QString(roots.path() + QStringLiteral("/read/r.txt"))}},
+                                         error));
+        // Listing voices mutates nothing: allowed in read-only,
+        // while starting synthesis stays refused there.
+        qputenv("MCPLIVE_MCP_PERMISSIONS", "read-only");
+        CHECK(Mcp::checkPermission(QStringLiteral("ai_voice"),
+                                   {{QStringLiteral("action"), QStringLiteral("voices")}}, error));
+        CHECK_FALSE(Mcp::checkPermission(QStringLiteral("ai_voice"),
+                                         {{QStringLiteral("action"), QStringLiteral("start")},
+                                          {QStringLiteral("destination"), QStringLiteral("bin")}},
+                                         error));
+        // ai_search query only ranks the existing index: allowed in
+        // read-only, while index (writes the cache) stays refused.
+        CHECK(Mcp::checkPermission(QStringLiteral("ai_search"),
+                                   {{QStringLiteral("action"), QStringLiteral("query")},
+                                    {QStringLiteral("text"), QStringLiteral("cat")}},
+                                   error));
+        CHECK_FALSE(Mcp::checkPermission(QStringLiteral("ai_search"),
+                                         {{QStringLiteral("action"), QStringLiteral("index")},
+                                          {QStringLiteral("paths"), QJsonArray{inRead}}},
+                                         error));
+        qputenv("MCPLIVE_MCP_READ_ROOTS", oldRead);
+        qputenv("MCPLIVE_MCP_WRITE_ROOTS", oldWrite);
+        qputenv("MCPLIVE_MCP_PERMISSIONS", oldMode);
     }
 }
 #endif
@@ -899,7 +1258,17 @@ bool pumpUntil(const std::function<bool()> &pred, int timeoutMs = 3000)
 TEST_CASE("MCP local socket transport auth", "[MCP][Phase3][LocalSocket]")
 {
     const QString socketName = QStringLiteral("mcplive-mcp-test-%1").arg(QCoreApplication::applicationPid());
-    const QString token = QStringLiteral("test-token-0123456789abcdef");
+    // listen() refuses auth tokens shorter than 32 characters (same
+    // floor as the HTTP transport; generateToken() issues 64 hex).
+    // The old 27-char test token tripped that floor, so the REQUIRE
+    // below failed and the auth sections never ran.
+    const QString token = QStringLiteral("test-token-0123456789abcdef0123456789");
+    {
+        Mcp::LocalSocketTransport shortTokenTransport;
+        QString shortError;
+        CHECK_FALSE(shortTokenTransport.listen(socketName, QStringLiteral("test-token-0123456789abcdef"), &shortError));
+        CHECK_FALSE(shortTokenTransport.isListening());
+    }
     Mcp::LocalSocketTransport transport;
     QString error;
     REQUIRE(transport.listen(socketName, token, &error));
@@ -1164,6 +1533,120 @@ TEST_CASE("MCP jobs registration", "[MCP][Phase6][Jobs]")
 }
 #endif
 
+// Phase 18 editor Python scripts (a02): list/describe/run over a temp
+// script dir injected via MCPLIVE_SCRIPTS_DIRS. dry_run and validation
+// are synchronous; the real run is a job, pumped to completion.
+#if __has_include("mcp/tools/scripttools.h")
+#include "mcp/tools/scripttools.h"
+#include "mcp/jobs.h"
+
+TEST_CASE("MCP scripts list describe run", "[MCP][Phase18][Scripts]")
+{
+    QTemporaryDir scriptDir;
+    REQUIRE(scriptDir.isValid());
+    const auto writeFile = [](const QString &path, const QByteArray &content) {
+        QFile file(path);
+        REQUIRE(file.open(QIODevice::WriteOnly));
+        file.write(content);
+    };
+    writeFile(scriptDir.filePath(QStringLiteral("echo_params.py")),
+              "import json, sys\n"
+              "data = json.load(sys.stdin)\n"
+              "print(json.dumps({'got': data['params']}))\n");
+    writeFile(scriptDir.filePath(QStringLiteral("echo_params.json")),
+              "{\"id\": \"echo_params\", \"name\": \"Echo params\", \"category\": \"test\","
+              " \"parameters\": [{\"name\": \"threshold\", \"type\": \"number\", \"minimum\": 0,"
+              " \"maximum\": 1, \"default\": 0.5},"
+              " {\"name\": \"label\", \"type\": \"string\", \"required\": true}]}");
+    writeFile(scriptDir.filePath(QStringLiteral("bare.py")), "print('{\"ok\": true}')\n");
+    qputenv("MCPLIVE_SCRIPTS_DIRS", scriptDir.path().toUtf8());
+
+    Mcp::ToolRegistry registry;
+    Mcp::registerScriptTools(registry);
+    REQUIRE(registry.findTool(QStringLiteral("scripts")) != nullptr);
+    const auto call = [&registry](const QJsonObject &args) {
+        auto result = registry.callTool(QStringLiteral("scripts"), args);
+        REQUIRE(result.has_value());
+        return *result;
+    };
+
+    SECTION("list and describe expose the manifest")
+    {
+        QJsonObject args;
+        args.insert(QStringLiteral("action"), QStringLiteral("list"));
+        args.insert(QStringLiteral("query"), QStringLiteral("echo"));
+        const Mcp::ToolResult listed = call(args);
+        CHECK_FALSE(listed.isError);
+        CHECK(listed.structured.value(QStringLiteral("count")).toInt() == 1);
+
+        args = QJsonObject();
+        args.insert(QStringLiteral("action"), QStringLiteral("describe"));
+        args.insert(QStringLiteral("script_id"), QStringLiteral("echo_params"));
+        const Mcp::ToolResult described = call(args);
+        CHECK_FALSE(described.isError);
+        const QJsonObject schema = described.structured.value(QStringLiteral("parameter_schema")).toObject();
+        CHECK(schema.value(QStringLiteral("properties")).toObject().contains(QStringLiteral("threshold")));
+        CHECK(schema.value(QStringLiteral("required")).toArray().contains(QStringLiteral("label")));
+    }
+
+    SECTION("dry_run applies defaults, invalid params are rejected")
+    {
+        QJsonObject params;
+        params.insert(QStringLiteral("label"), QStringLiteral("x"));
+        QJsonObject args;
+        args.insert(QStringLiteral("action"), QStringLiteral("run"));
+        args.insert(QStringLiteral("script_id"), QStringLiteral("echo_params"));
+        args.insert(QStringLiteral("params"), params);
+        args.insert(QStringLiteral("dry_run"), true);
+        const Mcp::ToolResult dry = call(args);
+        CHECK_FALSE(dry.isError);
+        CHECK(dry.structured.value(QStringLiteral("effective_params")).toObject()
+                  .value(QStringLiteral("threshold")).toDouble() == 0.5);
+
+        params.insert(QStringLiteral("threshold"), 2.0); // above maximum
+        args.insert(QStringLiteral("params"), params);
+        const Mcp::ToolResult invalid = call(args);
+        CHECK(invalid.isError);
+        CHECK(invalid.structured.value(QStringLiteral("code")).toString() == QStringLiteral("invalid_params"));
+    }
+
+    SECTION("unknown script id teaches the available ids")
+    {
+        QJsonObject args;
+        args.insert(QStringLiteral("action"), QStringLiteral("describe"));
+        args.insert(QStringLiteral("script_id"), QStringLiteral("nope"));
+        const Mcp::ToolResult missing = call(args);
+        CHECK(missing.isError);
+        CHECK(missing.structured.value(QStringLiteral("code")).toString() == QStringLiteral("script_not_found"));
+    }
+
+    SECTION("run executes as a job and parses JSON output")
+    {
+        QJsonObject params;
+        params.insert(QStringLiteral("label"), QStringLiteral("hello"));
+        QJsonObject args;
+        args.insert(QStringLiteral("action"), QStringLiteral("run"));
+        args.insert(QStringLiteral("script_id"), QStringLiteral("echo_params"));
+        args.insert(QStringLiteral("params"), params);
+        const Mcp::ToolResult started = call(args);
+        REQUIRE_FALSE(started.isError);
+        const QString jobId = started.structured.value(QStringLiteral("job_id")).toString();
+        REQUIRE(jobId.startsWith(QStringLiteral("job:")));
+        Mcp::Job job;
+        const bool done = pumpUntil([&]() {
+            return Mcp::JobRegistry::instance().get(jobId, job) && Mcp::jobStateIsTerminal(job.state);
+        }, 10000);
+        REQUIRE(done);
+        CHECK(job.state == Mcp::JobState::Done);
+        CHECK(job.result.value(QStringLiteral("output")).toObject()
+                  .value(QStringLiteral("got")).toObject()
+                  .value(QStringLiteral("label")).toString() == QStringLiteral("hello"));
+    }
+
+    qunsetenv("MCPLIVE_SCRIPTS_DIRS");
+}
+#endif
+
 #if __has_include("mcp/tools/interchange_export.h")
 #include "mcp/tools/interchange_export.h"
 TEST_CASE("MCP interchange export registration", "[MCP][Phase6][OtioExport]")
@@ -1278,3 +1761,99 @@ TEST_CASE("MCP big-project rough_cut schema", "[MCP][Phase7][BigProject]")
     CHECK(props.contains(QStringLiteral("action")));
 }
 #endif
+
+
+TEST_CASE("MCP elicitation consent cannot be pre-planted or replayed", "[MCP][Elicitation][Stability]")
+{
+    // The handler funnels through runMutation: if an earlier case
+    // leaked mutation depth, every call here answers "busy" without
+    // executing, the legacy section passes for the wrong reason
+    // (isError + calls==0) and the MRTR section fails as a mute
+    // calls==0. Fail at the leak, not downstream of it.
+    REQUIRE_FALSE(Mcp::mutationInProgress());
+    Mcp::setPermissionModeOverride(Mcp::PermissionMode::Edit);
+    int calls = 0;
+    const auto registerDestructive = [&calls](Mcp::Server &server) {
+        Mcp::ToolDef def;
+        def.name = QStringLiteral("clip_remove");
+        def.description = QStringLiteral("destructive test tool");
+        def.inputSchema = Mcp::mutationArgsSchema(QJsonObject(), QJsonArray());
+        def.handler = [&calls](const QJsonObject &args) {
+            return Mcp::runMutation(QStringLiteral("clip_remove"), args, [&calls](bool) {
+                ++calls;
+                return Mcp::ToolResult::ok(QJsonObject{{QStringLiteral("removed"), true}});
+            });
+        };
+        server.registry().addTool(def);
+    };
+    const QJsonObject accept = QJsonObject{{QStringLiteral("action"), QStringLiteral("accept")},
+                                           {QStringLiteral("content"),
+                                            QJsonObject{{QStringLiteral("confirm"), true}}}};
+
+    SECTION("legacy: unsolicited accept for the predictable next id is dropped")
+    {
+        Mcp::Server server;
+        registerDestructive(server);
+        QJsonObject initParams;
+        initParams.insert(QStringLiteral("protocolVersion"), QStringLiteral("2025-11-25"));
+        initParams.insert(QStringLiteral("capabilities"),
+                          QJsonObject{{QStringLiteral("elicitation"), QJsonObject()}});
+        resultOf(server.handleMessage(makeRequest(QStringLiteral("initialize"), initParams, 1)));
+        // Pre-plant an accept for mcplive-elicit-1 before any request.
+        QJsonObject planted;
+        planted.insert(QStringLiteral("jsonrpc"), QStringLiteral("2.0"));
+        planted.insert(QStringLiteral("id"), QStringLiteral("mcplive-elicit-1"));
+        planted.insert(QStringLiteral("result"), accept);
+        CHECK_FALSE(server.handleMessage(planted).has_value());
+        // Handler times out (user never answered): must fall back to
+        // confirm_token, never consume the planted accept.
+        server.setElicitationHandler([](const QJsonObject &, int) { return std::nullopt; });
+        QJsonObject params;
+        params.insert(QStringLiteral("name"), QStringLiteral("clip_remove"));
+        params.insert(QStringLiteral("arguments"), QJsonObject());
+        const QJsonObject result = resultOf(server.handleMessage(makeRequest(QStringLiteral("tools/call"), params, 2)));
+        CHECK(result.value(QStringLiteral("isError")).toBool());
+        CHECK(calls == 0);
+    }
+
+    SECTION("modern MRTR: requestState is single-use and session-bound")
+    {
+        Mcp::Server server;
+        registerDestructive(server);
+        const auto modernCall = [](const QJsonObject &extraParams, int id) {
+            QJsonObject params;
+            params.insert(QStringLiteral("name"), QStringLiteral("clip_remove"));
+            params.insert(QStringLiteral("arguments"), QJsonObject());
+            for (auto it = extraParams.constBegin(); it != extraParams.constEnd(); ++it) {
+                params.insert(it.key(), it.value());
+            }
+            QJsonObject meta;
+            meta.insert(QStringLiteral("io.modelcontextprotocol/protocolVersion"), QStringLiteral("2026-07-28"));
+            meta.insert(QStringLiteral("io.modelcontextprotocol/clientCapabilities"),
+                        QJsonObject{{QStringLiteral("elicitation"), QJsonObject()}});
+            params.insert(QStringLiteral("_meta"), meta);
+            return makeRequest(QStringLiteral("tools/call"), params, id);
+        };
+        const QJsonObject first = resultOf(server.handleMessage(modernCall(QJsonObject(), 1)));
+        REQUIRE(first.value(QStringLiteral("resultType")).toString() == QStringLiteral("input_required"));
+        const QString state = first.value(QStringLiteral("requestState")).toString();
+        REQUIRE_FALSE(state.isEmpty());
+        QJsonObject retry;
+        retry.insert(QStringLiteral("inputResponses"), QJsonObject{{QStringLiteral("mcplive_confirm"), accept}});
+        retry.insert(QStringLiteral("requestState"), state);
+        const QJsonObject done = resultOf(server.handleMessage(modernCall(retry, 2)));
+        CHECK_FALSE(done.value(QStringLiteral("isError")).toBool());
+        CHECK(calls == 1);
+        // Replay of the same consent must not execute again.
+        const QJsonObject replay = errorOf(server.handleMessage(modernCall(retry, 3)));
+        CHECK_FALSE(replay.isEmpty());
+        CHECK(calls == 1);
+        // Nor may another session spend this session's state.
+        Mcp::Server other;
+        registerDestructive(other);
+        const QJsonObject foreign = errorOf(other.handleMessage(modernCall(retry, 4)));
+        CHECK_FALSE(foreign.isEmpty());
+        CHECK(calls == 1);
+    }
+    Mcp::setPermissionModeOverride(std::nullopt);
+}

@@ -268,6 +268,26 @@ TEST_CASE("Marker model", "[MarkerListModel]")
         checkMarkerList(model, list, snaps);
     }
 
+    SECTION("Malformed marker import is rejected, not coerced")
+    {
+        // Negative type used to index the default categories with
+        // type % 9 == -1 (abort/UB); string/fractional/huge pos used to be
+        // coerced to frame 0 by QJsonValue::toInt().
+        REQUIRE(model->importFromJson(
+            QStringLiteral(R"([{"pos":25,"comment":"neg type","type":-1},{"pos":"30","comment":"string pos"},)"
+                           R"({"pos":12.9,"comment":"fractional"},{"pos":-5,"comment":"negative"},)"
+                           R"({"pos":1e20,"comment":"huge"},{"pos":50,"comment":"ok","type":0,"duration":-3}])"),
+            true));
+        bool exists = false;
+        auto recovered = model->getMarker(GenTime(25, fps), &exists);
+        REQUIRE(exists);
+        REQUIRE(recovered.markerType() >= 0);
+        REQUIRE_FALSE(model->hasMarker(0));
+        REQUIRE_FALSE(model->hasMarker(30));
+        REQUIRE_FALSE(model->hasMarker(50)); // negative duration entry skipped
+        REQUIRE(model->rowCount() == 1);
+    }
+
     SECTION("Duration-based markers")
     {
         std::vector<Marker> list;
@@ -379,6 +399,20 @@ TEST_CASE("Marker model", "[MarkerListModel]")
         // Clean up
         REQUIRE(model->removeAllMarkers());
         checkMarkerList(model, {}, snaps);
+    }
+
+    SECTION("Import marker with negative type")
+    {
+        // Regression: type % 9 stays negative for negative types, and the
+        // category recovery then indexed getDefaultGuideCategories().at(-1).
+        QString json = R"([{"pos":60,"comment":"negative type","type":-5}])";
+        REQUIRE(model->importFromJson(json, false));
+        bool exists = false;
+        auto marker = model->getMarker(GenTime(60, fps), &exists);
+        REQUIRE(exists);
+        CHECK(marker.markerType() >= 0);
+        CHECK(marker.markerType() < 9);
+        REQUIRE(model->removeAllMarkers());
     }
     snaps.reset();
     // undoStack->clear();

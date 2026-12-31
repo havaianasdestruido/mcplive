@@ -1,0 +1,160 @@
+{
+  "name": "export acceptance preflight",
+  "description": "Phase 13 a16: dry_run preflight of acceptance_export.py cases; full render+poll+ffprobe+GUI compare is acceptance_export.py against the real binary (harness has no poll). Mock needs a15 export support to pass.",
+  "restart": true,
+  "steps": [
+    {
+      "note": "new",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 840,
+        "method": "tools/call",
+        "params": {
+          "name": "project",
+          "arguments": {
+            "action": "new"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      }
+    },
+    {
+      "note": "import",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 841,
+        "method": "tools/call",
+        "params": {
+          "name": "bin_import",
+          "arguments": {
+            "paths": [
+              "tests/dataset/red.mp4"
+            ]
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      },
+      "capture": {
+        "bin_id": "result.structuredContent.imported.0.id"
+      }
+    },
+    {
+      "note": "insert",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 842,
+        "method": "tools/call",
+        "params": {
+          "name": "clip_insert",
+          "arguments": {
+            "bin_id": "$capture:bin_id",
+            "track_id": "track:3",
+            "frame": 0
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      }
+    },
+    {
+      "note": "acceptance reels dry_run preflight",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 843,
+        "method": "tools/call",
+        "params": {
+          "name": "render",
+          "arguments": {
+            "action": "start",
+            "dry_run": true,
+            "output_path": "/tmp/mcplive-a16-reels.mp4",
+            "export": {
+              "platform": "reels"
+            }
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "dry_run": true,
+            "params": {
+              "width": "1080",
+              "height": "1920"
+            }
+          }
+        }
+      }
+    },
+    {
+      "note": "acceptance custom dry_run preflight",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 844,
+        "method": "tools/call",
+        "params": {
+          "name": "render",
+          "arguments": {
+            "action": "start",
+            "dry_run": true,
+            "output_path": "/tmp/mcplive-a16-custom.mp4",
+            "export": {
+              "width": 640,
+              "height": 360,
+              "fps": 25,
+              "sample_rate": 48000,
+              "channels": 2
+            }
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "dry_run": true,
+            "params": {
+              "width": "640",
+              "r": "25",
+              "ar": "48000"
+            }
+          }
+        }
+      }
+    },
+    {
+      "note": "list no job leaked by dry_run",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 845,
+        "method": "tools/call",
+        "params": {
+          "name": "render",
+          "arguments": {
+            "action": "list"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "jobs": "$type:array"
+          }
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,85 @@
+{
+  "name": "tools/list contains Phase 15 ai tools (paginated)",
+  "description": "Phase 15: 43 pre-Phase-15 tools + 14 ai_* tools appended in task order exceed the 50-tool page, so page 1 pins the first seven ai tools and captures nextCursor ($capture:cursor) to pin the remaining seven on page 2. If production registers ai tools in a different order, adjust the page split, not the tool set.",
+  "restart": true,
+  "steps": [
+    {
+      "note": "tools/list page 1",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 690,
+        "method": "tools/list",
+        "params": {}
+      },
+      "expect": {
+        "result": {
+          "nextCursor": "$nonempty_string",
+          "tools": [
+            {
+              "name": "ai_models"
+            },
+            {
+              "name": "ai_translate"
+            },
+            {
+              "name": "ai_voice"
+            },
+            {
+              "name": "ai_matting"
+            },
+            {
+              "name": "ai_upscale"
+            },
+            {
+              "name": "ai_stabilize"
+            },
+            {
+              "name": "ai_detect"
+            }
+          ]
+        }
+      },
+      "capture": {
+        "cursor": "result.nextCursor"
+      }
+    },
+    {
+      "note": "tools/list page 2 via $capture:cursor",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 691,
+        "method": "tools/list",
+        "params": {
+          "cursor": "$capture:cursor"
+        }
+      },
+      "expect": {
+        "result": {
+          "tools": [
+            {
+              "name": "ai_silence"
+            },
+            {
+              "name": "ai_separate"
+            },
+            {
+              "name": "ai_denoise"
+            },
+            {
+              "name": "ai_colorize"
+            },
+            {
+              "name": "ai_interpolate"
+            },
+            {
+              "name": "ai_generate"
+            },
+            {
+              "name": "ai_search"
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

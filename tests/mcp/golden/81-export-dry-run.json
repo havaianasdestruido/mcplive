@@ -1,0 +1,65 @@
+{
+  "name": "export dry run platform and overrides",
+  "description": "Phase 13 a13: golden 69 only pinned the invalid-platform error; this pins dry_run success (platform params, field overriding platform) and teaching errors (crf range, unknown export key). No real render.",
+  "restart": true,
+  "steps": [
+    {
+      "note": "new",
+      "send": {"jsonrpc": "2.0", "id": 810, "method": "tools/call",
+               "params": {"name": "project", "arguments": {"action": "new"}}},
+      "expect": {"result": {"isError": false}}
+    },
+    {
+      "note": "import",
+      "send": {"jsonrpc": "2.0", "id": 811, "method": "tools/call",
+               "params": {"name": "bin_import", "arguments": {"paths": ["tests/dataset/red.mp4"]}}},
+      "expect": {"result": {"isError": false}},
+      "capture": {"bin_id": "result.structuredContent.imported.0.id"}
+    },
+    {
+      "note": "insert",
+      "send": {"jsonrpc": "2.0", "id": 812, "method": "tools/call",
+               "params": {"name": "clip_insert",
+                          "arguments": {"bin_id": "$capture:bin_id", "track_id": "track:3", "frame": 0}}},
+      "expect": {"result": {"isError": false}}
+    },
+    {
+      "note": "platform reels dry run",
+      "send": {"jsonrpc": "2.0", "id": 813, "method": "tools/call",
+               "params": {"name": "render",
+                          "arguments": {"action": "start", "output_path": "/tmp/mcplive-golden81-reels.mp4",
+                                        "dry_run": true, "export": {"platform": "reels"}}}},
+      "expect": {"result": {"isError": false,
+                            "structuredContent": {"dry_run": true, "preset": "format:mp4+reels",
+                                                  "params": {"width": "1080", "height": "1920",
+                                                             "crf": "20", "ab": "160k"}}}}
+    },
+    {
+      "note": "field overrides platform",
+      "send": {"jsonrpc": "2.0", "id": 814, "method": "tools/call",
+               "params": {"name": "render",
+                          "arguments": {"action": "start", "output_path": "/tmp/mcplive-golden81-yt.mp4",
+                                        "dry_run": true,
+                                        "export": {"platform": "youtube", "width": 1280}}}},
+      "expect": {"result": {"isError": false,
+                            "structuredContent": {"dry_run": true,
+                                                  "params": {"width": "1280", "height": "1080"}}}}
+    },
+    {
+      "note": "crf out of range teaches",
+      "send": {"jsonrpc": "2.0", "id": 815, "method": "tools/call",
+               "params": {"name": "render",
+                          "arguments": {"action": "start", "output_path": "/tmp/mcplive-golden81-crf.mp4",
+                                        "dry_run": true, "export": {"crf": 99}}}},
+      "expect": {"result": {"isError": true}}
+    },
+    {
+      "note": "unknown export key teaches",
+      "send": {"jsonrpc": "2.0", "id": 816, "method": "tools/call",
+               "params": {"name": "render",
+                          "arguments": {"action": "start", "output_path": "/tmp/mcplive-golden81-key.mp4",
+                                        "dry_run": true, "export": {"bitrate": "12M"}}}},
+      "expect": {"result": {"isError": true}}
+    }
+  ]
+}

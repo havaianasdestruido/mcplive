@@ -1,0 +1,9 @@
+# Golden frames are binary references: never let Git apply line-ending
+# conversion, text diff or text merge to them (a single converted byte
+# would silently corrupt the reference and its manifest hash).
+*.png binary
+
+# The manifest and docs are text; keep them LF everywhere so hashes and
+# diffs are stable across platforms.
+manifest.json text eol=lf
+*.md text eol=lf

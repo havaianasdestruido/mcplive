@@ -115,8 +115,10 @@ CASES = [
     # --- exotic but valid ids: echo exactly (I4) ---
     ("id zero", '{"jsonrpc":"2.0","id":0,"method":"no/such"}', ("error", -32601, 0)),
     ("id negative", '{"jsonrpc":"2.0","id":-17,"method":"no/such"}', ("error", -32601, -17)),
-    ("id float", '{"jsonrpc":"2.0","id":1.5,"method":"no/such"}', ("error", -32601, 1.5)),
-    ("id huge int", '{"jsonrpc":"2.0","id":9007199254740993,"method":"no/such"}', ("atmost_one_error",)),
+    # MCP ids are integers; fractional / >2^53-1 ids cannot be echoed or
+    # correlated faithfully and are invalid requests (id null).
+    ("id float", '{"jsonrpc":"2.0","id":1.5,"method":"no/such"}', ("error", -32600, None)),
+    ("id huge int", '{"jsonrpc":"2.0","id":9007199254740993,"method":"no/such"}', ("error", -32600, None)),
     ("id string unicode", '{"jsonrpc":"2.0","id":"pato-\\u00e9-\\ud83e\\udd86","method":"no/such"}', ("error", -32601, "pato-é-🦆")),
     ("id empty string", '{"jsonrpc":"2.0","id":"","method":"no/such"}', ("error", -32601, "")),
     ("id long string", '{"jsonrpc":"2.0","id":"' + "x" * 4096 + '","method":"no/such"}', ("error", -32601, "x" * 4096)),

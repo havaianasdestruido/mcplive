@@ -1,0 +1,122 @@
+{
+  "frei0r.cairoaffineblend": {
+    "aliases": [
+      "cairoaffineblend"
+    ],
+    "mode": "tolerance",
+    "evidence": "a28: 369056/1440000 bytes differ (25.6%), maxdiff 216, MAD 3.85 at defaults; fullscale 727218 bytes, maxdiff 235",
+    "max_pct_diff_bytes": 60.0,
+    "max_mae": 8.0,
+    "min_psnr_db": 18.0,
+    "max_diff": 255,
+    "note": "plugin-level nondeterminism (cairo), not XML. Prefer fixing/replacing the plugin; tolerance only keeps CI signal alive."
+  },
+  "avfilter.elbg": {
+    "aliases": [
+      "elbg"
+    ],
+    "mode": "statistical",
+    "evidence": "a04: 4 identical renders -> 3x one hash, 1x another; frame-0 probe 3 distinct hashes in 3 runs (seed -1, not exposed in XML)",
+    "max_mean_rel_diff": 0.05,
+    "max_rms_rel_diff": 0.05,
+    "note": "palette quantisation with unseeded RNG. Real fix: expose/pin seed in XML, then exact. Until then stats only."
+  },
+  "avfilter.graphmonitor": {
+    "aliases": [
+      "graphmonitor"
+    ],
+    "mode": "structural",
+    "evidence": "a05: frame count unstable between runs (25 vs 29 frames from same lavfi source); output is 1280x720 stats, not the image",
+    "note": "golden is a sample, not a reference. Gate on 'renders, non-empty, sane dimensions' only."
+  },
+  "avfilter.random": {
+    "aliases": [
+      "random"
+    ],
+    "mode": "statistical",
+    "evidence": "a07: seed=-1 fixed in XML; frames=6 probe 3 runs = 3 hashes. Deterministic only when clip < cache (EOF flush reverses frames) - an artefact, not a guarantee",
+    "max_mean_rel_diff": 0.01,
+    "max_rms_rel_diff": 0.01,
+    "note": "output is a frame permutation: mean/rms are invariant. If seed is ever pinned >=0, switch this entry to exact."
+  },
+  "sox:analysis": {
+    "aliases": [
+      "sox",
+      "filter:sox",
+      "sox_analysis"
+    ],
+    "mode": "statistical",
+    "evidence": "a26: effect=analysis non-deterministic and clipped at defaults (peak 0 dBFS, RMS -12.41 dBFS, maxdiff vs source 42445); sox pitch-shifted also non-deterministic",
+    "max_mean_rel_diff": 0.2,
+    "max_rms_rel_diff": 0.2,
+    "max_peak_rel_diff": 0.05,
+    "note": "stateful per-frame/channel analysis gain. Other sox_* effects were deterministic and stay exact."
+  },
+  "ladspa.1197": {
+    "aliases": [
+      "mbeq",
+      "mbeq_1197",
+      "equalizer_15",
+      "1197"
+    ],
+    "mode": "skip",
+    "evidence": "a23: mbeq non-deterministic at defaults and sometimes full-scale garbage (RMS -0.02 dBFS, 95486/95486 clipped) vs sane runs (RMS -9.14 dBFS)",
+    "note": "QUARANTINE: no tolerance separates regression from garbage (RMS spread ~9 dB). Legacy/excluded XML. Gate only on finite + not-all-clipped sanity until plugin is fixed."
+  },
+  "ladspa.1430": {
+    "aliases": [
+      "chebstortion",
+      "chebstortion_1430",
+      "1430"
+    ],
+    "mode": "skip",
+    "evidence": "a20: upstream plugin unstable - most runs produce NaN/garbage from 2nd block (peak up to ~1e33) in ffmpeg, applyplugin and ctypes host; golden came from a sane run after retries (attempts 2 and 5/8)",
+    "note": "QUARANTINE: golden is a lucky sample. Sanity gate (finite, peak < 4.0) + retry budget, never hash."
+  },
+  "ladspa.2156": {
+    "aliases": [
+      "fractal_doubler",
+      "tap_fractal_doubler",
+      "2156"
+    ],
+    "mode": "statistical",
+    "evidence": "a22: TAP Fractal Doubler non-deterministic at defaults in melt real (peak -0.03 dBFS, RMS -9.89 dBFS); 2155 pink/fractal noise likewise when audible",
+    "max_mean_rel_diff": 0.2,
+    "max_rms_rel_diff": 0.1,
+    "max_peak_rel_diff": 0.1,
+    "note": "fractal RNG by design. Stats gate; exact is impossible."
+  },
+  "ladspa.1905": {
+    "aliases": [
+      "vynil",
+      "1905"
+    ],
+    "mode": "statistical",
+    "evidence": "a21: VyNil non-deterministic at defaults (surface noise; peak 0.492-0.493 across renders, RMS stable)",
+    "max_mean_rel_diff": 0.2,
+    "max_rms_rel_diff": 0.05,
+    "max_peak_rel_diff": 0.05,
+    "note": "vinyl crackle RNG; stats are tight, keep thresholds tight."
+  },
+  "ladspa.2155": {
+    "aliases": [
+      "2155"
+    ],
+    "mode": "statistical",
+    "evidence": "a22: deterministic at defaults only because noise is -90 dB (passthrough); audible probe non-deterministic",
+    "max_mean_rel_diff": 0.2,
+    "max_rms_rel_diff": 0.1,
+    "max_peak_rel_diff": 0.1,
+    "note": "exact at default level, statistical once noise is audible."
+  },
+  "oldfilm": {
+    "aliases": [
+      "filter:oldfilm"
+    ],
+    "mode": "statistical",
+    "evidence": "a25: MLT oldfilm uses randomness; real-service determinism UNVERIFIED (proxy used fixed seed). a26: lines/scratch deterministic with fixed seed in melt",
+    "max_mean_rel_diff": 0.05,
+    "max_rms_rel_diff": 0.05,
+    "note": "verify with melt double-render before trusting exact."
+  }
+}

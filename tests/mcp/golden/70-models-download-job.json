@@ -1,0 +1,232 @@
+{
+  "name": "models download/install_deps jobs + errors (Fase 14)",
+  "description": "download returns a model-download job (poll status), install_deps a python-deps job, cancel keeps .part; unknown model_id/feature and Vosk download are coded teaching errors (code+hint+retryable).",
+  "restart": true,
+  "steps": [
+    {
+      "note": "models download",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 700,
+        "method": "tools/call",
+        "params": {
+          "name": "models",
+          "arguments": {
+            "action": "download",
+            "model_id": "whisper:turbo"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "action": "download",
+            "job_id": "$nonempty_string",
+            "model_id": "whisper:turbo"
+          }
+        }
+      },
+      "capture": {
+        "job_id": "result.structuredContent.job_id"
+      }
+    },
+    {
+      "note": "models status",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 701,
+        "method": "tools/call",
+        "params": {
+          "name": "models",
+          "arguments": {
+            "action": "status",
+            "job_id": "$capture:job_id"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "action": "status",
+            "job": {
+              "kind": "model-download",
+              "state": "$nonempty_string"
+            }
+          }
+        }
+      }
+    },
+    {
+      "note": "models install_deps",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 702,
+        "method": "tools/call",
+        "params": {
+          "name": "models",
+          "arguments": {
+            "action": "install_deps",
+            "feature": "whisper"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "action": "install_deps",
+            "job_id": "$nonempty_string",
+            "feature": "whisper"
+          }
+        }
+      },
+      "capture": {
+        "deps_job": "result.structuredContent.job_id"
+      }
+    },
+    {
+      "note": "models cancel",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 703,
+        "method": "tools/call",
+        "params": {
+          "name": "models",
+          "arguments": {
+            "action": "cancel",
+            "job_id": "$capture:deps_job"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "action": "cancel",
+            "hint": "$contains:.part"
+          }
+        }
+      }
+    },
+    {
+      "note": "models download",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 704,
+        "method": "tools/call",
+        "params": {
+          "name": "models",
+          "arguments": {
+            "action": "download",
+            "model_id": "https://evil.example/x.pt"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true,
+          "structuredContent": {
+            "code": "invalid_argument",
+            "hint": "$contains:catalog"
+          }
+        }
+      }
+    },
+    {
+      "note": "models download",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 705,
+        "method": "tools/call",
+        "params": {
+          "name": "models",
+          "arguments": {
+            "action": "download",
+            "model_id": "vosk:mock-en"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true,
+          "structuredContent": {
+            "code": "unsupported",
+            "hint": "$contains:Settings"
+          }
+        }
+      }
+    },
+    {
+      "note": "models install_deps",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 706,
+        "method": "tools/call",
+        "params": {
+          "name": "models",
+          "arguments": {
+            "action": "install_deps",
+            "feature": "bogus"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true,
+          "structuredContent": {
+            "code": "invalid_argument"
+          }
+        }
+      }
+    },
+    {
+      "note": "models status",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 707,
+        "method": "tools/call",
+        "params": {
+          "name": "models",
+          "arguments": {
+            "action": "status",
+            "job_id": "job:nope"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true,
+          "structuredContent": {
+            "code": "stale_id"
+          }
+        }
+      }
+    },
+    {
+      "note": "models verify",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 708,
+        "method": "tools/call",
+        "params": {
+          "name": "models",
+          "arguments": {
+            "action": "verify",
+            "model_id": "vosk:mock-en"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "action": "verify",
+            "job_id": "$nonempty_string"
+          }
+        }
+      }
+    }
+  ]
+}

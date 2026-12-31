@@ -1,0 +1,231 @@
+{
+  "name": "ai_models catalog/backends/download gates",
+  "description": "Phase 15: ai_models list pins catalog entries (id/available/license) and captures a model id; backends is honest (available flags + detail, cloud_requires_opt_in); download teaches missing/unknown model, dry_run plans without downloading, cloud download without allow_cloud is refused (cloud_opt_in_required), and a real download with no configured source/backend fails honestly (no_backend) instead of faking success. Assumes CI has no model source configured, like 59-transcribe-gate.",
+  "restart": true,
+  "steps": [
+    {
+      "note": "new",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 700,
+        "method": "tools/call",
+        "params": {
+          "name": "project",
+          "arguments": {
+            "action": "new"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      }
+    },
+    {
+      "note": "list catalog",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 701,
+        "method": "tools/call",
+        "params": {
+          "name": "ai_models",
+          "arguments": {
+            "action": "list"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "action": "list",
+            "models": [
+              {
+                "id": "$nonempty_string",
+                "available": "$type:boolean",
+                "license": "$nonempty_string"
+              }
+            ]
+          }
+        }
+      },
+      "capture": {
+        "model_id": "result.structuredContent.models.0.id"
+      }
+    },
+    {
+      "note": "backends honest",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 702,
+        "method": "tools/call",
+        "params": {
+          "name": "ai_models",
+          "arguments": {
+            "action": "backends"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "action": "backends",
+            "cloud_requires_opt_in": true,
+            "backends": [
+              {
+                "backend": "$nonempty_string",
+                "available": "$type:boolean",
+                "detail": "$nonempty_string"
+              }
+            ]
+          }
+        }
+      },
+      "capture": {
+        "backend_name": "result.structuredContent.backends.0.backend"
+      }
+    },
+    {
+      "note": "download missing model teaches",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 703,
+        "method": "tools/call",
+        "params": {
+          "name": "ai_models",
+          "arguments": {
+            "action": "download"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true,
+          "content": [
+            {
+              "type": "text",
+              "text": "$contains:model"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "note": "download unknown model teaches",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 704,
+        "method": "tools/call",
+        "params": {
+          "name": "ai_models",
+          "arguments": {
+            "action": "download",
+            "model": "no-such-model-xyz"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true,
+          "content": [
+            {
+              "type": "text",
+              "text": "$contains:model"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "note": "download dry_run plans, downloads nothing",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 705,
+        "method": "tools/call",
+        "params": {
+          "name": "ai_models",
+          "arguments": {
+            "action": "download",
+            "model": "$capture:model_id",
+            "backend": "$capture:backend_name",
+            "dry_run": true
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "action": "download",
+            "dry_run": true,
+            "plan": {
+              "tool": "ai_models"
+            }
+          }
+        }
+      }
+    },
+    {
+      "note": "cloud download without opt-in refused",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 706,
+        "method": "tools/call",
+        "params": {
+          "name": "ai_models",
+          "arguments": {
+            "action": "download",
+            "model": "$capture:model_id",
+            "backend": "cloud"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true,
+          "content": [
+            {
+              "type": "text",
+              "text": "$contains:allow_cloud"
+            }
+          ],
+          "structuredContent": {
+            "code": "cloud_opt_in_required"
+          }
+        }
+      }
+    },
+    {
+      "note": "download no source/backend honest",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 707,
+        "method": "tools/call",
+        "params": {
+          "name": "ai_models",
+          "arguments": {
+            "action": "download",
+            "model": "$capture:model_id"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true,
+          "content": [
+            {
+              "type": "text",
+              "text": "$contains:backend"
+            }
+          ],
+          "structuredContent": {
+            "backends": "$type:array",
+            "code": "no_backend"
+          }
+        }
+      }
+    }
+  ]
+}

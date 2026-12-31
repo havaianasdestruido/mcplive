@@ -1,0 +1,146 @@
+{
+  "name": "render proxy_render",
+  "description": "Phase 13 a11: proxy_render dry_run false ok; true without project proxy mode and top/export divergence teach. Real proxy render exercised in acceptance.",
+  "restart": true,
+  "steps": [
+    {
+      "note": "new",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 790,
+        "method": "tools/call",
+        "params": {
+          "name": "project",
+          "arguments": {
+            "action": "new"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      }
+    },
+    {
+      "note": "import",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 791,
+        "method": "tools/call",
+        "params": {
+          "name": "bin_import",
+          "arguments": {
+            "paths": [
+              "tests/dataset/red.mp4"
+            ]
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      },
+      "capture": {
+        "bin_id": "result.structuredContent.imported.0.id"
+      }
+    },
+    {
+      "note": "insert",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 792,
+        "method": "tools/call",
+        "params": {
+          "name": "clip_insert",
+          "arguments": {
+            "bin_id": "$capture:bin_id",
+            "track_id": "track:3",
+            "frame": 0
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      }
+    },
+    {
+      "note": "proxy_render false dry run",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 793,
+        "method": "tools/call",
+        "params": {
+          "name": "render",
+          "arguments": {
+            "action": "start",
+            "output_path": "/tmp/mcplive-golden79-orig.mp4",
+            "dry_run": true,
+            "proxy_render": false
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "dry_run": true,
+            "proxy_render": false,
+            "project_proxy_enabled": false,
+            "clips_with_proxy": 0
+          }
+        }
+      }
+    },
+    {
+      "note": "proxy_render true without proxy mode teaches",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 794,
+        "method": "tools/call",
+        "params": {
+          "name": "render",
+          "arguments": {
+            "action": "start",
+            "output_path": "/tmp/mcplive-golden79-proxy.mp4",
+            "dry_run": true,
+            "proxy_render": true
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true
+        }
+      }
+    },
+    {
+      "note": "top vs export divergence teaches",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 795,
+        "method": "tools/call",
+        "params": {
+          "name": "render",
+          "arguments": {
+            "action": "start",
+            "output_path": "/tmp/mcplive-golden79-div.mp4",
+            "dry_run": true,
+            "proxy_render": true,
+            "export": {
+              "proxy_render": false
+            }
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true
+        }
+      }
+    }
+  ]
+}

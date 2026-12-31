@@ -1,0 +1,225 @@
+{
+  "name": "render codec validation",
+  "description": "Phase 13 a05: container/codec matrix, extension mismatch, odd dimensions, copy+crf, bad bitrate teach; valid dry_run passes.",
+  "restart": true,
+  "steps": [
+    {
+      "note": "new",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 730,
+        "method": "tools/call",
+        "params": {
+          "name": "project",
+          "arguments": {
+            "action": "new"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      }
+    },
+    {
+      "note": "import",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 731,
+        "method": "tools/call",
+        "params": {
+          "name": "bin_import",
+          "arguments": {
+            "paths": [
+              "tests/dataset/red.mp4"
+            ]
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      },
+      "capture": {
+        "bin_id": "result.structuredContent.imported.0.id"
+      }
+    },
+    {
+      "note": "insert",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 732,
+        "method": "tools/call",
+        "params": {
+          "name": "clip_insert",
+          "arguments": {
+            "bin_id": "$capture:bin_id",
+            "track_id": "track:3",
+            "frame": 0
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      }
+    },
+    {
+      "note": "aac in webm teaches",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 733,
+        "method": "tools/call",
+        "params": {
+          "name": "render",
+          "arguments": {
+            "action": "start",
+            "output_path": "/tmp/mcplive-golden73.webm",
+            "overwrite": true,
+            "format": "webm",
+            "export": {
+              "audio_codec": "aac"
+            },
+            "dry_run": true
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true
+        }
+      }
+    },
+    {
+      "note": "extension mismatch teaches",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 734,
+        "method": "tools/call",
+        "params": {
+          "name": "render",
+          "arguments": {
+            "action": "start",
+            "output_path": "/tmp/mcplive-golden73.mp4",
+            "overwrite": true,
+            "format": "webm",
+            "dry_run": true
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true
+        }
+      }
+    },
+    {
+      "note": "odd width teaches",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 735,
+        "method": "tools/call",
+        "params": {
+          "name": "render",
+          "arguments": {
+            "action": "start",
+            "output_path": "/tmp/mcplive-golden73.mp4",
+            "overwrite": true,
+            "export": {
+              "width": 1919,
+              "height": 1080
+            },
+            "dry_run": true
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true
+        }
+      }
+    },
+    {
+      "note": "copy plus crf teaches",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 736,
+        "method": "tools/call",
+        "params": {
+          "name": "render",
+          "arguments": {
+            "action": "start",
+            "output_path": "/tmp/mcplive-golden73.mp4",
+            "overwrite": true,
+            "export": {
+              "video_codec": "copy",
+              "crf": 18
+            },
+            "dry_run": true
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true
+        }
+      }
+    },
+    {
+      "note": "bad bitrate teaches",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 737,
+        "method": "tools/call",
+        "params": {
+          "name": "render",
+          "arguments": {
+            "action": "start",
+            "output_path": "/tmp/mcplive-golden73.mp4",
+            "overwrite": true,
+            "export": {
+              "video_bitrate": "muito"
+            },
+            "dry_run": true
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true
+        }
+      }
+    },
+    {
+      "note": "valid dry run",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 738,
+        "method": "tools/call",
+        "params": {
+          "name": "render",
+          "arguments": {
+            "action": "start",
+            "output_path": "/tmp/mcplive-golden73.mp4",
+            "overwrite": true,
+            "export": {
+              "platform": "youtube"
+            },
+            "dry_run": true
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "dry_run": true
+          }
+        }
+      }
+    }
+  ]
+}

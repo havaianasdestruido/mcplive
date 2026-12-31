@@ -1,0 +1,31 @@
+{
+  "name": "render_validate expected match and mismatch",
+  "description": "Phase 13 a12: acceptance half in-protocol. Dataset red.mp4 is 720x576; expected matching gives ok=true, wrong width gives ok=false with issues. Full GUI x MCP ffprobe parity is tests/mcp/acceptance_export.py.",
+  "restart": true,
+  "steps": [
+    {
+      "note": "new",
+      "send": {"jsonrpc": "2.0", "id": 800, "method": "tools/call",
+               "params": {"name": "project", "arguments": {"action": "new"}}},
+      "expect": {"result": {"isError": false}}
+    },
+    {
+      "note": "expected matches dataset",
+      "send": {"jsonrpc": "2.0", "id": 801, "method": "tools/call",
+               "params": {"name": "render_validate",
+                          "arguments": {"path": "tests/dataset/red.mp4",
+                                        "expected": {"width": 720, "height": 576, "has_video": true}}}},
+      "expect": {"result": {"isError": false,
+                            "structuredContent": {"ok": true, "width": 720, "height": 576}}}
+    },
+    {
+      "note": "expected mismatch is ok=false, not a tool error",
+      "send": {"jsonrpc": "2.0", "id": 802, "method": "tools/call",
+               "params": {"name": "render_validate",
+                          "arguments": {"path": "tests/dataset/red.mp4",
+                                        "expected": {"width": 1080, "height": 1920}}}},
+      "expect": {"result": {"isError": false,
+                            "structuredContent": {"ok": false, "issues": "$type:array"}}}
+    }
+  ]
+}

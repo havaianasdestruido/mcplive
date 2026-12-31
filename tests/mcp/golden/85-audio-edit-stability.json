@@ -1,0 +1,912 @@
+{
+  "name": "audio_edit stability regressions (a01/a08)",
+  "description": "Onda 6 a15: strict arg types (db/pan/fade/muted/attack, no silent coercion), get/loudness_measure expected_revision + revision stamp, fade resize undo/redo, solo unmutes soloed track, ducking rejects video track and dedupes frame-0 envelope keys, replaced_keyframes/pan_keyframed reporting, extract_audio dry_run without confirm_token. Setup imports tests/dataset/stereo.flac (1s) on a fresh audio track.",
+  "restart": true,
+  "steps": [
+    {
+      "note": "new",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8501,
+        "method": "tools/call",
+        "params": {
+          "name": "project",
+          "arguments": {
+            "action": "new"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      }
+    },
+    {
+      "note": "import stereo+red",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8502,
+        "method": "tools/call",
+        "params": {
+          "name": "bin_import",
+          "arguments": {
+            "paths": [
+              "tests/dataset/stereo.flac",
+              "tests/dataset/red.mp4"
+            ]
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      },
+      "capture": {
+        "bin_id": "result.structuredContent.imported.0.id"
+      }
+    },
+    {
+      "note": "add audio track A",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8503,
+        "method": "tools/call",
+        "params": {
+          "name": "track_edit",
+          "arguments": {
+            "action": "add",
+            "kind": "audio",
+            "name": "A15A"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "track": {
+              "kind": "audio",
+              "muted": false
+            }
+          }
+        }
+      },
+      "capture": {
+        "track_a": "result.structuredContent.track.id"
+      }
+    },
+    {
+      "note": "add audio track B",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8504,
+        "method": "tools/call",
+        "params": {
+          "name": "track_edit",
+          "arguments": {
+            "action": "add",
+            "kind": "audio",
+            "name": "A15B"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "track": {
+              "kind": "audio"
+            }
+          }
+        }
+      },
+      "capture": {
+        "track_b": "result.structuredContent.track.id"
+      }
+    },
+    {
+      "note": "add video track V",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8505,
+        "method": "tools/call",
+        "params": {
+          "name": "track_edit",
+          "arguments": {
+            "action": "add",
+            "kind": "video",
+            "name": "A15V"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "track": {
+              "kind": "video"
+            }
+          }
+        }
+      },
+      "capture": {
+        "track_v": "result.structuredContent.track.id"
+      }
+    },
+    {
+      "note": "insert stereo on A",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8506,
+        "method": "tools/call",
+        "params": {
+          "name": "clip_insert",
+          "arguments": {
+            "bin_id": "$capture:bin_id",
+            "track_id": "$capture:track_a",
+            "frame": 0
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      },
+      "capture": {
+        "clip_id": "result.structuredContent.clip_id"
+      }
+    },
+    {
+      "note": "get initial state + revision",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8507,
+        "method": "tools/call",
+        "params": {
+          "name": "audio_edit",
+          "arguments": {
+            "action": "get",
+            "clip_id": "$capture:clip_id"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "revision": "$type:integer",
+            "audio": {
+              "volume_db": null,
+              "pan": null,
+              "pan_keyframed": false,
+              "fade_in_frames": 0,
+              "fade_out_frames": 0
+            }
+          }
+        }
+      }
+    },
+    {
+      "note": "get stale expected_revision refused (a01)",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8508,
+        "method": "tools/call",
+        "params": {
+          "name": "audio_edit",
+          "arguments": {
+            "action": "get",
+            "clip_id": "$capture:clip_id",
+            "expected_revision": 999999
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true,
+          "content": [
+            {
+              "text": "$contains:revision_conflict"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "note": "loudness_measure stale expected_revision refused before ffmpeg (a01)",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8509,
+        "method": "tools/call",
+        "params": {
+          "name": "audio_edit",
+          "arguments": {
+            "action": "loudness_measure",
+            "clip_id": "$capture:clip_id",
+            "expected_revision": 999999
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true,
+          "content": [
+            {
+              "text": "$contains:revision_conflict"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "note": "db string refused, not 0dB (a01)",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8510,
+        "method": "tools/call",
+        "params": {
+          "name": "audio_edit",
+          "arguments": {
+            "action": "set_volume",
+            "clip_id": "$capture:clip_id",
+            "db": "loud"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true,
+          "content": [
+            {
+              "text": "$contains:db"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "note": "pan string refused, not centered (a01)",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8511,
+        "method": "tools/call",
+        "params": {
+          "name": "audio_edit",
+          "arguments": {
+            "action": "set_pan",
+            "clip_id": "$capture:clip_id",
+            "pan": "left"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true,
+          "content": [
+            {
+              "text": "$contains:pan"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "note": "fade string refused, not removed (a01)",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8512,
+        "method": "tools/call",
+        "params": {
+          "name": "audio_edit",
+          "arguments": {
+            "action": "set_fade",
+            "clip_id": "$capture:clip_id",
+            "fade_in_frames": "abc"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true,
+          "content": [
+            {
+              "text": "$contains:fade_in_frames"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "note": "fade fractional refused, not truncated (a01)",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8513,
+        "method": "tools/call",
+        "params": {
+          "name": "audio_edit",
+          "arguments": {
+            "action": "set_fade",
+            "clip_id": "$capture:clip_id",
+            "fade_in_frames": 2.9
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true,
+          "content": [
+            {
+              "text": "$contains:fade_in_frames"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "note": "muted string refused, not unmuted (a01)",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8514,
+        "method": "tools/call",
+        "params": {
+          "name": "audio_edit",
+          "arguments": {
+            "action": "set_mute",
+            "track_id": "$capture:track_a",
+            "muted": "yes"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true,
+          "content": [
+            {
+              "text": "$contains:muted"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "note": "ducking attack over max refused, not clamped to 250 (a01)",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8515,
+        "method": "tools/call",
+        "params": {
+          "name": "audio_edit",
+          "arguments": {
+            "action": "ducking",
+            "track_id": "$capture:track_b",
+            "voice_track_id": "$capture:track_a",
+            "attack_frames": 999
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true,
+          "content": [
+            {
+              "text": "$contains:attack_frames"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "note": "dry_run string refused, mutation not executed as preview (a04)",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8516,
+        "method": "tools/call",
+        "params": {
+          "name": "audio_edit",
+          "arguments": {
+            "action": "set_volume",
+            "clip_id": "$capture:clip_id",
+            "db": -6,
+            "dry_run": "true"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true,
+          "content": [
+            {
+              "text": "$contains:dry_run"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "note": "expected_revision fractional refused, not truncated (a04)",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8517,
+        "method": "tools/call",
+        "params": {
+          "name": "audio_edit",
+          "arguments": {
+            "action": "set_volume",
+            "clip_id": "$capture:clip_id",
+            "db": -6,
+            "expected_revision": 1.9
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true,
+          "content": [
+            {
+              "text": "$contains:expected_revision"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "note": "set_volume -6 reports state, no envelope replaced",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8518,
+        "method": "tools/call",
+        "params": {
+          "name": "audio_edit",
+          "arguments": {
+            "action": "set_volume",
+            "clip_id": "$capture:clip_id",
+            "db": -6
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "volume_db": -6,
+            "replaced_keyframes": false,
+            "audio": {
+              "volume_db": -6,
+              "volume_keyframed": false
+            }
+          }
+        }
+      }
+    },
+    {
+      "note": "set_pan 0.5 reports pan + pan_keyframed (a08)",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8519,
+        "method": "tools/call",
+        "params": {
+          "name": "audio_edit",
+          "arguments": {
+            "action": "set_pan",
+            "clip_id": "$capture:clip_id",
+            "pan": 0.5
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "pan": 0.5,
+            "replaced_keyframes": false,
+            "audio": {
+              "pan": 0.5,
+              "pan_keyframed": false
+            }
+          }
+        }
+      }
+    },
+    {
+      "note": "set_fade 5/5 returns final audio state (a08)",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8520,
+        "method": "tools/call",
+        "params": {
+          "name": "audio_edit",
+          "arguments": {
+            "action": "set_fade",
+            "clip_id": "$capture:clip_id",
+            "fade_in_frames": 5,
+            "fade_out_frames": 5
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "audio": {
+              "fade_in_frames": 5,
+              "fade_out_frames": 5
+            }
+          }
+        }
+      }
+    },
+    {
+      "note": "resize existing fade to 8",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8521,
+        "method": "tools/call",
+        "params": {
+          "name": "audio_edit",
+          "arguments": {
+            "action": "set_fade",
+            "clip_id": "$capture:clip_id",
+            "fade_in_frames": 8
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "audio": {
+              "fade_in_frames": 8,
+              "fade_out_frames": 5
+            }
+          }
+        }
+      }
+    },
+    {
+      "note": "undo fade resize (a08: resize is undoable)",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8522,
+        "method": "tools/call",
+        "params": {
+          "name": "history",
+          "arguments": {
+            "action": "undo"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      }
+    },
+    {
+      "note": "get after undo: fade back to 5",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8523,
+        "method": "tools/call",
+        "params": {
+          "name": "audio_edit",
+          "arguments": {
+            "action": "get",
+            "clip_id": "$capture:clip_id"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "audio": {
+              "fade_in_frames": 5,
+              "fade_out_frames": 5
+            }
+          }
+        }
+      }
+    },
+    {
+      "note": "redo fade resize",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8524,
+        "method": "tools/call",
+        "params": {
+          "name": "history",
+          "arguments": {
+            "action": "redo"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      }
+    },
+    {
+      "note": "get after redo: fade 8 again",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8525,
+        "method": "tools/call",
+        "params": {
+          "name": "audio_edit",
+          "arguments": {
+            "action": "get",
+            "clip_id": "$capture:clip_id"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "audio": {
+              "fade_in_frames": 8
+            }
+          }
+        }
+      }
+    },
+    {
+      "note": "mute A",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8526,
+        "method": "tools/call",
+        "params": {
+          "name": "audio_edit",
+          "arguments": {
+            "action": "set_mute",
+            "track_id": "$capture:track_a",
+            "muted": true
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "muted": true
+          }
+        }
+      }
+    },
+    {
+      "note": "solo previously-muted A",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8527,
+        "method": "tools/call",
+        "params": {
+          "name": "audio_edit",
+          "arguments": {
+            "action": "set_solo",
+            "track_id": "$capture:track_a",
+            "solo": true
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "solo": true
+          }
+        }
+      }
+    },
+    {
+      "note": "A is unmuted by solo (a01/a08)",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8528,
+        "method": "tools/call",
+        "params": {
+          "name": "track_edit",
+          "arguments": {
+            "action": "rename",
+            "track_id": "$capture:track_a",
+            "name": "A15A"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "track": {
+              "muted": false
+            }
+          }
+        }
+      }
+    },
+    {
+      "note": "B is muted by solo",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8529,
+        "method": "tools/call",
+        "params": {
+          "name": "track_edit",
+          "arguments": {
+            "action": "rename",
+            "track_id": "$capture:track_b",
+            "name": "A15B"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "track": {
+              "muted": true
+            }
+          }
+        }
+      }
+    },
+    {
+      "note": "solo off unmutes all",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8530,
+        "method": "tools/call",
+        "params": {
+          "name": "audio_edit",
+          "arguments": {
+            "action": "set_solo",
+            "track_id": "$capture:track_a",
+            "solo": false
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "solo": false
+          }
+        }
+      }
+    },
+    {
+      "note": "B unmuted again",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8531,
+        "method": "tools/call",
+        "params": {
+          "name": "track_edit",
+          "arguments": {
+            "action": "rename",
+            "track_id": "$capture:track_b",
+            "name": "A15B"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "track": {
+              "muted": false
+            }
+          }
+        }
+      }
+    },
+    {
+      "note": "ducking with video music track refused (a01)",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8532,
+        "method": "tools/call",
+        "params": {
+          "name": "audio_edit",
+          "arguments": {
+            "action": "ducking",
+            "track_id": "$capture:track_v",
+            "voice_track_id": "$capture:track_a"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true,
+          "content": [
+            {
+              "text": "$contains:video track"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "note": "ducking B under A, voice at frame 0: 3 deduped keys (a01)",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8533,
+        "method": "tools/call",
+        "params": {
+          "name": "audio_edit",
+          "arguments": {
+            "action": "ducking",
+            "track_id": "$capture:track_b",
+            "voice_track_id": "$capture:track_a",
+            "amount_db": -12
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "voice_spans": 1,
+            "keyframes": 3,
+            "amount_db": -12
+          }
+        }
+      }
+    },
+    {
+      "note": "scalar set_volume on ducked track reports replaced_keyframes (a08)",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8534,
+        "method": "tools/call",
+        "params": {
+          "name": "audio_edit",
+          "arguments": {
+            "action": "set_volume",
+            "track_id": "$capture:track_b",
+            "db": -3
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "volume_db": -3,
+            "replaced_keyframes": true
+          }
+        }
+      }
+    },
+    {
+      "note": "extract_audio dry_run preview without confirm_token (a01)",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8535,
+        "method": "tools/call",
+        "params": {
+          "name": "audio_edit",
+          "arguments": {
+            "action": "extract_audio",
+            "clip_id": "$capture:clip_id",
+            "path": "/tmp/mcplive-golden-a15.wav",
+            "dry_run": true
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "would_extract": true,
+            "dry_run": true
+          }
+        }
+      }
+    }
+  ]
+}

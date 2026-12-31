@@ -1,0 +1,68 @@
+{
+  "aggregate": {
+    "max_consecutive_soft_failing_frames": 2,
+    "max_hard_failing_frames": 0,
+    "max_soft_failing_frame_fraction": 0.01
+  },
+  "calibration": {
+    "calibrated_against": null,
+    "calibrated_on": null,
+    "notes": "Starting values justified in dev-docs/mcp/frame-diff-tolerances.md. They are NOT measured from real renders yet. Run CI in report-only mode, measure the noise floor, then recalibrate following that document before making this a hard gate.",
+    "status": "initial-uncalibrated"
+  },
+  "default_profile": "lossy-ci",
+  "frame_overrides": {},
+  "hard_fail": {
+    "max_mae": 6.0,
+    "max_pct_pixels_over_delta": 10.0,
+    "min_psnr_db": 28.0,
+    "min_ssim": 0.9,
+    "pixel_delta_threshold": 16
+  },
+  "metric_definitions": {
+    "max_mae": "Mean absolute error per channel over R,G,B, in 8-bit units (0-255).",
+    "max_pct_pixels_over_delta": "Percent of pixels over delta, 0-100 (not a 0-1 fraction).",
+    "min_psnr_db": "PSNR in dB computed from MSE over R,G,B with peak 255. Identical frames have infinite PSNR and always pass this check.",
+    "min_ssim": "SSIM on luma, 0-1, as computed by the pinned implementation named in ssim_implementation. Values from a different SSIM implementation are not comparable.",
+    "pixel_delta_threshold": "8-bit channel units (0-255). A pixel counts as 'over delta' when max(|dR|,|dG|,|dB|) is strictly greater than this.",
+    "ssim_implementation": "ffmpeg ssim filter, Y (luma) component"
+  },
+  "profiles": {
+    "cross-machine": {
+      "description": "Golden and candidate produced on different machines, CPU/GPU, encoder builds, or font stacks. For local runs and release sanity checks, not for the PR gate. Font substitution must still fail here; pin the font instead of widening this profile.",
+      "per_frame": {
+        "max_mae": 2.5,
+        "max_pct_pixels_over_delta": 2.0,
+        "min_psnr_db": 34.0,
+        "min_ssim": 0.96,
+        "pixel_delta_threshold": 16
+      }
+    },
+    "lossless": {
+      "description": "Golden and candidate both lossless (PNG sequence, rawvideo, FFV1, or x264 -crf 0), CPU effects only, pinned CI image, pinned fonts. Near bit-exact is expected; this profile exists to catch almost everything.",
+      "per_frame": {
+        "max_mae": 0.1,
+        "max_pct_pixels_over_delta": 0.05,
+        "min_psnr_db": 50.0,
+        "min_ssim": 0.999,
+        "pixel_delta_threshold": 2
+      }
+    },
+    "lossy-ci": {
+      "description": "Default CI profile. Candidate rendered through the pinned lossy encoder (same CI image, same encoder version/preset/CRF/threads as the golden), golden frames stored losslessly. Absorbs encoder and threading noise, catches real rendering changes.",
+      "per_frame": {
+        "max_mae": 1.0,
+        "max_pct_pixels_over_delta": 0.5,
+        "min_psnr_db": 38.0,
+        "min_ssim": 0.98,
+        "pixel_delta_threshold": 16
+      }
+    }
+  },
+  "schema_version": 1,
+  "structural": {
+    "require_exact_dimensions": true,
+    "require_exact_fps": true,
+    "require_exact_frame_count": true
+  }
+}

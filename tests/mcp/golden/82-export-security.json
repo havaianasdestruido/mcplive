@@ -1,0 +1,313 @@
+{
+  "name": "export security hardening",
+  "description": "Phase 13 a14: raw params/export cannot bypass ranges, muxer/x265 file-write refused, strict types, dangerous output extension. All dry_run errors before any render.",
+  "restart": true,
+  "env": {
+    "MCPLIVE_MCP_ROOTS": "/tmp"
+  },
+  "steps": [
+    {
+      "note": "new",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 820,
+        "method": "tools/call",
+        "params": {
+          "name": "project",
+          "arguments": {
+            "action": "new"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      }
+    },
+    {
+      "note": "raw params cannot bypass width range",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 821,
+        "method": "tools/call",
+        "params": {
+          "name": "render",
+          "arguments": {
+            "action": "start",
+            "output_path": "/tmp/mcplive-a14-0.mp4",
+            "dry_run": true,
+            "params": {
+              "width": "999999"
+            }
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true
+        }
+      }
+    },
+    {
+      "note": "raw params crf range",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 822,
+        "method": "tools/call",
+        "params": {
+          "name": "render",
+          "arguments": {
+            "action": "start",
+            "output_path": "/tmp/mcplive-a14-1.mp4",
+            "dry_run": true,
+            "params": {
+              "crf": "999"
+            }
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true
+        }
+      }
+    },
+    {
+      "note": "target redirection refused",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 823,
+        "method": "tools/call",
+        "params": {
+          "name": "render",
+          "arguments": {
+            "action": "start",
+            "output_path": "/tmp/mcplive-a14-2.mp4",
+            "dry_run": true,
+            "params": {
+              "target": "/tmp/evil.mp4"
+            }
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true
+        }
+      }
+    },
+    {
+      "note": "x265 csv file-write refused",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 824,
+        "method": "tools/call",
+        "params": {
+          "name": "render",
+          "arguments": {
+            "action": "start",
+            "output_path": "/tmp/mcplive-a14-3.mp4",
+            "dry_run": true,
+            "params": {
+              "vcodec": "libx265",
+              "x265-params": "csv=evil.csv"
+            }
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true
+        }
+      }
+    },
+    {
+      "note": "tee muxer refused",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 825,
+        "method": "tools/call",
+        "params": {
+          "name": "render",
+          "arguments": {
+            "action": "start",
+            "output_path": "/tmp/mcplive-a14-4.mp4",
+            "dry_run": true,
+            "params": {
+              "f": "tee"
+            }
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true
+        }
+      }
+    },
+    {
+      "note": "absurd video bitrate refused",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 826,
+        "method": "tools/call",
+        "params": {
+          "name": "render",
+          "arguments": {
+            "action": "start",
+            "output_path": "/tmp/mcplive-a14-5.mp4",
+            "dry_run": true,
+            "export": {
+              "video_bitrate": "999999999M"
+            }
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true
+        }
+      }
+    },
+    {
+      "note": "negative audio bitrate refused",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 827,
+        "method": "tools/call",
+        "params": {
+          "name": "render",
+          "arguments": {
+            "action": "start",
+            "output_path": "/tmp/mcplive-a14-6.mp4",
+            "dry_run": true,
+            "export": {
+              "audio_bitrate": "-5k"
+            }
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true
+        }
+      }
+    },
+    {
+      "note": "export width string not coerced",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 828,
+        "method": "tools/call",
+        "params": {
+          "name": "render",
+          "arguments": {
+            "action": "start",
+            "output_path": "/tmp/mcplive-a14-7.mp4",
+            "dry_run": true,
+            "export": {
+              "width": "1920"
+            }
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true
+        }
+      }
+    },
+    {
+      "note": "export width fractional not truncated",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 829,
+        "method": "tools/call",
+        "params": {
+          "name": "render",
+          "arguments": {
+            "action": "start",
+            "output_path": "/tmp/mcplive-a14-8.mp4",
+            "dry_run": true,
+            "export": {
+              "width": 1920.9
+            }
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true
+        }
+      }
+    },
+    {
+      "note": "export platform wrong type",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 830,
+        "method": "tools/call",
+        "params": {
+          "name": "render",
+          "arguments": {
+            "action": "start",
+            "output_path": "/tmp/mcplive-a14-9.mp4",
+            "dry_run": true,
+            "export": {
+              "platform": 42
+            }
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true
+        }
+      }
+    },
+    {
+      "note": "export wrong type not ignored",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 831,
+        "method": "tools/call",
+        "params": {
+          "name": "render",
+          "arguments": {
+            "action": "start",
+            "output_path": "/tmp/mcplive-a14-10.mp4",
+            "dry_run": true,
+            "export": "reels"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true
+        }
+      }
+    },
+    {
+      "note": "dangerous output extension",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 832,
+        "method": "tools/call",
+        "params": {
+          "name": "render",
+          "arguments": {
+            "action": "start",
+            "output_path": "/tmp/mcplive-a14-evil.desktop",
+            "dry_run": true
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true
+        }
+      }
+    }
+  ]
+}

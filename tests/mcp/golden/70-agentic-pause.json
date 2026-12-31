@@ -1,0 +1,414 @@
+{
+  "name": "agentic pause/resume gates mutations",
+  "description": "Phase 19: pause refuses agent mutations with an isError naming paused (nothing applied, no event), reads and agentic status keep working while paused, resume lets the same mutation through (and it emits its agentic event), pause is idempotent, disable while paused clears paused and re-enables mutations without events, resume while disabled and an unknown speed are refused teaching the fix. Headless-safe, speed instant.",
+  "restart": true,
+  "steps": [
+    {
+      "note": "new",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 710,
+        "method": "tools/call",
+        "params": {
+          "name": "project",
+          "arguments": {
+            "action": "new"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      }
+    },
+    {
+      "note": "import",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 711,
+        "method": "tools/call",
+        "params": {
+          "name": "bin_import",
+          "arguments": {
+            "paths": [
+              "tests/dataset/red.mp4"
+            ]
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      },
+      "capture": {
+        "bin_id": "result.structuredContent.imported.0.id"
+      }
+    },
+    {
+      "note": "insert setup clip",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 712,
+        "method": "tools/call",
+        "params": {
+          "name": "clip_insert",
+          "arguments": {
+            "bin_id": "$capture:bin_id",
+            "track_id": "track:3",
+            "frame": 0
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      },
+      "capture": {
+        "clip_id": "result.structuredContent.clip_id"
+      }
+    },
+    {
+      "note": "agentic enable instant",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 713,
+        "method": "tools/call",
+        "params": {
+          "name": "agentic",
+          "arguments": {
+            "action": "enable",
+            "speed": "instant"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "enabled": true,
+            "paused": false,
+            "speed": "instant"
+          }
+        }
+      }
+    },
+    {
+      "note": "pause",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 714,
+        "method": "tools/call",
+        "params": {
+          "name": "agentic",
+          "arguments": {
+            "action": "pause"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "enabled": true,
+            "paused": true
+          }
+        }
+      }
+    },
+    {
+      "note": "mutation refused while paused",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 715,
+        "method": "tools/call",
+        "params": {
+          "name": "guides",
+          "arguments": {
+            "action": "add",
+            "frame": 10
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true,
+          "content": [
+            {
+              "type": "text",
+              "text": "$contains:paused"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "note": "status while paused",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 716,
+        "method": "tools/call",
+        "params": {
+          "name": "agentic",
+          "arguments": {
+            "action": "status"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "enabled": true,
+            "paused": true,
+            "current_step": "$any",
+            "next_step": "$any"
+          }
+        }
+      }
+    },
+    {
+      "note": "read while paused",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 717,
+        "method": "tools/call",
+        "params": {
+          "name": "timeline_get",
+          "arguments": {}
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      }
+    },
+    {
+      "note": "resume",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 718,
+        "method": "tools/call",
+        "params": {
+          "name": "agentic",
+          "arguments": {
+            "action": "resume"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "enabled": true,
+            "paused": false
+          }
+        }
+      }
+    },
+    {
+      "note": "same mutation after resume",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 719,
+        "method": "tools/call",
+        "params": {
+          "name": "guides",
+          "arguments": {
+            "action": "add",
+            "frame": 10
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      }
+    },
+    {
+      "note": "agentic event after resume",
+      "expect_notification": {
+        "method": "notifications/agentic/event",
+        "params": {
+          "tool": "guides",
+          "revision": "$type:integer"
+        }
+      }
+    },
+    {
+      "note": "pause again",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 720,
+        "method": "tools/call",
+        "params": {
+          "name": "agentic",
+          "arguments": {
+            "action": "pause"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "enabled": true,
+            "paused": true
+          }
+        }
+      }
+    },
+    {
+      "note": "pause idempotent",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 721,
+        "method": "tools/call",
+        "params": {
+          "name": "agentic",
+          "arguments": {
+            "action": "pause"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "enabled": true,
+            "paused": true
+          }
+        }
+      }
+    },
+    {
+      "note": "disable while paused clears pause",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 722,
+        "method": "tools/call",
+        "params": {
+          "name": "agentic",
+          "arguments": {
+            "action": "disable"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "enabled": false,
+            "paused": false
+          }
+        }
+      }
+    },
+    {
+      "note": "mutation after disable",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 723,
+        "method": "tools/call",
+        "params": {
+          "name": "guides",
+          "arguments": {
+            "action": "add",
+            "frame": 20
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      }
+    },
+    {
+      "note": "no agentic event while disabled",
+      "send": {
+        "jsonrpc": "2.0",
+        "method": "notifications/initialized"
+      },
+      "expect_none": true
+    },
+    {
+      "note": "resume while disabled refused",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 724,
+        "method": "tools/call",
+        "params": {
+          "name": "agentic",
+          "arguments": {
+            "action": "resume"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true,
+          "content": [
+            {
+              "type": "text",
+              "text": "$contains:disabled"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "note": "unknown speed teaches",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 725,
+        "method": "tools/call",
+        "params": {
+          "name": "agentic",
+          "arguments": {
+            "action": "enable",
+            "speed": "banana"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true,
+          "content": [
+            {
+              "type": "text",
+              "text": "$contains:speed"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "note": "still disabled after bad enable",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 726,
+        "method": "tools/call",
+        "params": {
+          "name": "agentic",
+          "arguments": {
+            "action": "status"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "enabled": false,
+            "paused": false
+          }
+        }
+      }
+    }
+  ]
+}

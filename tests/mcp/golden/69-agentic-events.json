@@ -1,0 +1,295 @@
+{
+  "name": "agentic mode events + audit trail",
+  "description": "Phase 19: agentic tool enable (speed instant; realtime|fast|instant), each mutation while enabled pushes notifications/agentic/event {tool, revision} AFTER the tool response (harness recv() does not skip notifications, so order is pinned), agentic events returns the audit trail (contains-semantics, order unpinned), undo is itself an event and does not erase the trail, disable stops events while mutations keep working. Setup mutations run before enable so only guides/history events are pinned. Headless-safe: no window required, speed instant = no animation delay.",
+  "restart": true,
+  "steps": [
+    {
+      "note": "new",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 690,
+        "method": "tools/call",
+        "params": {
+          "name": "project",
+          "arguments": {
+            "action": "new"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      }
+    },
+    {
+      "note": "import",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 691,
+        "method": "tools/call",
+        "params": {
+          "name": "bin_import",
+          "arguments": {
+            "paths": [
+              "tests/dataset/red.mp4"
+            ]
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      },
+      "capture": {
+        "bin_id": "result.structuredContent.imported.0.id"
+      }
+    },
+    {
+      "note": "insert setup clip",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 692,
+        "method": "tools/call",
+        "params": {
+          "name": "clip_insert",
+          "arguments": {
+            "bin_id": "$capture:bin_id",
+            "track_id": "track:3",
+            "frame": 0
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      },
+      "capture": {
+        "clip_id": "result.structuredContent.clip_id"
+      }
+    },
+    {
+      "note": "agentic status before enable",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 693,
+        "method": "tools/call",
+        "params": {
+          "name": "agentic",
+          "arguments": {
+            "action": "status"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "enabled": "$type:boolean",
+            "paused": "$type:boolean",
+            "speed": "$type:string",
+            "current_step": "$any",
+            "next_step": "$any"
+          }
+        }
+      }
+    },
+    {
+      "note": "agentic enable instant",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 694,
+        "method": "tools/call",
+        "params": {
+          "name": "agentic",
+          "arguments": {
+            "action": "enable",
+            "speed": "instant"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "enabled": true,
+            "paused": false,
+            "speed": "instant"
+          }
+        }
+      }
+    },
+    {
+      "note": "mutation while enabled",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 695,
+        "method": "tools/call",
+        "params": {
+          "name": "guides",
+          "arguments": {
+            "action": "add",
+            "frame": 10
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      }
+    },
+    {
+      "note": "agentic event for guides",
+      "expect_notification": {
+        "method": "notifications/agentic/event",
+        "params": {
+          "tool": "guides",
+          "revision": "$type:integer"
+        }
+      }
+    },
+    {
+      "note": "audit trail has guides",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 696,
+        "method": "tools/call",
+        "params": {
+          "name": "agentic",
+          "arguments": {
+            "action": "events",
+            "limit": 10
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "count": "$type:integer",
+            "events": [
+              {
+                "tool": "guides",
+                "revision": "$type:integer"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "note": "undo mutation",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 697,
+        "method": "tools/call",
+        "params": {
+          "name": "history",
+          "arguments": {
+            "action": "undo"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      }
+    },
+    {
+      "note": "agentic event for undo",
+      "expect_notification": {
+        "method": "notifications/agentic/event",
+        "params": {
+          "tool": "history",
+          "revision": "$type:integer"
+        }
+      }
+    },
+    {
+      "note": "audit trail survives undo",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 698,
+        "method": "tools/call",
+        "params": {
+          "name": "agentic",
+          "arguments": {
+            "action": "events",
+            "limit": 10
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "count": "$type:integer",
+            "events": [
+              {
+                "tool": "guides"
+              },
+              {
+                "tool": "history"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "note": "agentic disable",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 699,
+        "method": "tools/call",
+        "params": {
+          "name": "agentic",
+          "arguments": {
+            "action": "disable"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "enabled": false,
+            "paused": false
+          }
+        }
+      }
+    },
+    {
+      "note": "mutation while disabled still works",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 700,
+        "method": "tools/call",
+        "params": {
+          "name": "guides",
+          "arguments": {
+            "action": "add",
+            "frame": 20
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      }
+    },
+    {
+      "note": "no agentic event while disabled",
+      "send": {
+        "jsonrpc": "2.0",
+        "method": "notifications/initialized"
+      },
+      "expect_none": true
+    }
+  ]
+}

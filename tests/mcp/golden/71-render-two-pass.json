@@ -1,0 +1,178 @@
+{
+  "name": "render two-pass",
+  "description": "Phase 13 a03: two_pass validation teaches (no bitrate / wrong codec / raw pass token), dry_run plan with vb.",
+  "restart": true,
+  "steps": [
+    {
+      "note": "new",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 710,
+        "method": "tools/call",
+        "params": {
+          "name": "project",
+          "arguments": {
+            "action": "new"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      }
+    },
+    {
+      "note": "import",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 711,
+        "method": "tools/call",
+        "params": {
+          "name": "bin_import",
+          "arguments": {
+            "paths": [
+              "tests/dataset/red.mp4"
+            ]
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      },
+      "capture": {
+        "bin_id": "result.structuredContent.imported.0.id"
+      }
+    },
+    {
+      "note": "insert",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 712,
+        "method": "tools/call",
+        "params": {
+          "name": "clip_insert",
+          "arguments": {
+            "bin_id": "$capture:bin_id",
+            "track_id": "track:3",
+            "frame": 0
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      }
+    },
+    {
+      "note": "two_pass without bitrate teaches",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 713,
+        "method": "tools/call",
+        "params": {
+          "name": "render",
+          "arguments": {
+            "action": "start",
+            "output_path": "/tmp/mcplive-golden71.mp4",
+            "overwrite": true,
+            "two_pass": true,
+            "dry_run": true
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true
+        }
+      }
+    },
+    {
+      "note": "two_pass wrong codec teaches",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 714,
+        "method": "tools/call",
+        "params": {
+          "name": "render",
+          "arguments": {
+            "action": "start",
+            "output_path": "/tmp/mcplive-golden71.mov",
+            "overwrite": true,
+            "format": "mov",
+            "export": {
+              "video_codec": "prores_ks",
+              "video_bitrate": "40M",
+              "two_pass": true
+            },
+            "dry_run": true
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true
+        }
+      }
+    },
+    {
+      "note": "raw pass token teaches",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 715,
+        "method": "tools/call",
+        "params": {
+          "name": "render",
+          "arguments": {
+            "action": "start",
+            "output_path": "/tmp/mcplive-golden71.mp4",
+            "overwrite": true,
+            "params": {
+              "pass": "1"
+            },
+            "dry_run": true
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true
+        }
+      }
+    },
+    {
+      "note": "two_pass dry run plan",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 716,
+        "method": "tools/call",
+        "params": {
+          "name": "render",
+          "arguments": {
+            "action": "start",
+            "output_path": "/tmp/mcplive-golden71.mp4",
+            "overwrite": true,
+            "export": {
+              "video_bitrate": "12M",
+              "two_pass": true
+            },
+            "dry_run": true
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "dry_run": true,
+            "two_pass": true,
+            "total_passes": 2
+          }
+        }
+      }
+    }
+  ]
+}

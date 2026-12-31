@@ -1,0 +1,850 @@
+{
+  "name": "subtitles stability regressions (a02/a10)",
+  "description": "Onda 6 a15: duplicate-start phantom success, strict frames/layer, style_name/font_name ASS injection, control chars, update dry_run validation+preview purity, style color/bold strictness, import dry_run SRT/SBV cue estimate, export overwrite confirm_token, remove confirm_token. Export step assumes /tmp/mcplive-golden-a15.srt does not pre-exist (same convention as 40). File-content properties (chronological multi-layer export order, VTT escaping, blank-line collapse) are not observable in tool responses and are not pinned here.",
+  "restart": true,
+  "steps": [
+    {
+      "note": "new",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8601,
+        "method": "tools/call",
+        "params": {
+          "name": "project",
+          "arguments": {
+            "action": "new"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      }
+    },
+    {
+      "note": "add cue",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8602,
+        "method": "tools/call",
+        "params": {
+          "name": "subtitles",
+          "arguments": {
+            "action": "add",
+            "start_frame": 0,
+            "end_frame": 50,
+            "text": "Olá"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "count": 1,
+            "subtitle": {
+              "start_frame": 0,
+              "end_frame": 50,
+              "text": "Olá",
+              "layer": 0
+            }
+          }
+        }
+      },
+      "capture": {
+        "sub_id": "result.structuredContent.subtitle.id"
+      }
+    },
+    {
+      "note": "duplicate layer+start refused, not phantom success (a02)",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8603,
+        "method": "tools/call",
+        "params": {
+          "name": "subtitles",
+          "arguments": {
+            "action": "add",
+            "start_frame": 0,
+            "end_frame": 25,
+            "text": "dup"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true,
+          "content": [
+            {
+              "text": "$contains:already"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "note": "end<=start refused",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8604,
+        "method": "tools/call",
+        "params": {
+          "name": "subtitles",
+          "arguments": {
+            "action": "add",
+            "start_frame": 60,
+            "end_frame": 60,
+            "text": "zero"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true,
+          "content": [
+            {
+              "text": "$contains:end_frame"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "note": "empty text refused",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8605,
+        "method": "tools/call",
+        "params": {
+          "name": "subtitles",
+          "arguments": {
+            "action": "add",
+            "start_frame": 60,
+            "end_frame": 90,
+            "text": "  "
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true,
+          "content": [
+            {
+              "text": "$contains:text"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "note": "layer over schema max refused",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8606,
+        "method": "tools/call",
+        "params": {
+          "name": "subtitles",
+          "arguments": {
+            "action": "add",
+            "start_frame": 60,
+            "end_frame": 90,
+            "text": "x",
+            "layer": 17
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true,
+          "content": [
+            {
+              "text": "$contains:layer"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "note": "fractional start refused, not truncated (a02)",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8607,
+        "method": "tools/call",
+        "params": {
+          "name": "subtitles",
+          "arguments": {
+            "action": "add",
+            "start_frame": 1.9,
+            "end_frame": 90,
+            "text": "x"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true,
+          "content": [
+            {
+              "text": "$contains:start_frame"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "note": "string start refused (a02)",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8608,
+        "method": "tools/call",
+        "params": {
+          "name": "subtitles",
+          "arguments": {
+            "action": "add",
+            "start_frame": "12",
+            "end_frame": 90,
+            "text": "x"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true,
+          "content": [
+            {
+              "text": "$contains:start_frame"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "note": "style_name with comma refused: ASS field shift (a02)",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8609,
+        "method": "tools/call",
+        "params": {
+          "name": "subtitles",
+          "arguments": {
+            "action": "add",
+            "start_frame": 60,
+            "end_frame": 90,
+            "text": "x",
+            "style_name": "Bad,Name"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true,
+          "content": [
+            {
+              "text": "$contains:style_name"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "note": "style_name with newline refused: Dialogue injection (a02)",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8610,
+        "method": "tools/call",
+        "params": {
+          "name": "subtitles",
+          "arguments": {
+            "action": "add",
+            "start_frame": 60,
+            "end_frame": 90,
+            "text": "x",
+            "style_name": "Bad\nDialogue: 0"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true,
+          "content": [
+            {
+              "text": "$contains:style_name"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "note": "control char in text refused (a02)",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8611,
+        "method": "tools/call",
+        "params": {
+          "name": "subtitles",
+          "arguments": {
+            "action": "add",
+            "start_frame": 60,
+            "end_frame": 90,
+            "text": "a\u0001b"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true,
+          "content": [
+            {
+              "text": "$contains:text"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "note": "add layer1 early cue",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8612,
+        "method": "tools/call",
+        "params": {
+          "name": "subtitles",
+          "arguments": {
+            "action": "add",
+            "start_frame": 25,
+            "end_frame": 75,
+            "text": "Layer1 early",
+            "layer": 1
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "count": 2,
+            "subtitle": {
+              "layer": 1,
+              "start_frame": 25
+            }
+          }
+        }
+      },
+      "capture": {
+        "sub2_id": "result.structuredContent.subtitle.id"
+      }
+    },
+    {
+      "note": "add late layer0 cue",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8613,
+        "method": "tools/call",
+        "params": {
+          "name": "subtitles",
+          "arguments": {
+            "action": "add",
+            "start_frame": 100,
+            "end_frame": 150,
+            "text": "Late"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "count": 3
+          }
+        }
+      },
+      "capture": {
+        "sub3_id": "result.structuredContent.subtitle.id"
+      }
+    },
+    {
+      "note": "update dry_run validates new values: end<=start refused in preview (a02)",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8614,
+        "method": "tools/call",
+        "params": {
+          "name": "subtitles",
+          "arguments": {
+            "action": "update",
+            "subtitle_id": "$capture:sub_id",
+            "end_frame": 0,
+            "dry_run": true
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true,
+          "content": [
+            {
+              "text": "$contains:end_frame"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "note": "update dry_run previews new values (a02)",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8615,
+        "method": "tools/call",
+        "params": {
+          "name": "subtitles",
+          "arguments": {
+            "action": "update",
+            "subtitle_id": "$capture:sub_id",
+            "text": "Olá mundo",
+            "dry_run": true
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "would_update": {
+              "start_frame": 0,
+              "end_frame": 50,
+              "text": "Olá mundo"
+            }
+          }
+        }
+      }
+    },
+    {
+      "note": "list after dry_run: text unchanged",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8616,
+        "method": "tools/call",
+        "params": {
+          "name": "subtitles",
+          "arguments": {
+            "action": "list"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "count": 3,
+            "subtitles": [
+              {
+                "text": "Olá",
+                "start_frame": 0
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "note": "update real",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8617,
+        "method": "tools/call",
+        "params": {
+          "name": "subtitles",
+          "arguments": {
+            "action": "update",
+            "subtitle_id": "$capture:sub_id",
+            "text": "Olá mundo"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "subtitle": {
+              "text": "Olá mundo"
+            }
+          }
+        }
+      }
+    },
+    {
+      "note": "update stale id refused",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8618,
+        "method": "tools/call",
+        "params": {
+          "name": "subtitles",
+          "arguments": {
+            "action": "update",
+            "subtitle_id": "subtitle:999999",
+            "text": "x"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true,
+          "content": [
+            {
+              "text": "$contains:stale_id"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "note": "style font_name newline refused (a02)",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8619,
+        "method": "tools/call",
+        "params": {
+          "name": "subtitles",
+          "arguments": {
+            "action": "style",
+            "style_name": "A15",
+            "font_name": "A\nB"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true,
+          "content": [
+            {
+              "text": "$contains:font_name"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "note": "style short color #RGB refused, only #RRGGBB (a02)",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8620,
+        "method": "tools/call",
+        "params": {
+          "name": "subtitles",
+          "arguments": {
+            "action": "style",
+            "style_name": "A15",
+            "primary_color": "#FFF"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true,
+          "content": [
+            {
+              "text": "$contains:primary_color"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "note": "style bold string refused (a02)",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8621,
+        "method": "tools/call",
+        "params": {
+          "name": "subtitles",
+          "arguments": {
+            "action": "style",
+            "style_name": "A15",
+            "bold": "yes"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true,
+          "content": [
+            {
+              "text": "$contains:bold"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "note": "style create A15",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8622,
+        "method": "tools/call",
+        "params": {
+          "name": "subtitles",
+          "arguments": {
+            "action": "style",
+            "style_name": "A15",
+            "font_name": "Arial",
+            "primary_color": "#FF0000",
+            "bold": true
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "style": {
+              "name": "A15",
+              "font_name": "Arial",
+              "primary_color": "#FF0000",
+              "bold": true
+            }
+          }
+        }
+      }
+    },
+    {
+      "note": "add cue with created style",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8623,
+        "method": "tools/call",
+        "params": {
+          "name": "subtitles",
+          "arguments": {
+            "action": "add",
+            "start_frame": 200,
+            "end_frame": 250,
+            "text": "Styled",
+            "style_name": "A15"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "count": 4,
+            "subtitle": {
+              "style_name": "A15"
+            }
+          }
+        }
+      },
+      "capture": {
+        "sub4_id": "result.structuredContent.subtitle.id"
+      }
+    },
+    {
+      "note": "import dry_run SRT estimates cues",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8624,
+        "method": "tools/call",
+        "params": {
+          "name": "subtitles",
+          "arguments": {
+            "action": "import",
+            "path": "tests/dataset/01.srt",
+            "dry_run": true
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "would_import": {
+              "estimated_cues": 3
+            }
+          }
+        }
+      }
+    },
+    {
+      "note": "import dry_run SBV estimates cues, not 0 (a02)",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8625,
+        "method": "tools/call",
+        "params": {
+          "name": "subtitles",
+          "arguments": {
+            "action": "import",
+            "path": "tests/dataset/01.sbv",
+            "dry_run": true
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "would_import": {
+              "estimated_cues": 3
+            }
+          }
+        }
+      }
+    },
+    {
+      "note": "export srt (assumes /tmp/mcplive-golden-a15.srt absent, like 40)",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8626,
+        "method": "tools/call",
+        "params": {
+          "name": "subtitles",
+          "arguments": {
+            "action": "export",
+            "format": "srt",
+            "path": "/tmp/mcplive-golden-a15.srt"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "format": "srt",
+            "count": 4
+          }
+        }
+      }
+    },
+    {
+      "note": "export overwrite existing needs confirm_token (a02)",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8627,
+        "method": "tools/call",
+        "params": {
+          "name": "subtitles",
+          "arguments": {
+            "action": "export",
+            "format": "srt",
+            "path": "/tmp/mcplive-golden-a15.srt",
+            "overwrite": true
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true,
+          "structuredContent": {
+            "confirmation_required": true,
+            "confirm_token": "$nonempty_string"
+          }
+        }
+      },
+      "capture": {
+        "token": "result.structuredContent.confirm_token"
+      }
+    },
+    {
+      "note": "export overwrite with token",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8628,
+        "method": "tools/call",
+        "params": {
+          "name": "subtitles",
+          "arguments": {
+            "action": "export",
+            "format": "srt",
+            "path": "/tmp/mcplive-golden-a15.srt",
+            "overwrite": true,
+            "confirm_token": "$capture:token"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "format": "srt",
+            "count": 4
+          }
+        }
+      }
+    },
+    {
+      "note": "remove needs confirm_token",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8629,
+        "method": "tools/call",
+        "params": {
+          "name": "subtitles",
+          "arguments": {
+            "action": "remove",
+            "subtitle_id": "$capture:sub4_id"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true,
+          "structuredContent": {
+            "confirmation_required": true,
+            "confirm_token": "$nonempty_string"
+          }
+        }
+      },
+      "capture": {
+        "token2": "result.structuredContent.confirm_token"
+      }
+    },
+    {
+      "note": "remove with token",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8630,
+        "method": "tools/call",
+        "params": {
+          "name": "subtitles",
+          "arguments": {
+            "action": "remove",
+            "subtitle_id": "$capture:sub4_id",
+            "confirm_token": "$capture:token2"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "count": 3
+          }
+        }
+      }
+    },
+    {
+      "note": "list final count",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8631,
+        "method": "tools/call",
+        "params": {
+          "name": "subtitles",
+          "arguments": {
+            "action": "list"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "count": 3
+          }
+        }
+      }
+    }
+  ]
+}

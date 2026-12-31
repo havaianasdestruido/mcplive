@@ -1,0 +1,320 @@
+{
+  "name": "export options matrix",
+  "description": "Phase 13 a15: platform/typed export dry_run params + teaching errors; subset must match mock and real server (needs clip for real duration). Full matrix in test_export_options.py (43 cases vs mock).",
+  "restart": true,
+  "steps": [
+    {
+      "note": "new",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 830,
+        "method": "tools/call",
+        "params": {
+          "name": "project",
+          "arguments": {
+            "action": "new"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      }
+    },
+    {
+      "note": "import",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 831,
+        "method": "tools/call",
+        "params": {
+          "name": "bin_import",
+          "arguments": {
+            "paths": [
+              "tests/dataset/red.mp4"
+            ]
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      },
+      "capture": {
+        "bin_id": "result.structuredContent.imported.0.id"
+      }
+    },
+    {
+      "note": "insert",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 832,
+        "method": "tools/call",
+        "params": {
+          "name": "clip_insert",
+          "arguments": {
+            "bin_id": "$capture:bin_id",
+            "track_id": "track:3",
+            "frame": 0
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      }
+    },
+    {
+      "note": "reels dry_run params",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 833,
+        "method": "tools/call",
+        "params": {
+          "name": "render",
+          "arguments": {
+            "action": "start",
+            "dry_run": true,
+            "output_path": "/tmp/mcplive-a15-golden0.mp4",
+            "export": {
+              "platform": "reels"
+            }
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "dry_run": true,
+            "preset": "format:mp4+reels",
+            "params": {
+              "width": "1080",
+              "height": "1920",
+              "crf": "20",
+              "ab": "160k"
+            }
+          }
+        }
+      }
+    },
+    {
+      "note": "youtube dry_run params",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 834,
+        "method": "tools/call",
+        "params": {
+          "name": "render",
+          "arguments": {
+            "action": "start",
+            "dry_run": true,
+            "output_path": "/tmp/mcplive-a15-golden1.mp4",
+            "export": {
+              "platform": "youtube"
+            }
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "dry_run": true,
+            "params": {
+              "width": "1920",
+              "height": "1080"
+            }
+          }
+        }
+      }
+    },
+    {
+      "note": "explicit beats platform",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 835,
+        "method": "tools/call",
+        "params": {
+          "name": "render",
+          "arguments": {
+            "action": "start",
+            "dry_run": true,
+            "output_path": "/tmp/mcplive-a15-golden2.mp4",
+            "export": {
+              "platform": "reels",
+              "width": 720,
+              "height": 1280,
+              "fps": 30,
+              "video_codec": "libx265"
+            }
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "params": {
+              "width": "720",
+              "height": "1280",
+              "r": "30",
+              "vcodec": "libx265"
+            }
+          }
+        }
+      }
+    },
+    {
+      "note": "webm format defaults",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 836,
+        "method": "tools/call",
+        "params": {
+          "name": "render",
+          "arguments": {
+            "action": "start",
+            "dry_run": true,
+            "output_path": "/tmp/mcplive-a15-golden.webm",
+            "format": "webm"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "preset": "format:webm",
+            "params": {
+              "f": "webm",
+              "vcodec": "libvpx-vp9"
+            }
+          }
+        }
+      }
+    },
+    {
+      "note": "crf out of range teaches",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 837,
+        "method": "tools/call",
+        "params": {
+          "name": "render",
+          "arguments": {
+            "action": "start",
+            "dry_run": true,
+            "output_path": "/tmp/mcplive-a15-golden4.mp4",
+            "export": {
+              "crf": 52
+            }
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true
+        }
+      }
+    },
+    {
+      "note": "unknown export key teaches",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 838,
+        "method": "tools/call",
+        "params": {
+          "name": "render",
+          "arguments": {
+            "action": "start",
+            "dry_run": true,
+            "output_path": "/tmp/mcplive-a15-golden5.mp4",
+            "export": {
+              "bitrate": "12M"
+            }
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true
+        }
+      }
+    },
+    {
+      "note": "bad codec teaches",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 839,
+        "method": "tools/call",
+        "params": {
+          "name": "render",
+          "arguments": {
+            "action": "start",
+            "dry_run": true,
+            "output_path": "/tmp/mcplive-a15-golden6.mp4",
+            "export": {
+              "video_codec": "wmv3"
+            }
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true
+        }
+      }
+    },
+    {
+      "note": "params target refused",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 840,
+        "method": "tools/call",
+        "params": {
+          "name": "render",
+          "arguments": {
+            "action": "start",
+            "dry_run": true,
+            "output_path": "/tmp/mcplive-a15-golden7.mp4",
+            "params": {
+              "target": "/tmp/evil.mp4"
+            }
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true
+        }
+      }
+    },
+    {
+      "note": "preset+format conflict",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 841,
+        "method": "tools/call",
+        "params": {
+          "name": "render",
+          "arguments": {
+            "action": "start",
+            "dry_run": true,
+            "output_path": "/tmp/mcplive-a15-golden8.mp4",
+            "preset": "X",
+            "format": "mp4"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,1063 @@
+{
+  "name": "keyframes stability regressions (a04/a09/a12)",
+  "description": "Onda 6 a15: string-value range bypass on numeric params, nan/bool/missing value, strict frames, easing interpolation round-trip (bounce_out, a04/a09), list limit/offset + keyframes_total/truncated, move occupied/nonexistent, dry_run purity, remove confirm_token, rect validation (opacity/negative/nan/extra/numeric), audiopan raw-unit range (a12). Color-parameter keyframes (a04#6) and roto have no certain catalog fixture here and are not pinned.",
+  "restart": true,
+  "steps": [
+    {
+      "note": "new",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8801,
+        "method": "tools/call",
+        "params": {
+          "name": "project",
+          "arguments": {
+            "action": "new"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      }
+    },
+    {
+      "note": "import red+stereo",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8802,
+        "method": "tools/call",
+        "params": {
+          "name": "bin_import",
+          "arguments": {
+            "paths": [
+              "tests/dataset/red.mp4",
+              "tests/dataset/stereo.flac"
+            ]
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      },
+      "capture": {
+        "bin_id": "result.structuredContent.imported.0.id",
+        "bin_audio": "result.structuredContent.imported.1.id"
+      }
+    },
+    {
+      "note": "insert red on track:3",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8803,
+        "method": "tools/call",
+        "params": {
+          "name": "clip_insert",
+          "arguments": {
+            "bin_id": "$capture:bin_id",
+            "track_id": "track:3",
+            "frame": 0
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      },
+      "capture": {
+        "clip_id": "result.structuredContent.clip_id"
+      }
+    },
+    {
+      "note": "add brightness",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8804,
+        "method": "tools/call",
+        "params": {
+          "name": "effect_edit",
+          "arguments": {
+            "action": "add",
+            "clip_id": "$capture:clip_id",
+            "catalog_id": "brightness",
+            "params": {
+              "level": 1
+            }
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      }
+    },
+    {
+      "note": "list keyframable parameters",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8805,
+        "method": "tools/call",
+        "params": {
+          "name": "keyframes",
+          "arguments": {
+            "action": "list",
+            "clip_id": "$capture:clip_id",
+            "effect_id": "brightness",
+            "parameter": "level"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "keyframes_total": 0,
+            "keyframable_parameters": [
+              "level"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "note": "string value on numeric param refused: range bypass (a04)",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8806,
+        "method": "tools/call",
+        "params": {
+          "name": "keyframes",
+          "arguments": {
+            "action": "set",
+            "clip_id": "$capture:clip_id",
+            "effect_id": "brightness",
+            "parameter": "level",
+            "frame": 0,
+            "value": "99999 8888"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true,
+          "content": [
+            {
+              "text": "$contains:value"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "note": "nan string value refused (a04)",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8807,
+        "method": "tools/call",
+        "params": {
+          "name": "keyframes",
+          "arguments": {
+            "action": "set",
+            "clip_id": "$capture:clip_id",
+            "effect_id": "brightness",
+            "parameter": "level",
+            "frame": 0,
+            "value": "nan"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true,
+          "content": [
+            {
+              "text": "$contains:value"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "note": "boolean value refused",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8808,
+        "method": "tools/call",
+        "params": {
+          "name": "keyframes",
+          "arguments": {
+            "action": "set",
+            "clip_id": "$capture:clip_id",
+            "effect_id": "brightness",
+            "parameter": "level",
+            "frame": 0,
+            "value": true
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true,
+          "content": [
+            {
+              "text": "$contains:value"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "note": "missing value refused",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8809,
+        "method": "tools/call",
+        "params": {
+          "name": "keyframes",
+          "arguments": {
+            "action": "set",
+            "clip_id": "$capture:clip_id",
+            "effect_id": "brightness",
+            "parameter": "level",
+            "frame": 0
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true,
+          "content": [
+            {
+              "text": "$contains:value"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "note": "out-of-range numeric value teaches range",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8810,
+        "method": "tools/call",
+        "params": {
+          "name": "keyframes",
+          "arguments": {
+            "action": "set",
+            "clip_id": "$capture:clip_id",
+            "effect_id": "brightness",
+            "parameter": "level",
+            "frame": 0,
+            "value": 99
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true,
+          "content": [
+            {
+              "text": "$contains:range"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "note": "fractional frame refused with frame named (a04)",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8811,
+        "method": "tools/call",
+        "params": {
+          "name": "keyframes",
+          "arguments": {
+            "action": "set",
+            "clip_id": "$capture:clip_id",
+            "effect_id": "brightness",
+            "parameter": "level",
+            "frame": 1.9,
+            "value": 1
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true,
+          "content": [
+            {
+              "text": "$contains:frame"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "note": "string frame refused (a04)",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8812,
+        "method": "tools/call",
+        "params": {
+          "name": "keyframes",
+          "arguments": {
+            "action": "set",
+            "clip_id": "$capture:clip_id",
+            "effect_id": "brightness",
+            "parameter": "level",
+            "frame": "0",
+            "value": 1
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true,
+          "content": [
+            {
+              "text": "$contains:frame"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "note": "frame outside clip refused",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8813,
+        "method": "tools/call",
+        "params": {
+          "name": "keyframes",
+          "arguments": {
+            "action": "set",
+            "clip_id": "$capture:clip_id",
+            "effect_id": "brightness",
+            "parameter": "level",
+            "frame": 9999,
+            "value": 1
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true,
+          "content": [
+            {
+              "text": "$contains:frame"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "note": "set bounce_out interpolation round-trips (a04/a09)",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8814,
+        "method": "tools/call",
+        "params": {
+          "name": "keyframes",
+          "arguments": {
+            "action": "set",
+            "clip_id": "$capture:clip_id",
+            "effect_id": "brightness",
+            "parameter": "level",
+            "frame": 0,
+            "value": 0.5,
+            "interpolation": "bounce_out"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "frame": 0,
+            "value": 0.5,
+            "interpolation": "bounce_out",
+            "existed": false
+          }
+        }
+      }
+    },
+    {
+      "note": "set second keyframe linear",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8815,
+        "method": "tools/call",
+        "params": {
+          "name": "keyframes",
+          "arguments": {
+            "action": "set",
+            "clip_id": "$capture:clip_id",
+            "effect_id": "brightness",
+            "parameter": "level",
+            "frame": 2,
+            "value": 1,
+            "interpolation": "linear"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "frame": 2,
+            "interpolation": "linear"
+          }
+        }
+      }
+    },
+    {
+      "note": "list paginated limit=1 truncated (a04)",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8816,
+        "method": "tools/call",
+        "params": {
+          "name": "keyframes",
+          "arguments": {
+            "action": "list",
+            "clip_id": "$capture:clip_id",
+            "effect_id": "brightness",
+            "parameter": "level",
+            "limit": 1
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "keyframes_total": 2,
+            "keyframes_truncated": true,
+            "keyframes": [
+              {
+                "frame": 0,
+                "interpolation": "bounce_out"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "note": "list offset=1 second page (a04)",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8817,
+        "method": "tools/call",
+        "params": {
+          "name": "keyframes",
+          "arguments": {
+            "action": "list",
+            "clip_id": "$capture:clip_id",
+            "effect_id": "brightness",
+            "parameter": "level",
+            "limit": 1,
+            "offset": 1
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "keyframes_total": 2,
+            "keyframes_truncated": false,
+            "keyframes": [
+              {
+                "frame": 2
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "note": "move onto occupied frame refused",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8818,
+        "method": "tools/call",
+        "params": {
+          "name": "keyframes",
+          "arguments": {
+            "action": "move",
+            "clip_id": "$capture:clip_id",
+            "effect_id": "brightness",
+            "parameter": "level",
+            "frame": 2,
+            "to_frame": 0
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true,
+          "content": [
+            {
+              "text": "$contains:already"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "note": "move 2->3",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8819,
+        "method": "tools/call",
+        "params": {
+          "name": "keyframes",
+          "arguments": {
+            "action": "move",
+            "clip_id": "$capture:clip_id",
+            "effect_id": "brightness",
+            "parameter": "level",
+            "frame": 2,
+            "to_frame": 3
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "frame": 2,
+            "to_frame": 3
+          }
+        }
+      }
+    },
+    {
+      "note": "move nonexistent keyframe refused, no phantom (a09)",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8820,
+        "method": "tools/call",
+        "params": {
+          "name": "keyframes",
+          "arguments": {
+            "action": "move",
+            "clip_id": "$capture:clip_id",
+            "effect_id": "brightness",
+            "parameter": "level",
+            "frame": 4,
+            "to_frame": 1
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true,
+          "content": [
+            {
+              "text": "$contains:No keyframe"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "note": "dry_run set does not mutate",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8821,
+        "method": "tools/call",
+        "params": {
+          "name": "keyframes",
+          "arguments": {
+            "action": "set",
+            "clip_id": "$capture:clip_id",
+            "effect_id": "brightness",
+            "parameter": "level",
+            "frame": 1,
+            "value": 2,
+            "dry_run": true
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "dry_run": true
+          }
+        }
+      }
+    },
+    {
+      "note": "list after dry_run still 2",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8822,
+        "method": "tools/call",
+        "params": {
+          "name": "keyframes",
+          "arguments": {
+            "action": "list",
+            "clip_id": "$capture:clip_id",
+            "effect_id": "brightness",
+            "parameter": "level"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "keyframes_total": 2
+          }
+        }
+      }
+    },
+    {
+      "note": "remove dry_run needs no confirm_token",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8823,
+        "method": "tools/call",
+        "params": {
+          "name": "keyframes",
+          "arguments": {
+            "action": "remove",
+            "clip_id": "$capture:clip_id",
+            "effect_id": "brightness",
+            "parameter": "level",
+            "frame": 3,
+            "dry_run": true
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "dry_run": true
+          }
+        }
+      }
+    },
+    {
+      "note": "remove needs confirm_token",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8824,
+        "method": "tools/call",
+        "params": {
+          "name": "keyframes",
+          "arguments": {
+            "action": "remove",
+            "clip_id": "$capture:clip_id",
+            "effect_id": "brightness",
+            "parameter": "level",
+            "frame": 3
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true,
+          "structuredContent": {
+            "confirmation_required": true,
+            "confirm_token": "$nonempty_string"
+          }
+        }
+      },
+      "capture": {
+        "token": "result.structuredContent.confirm_token"
+      }
+    },
+    {
+      "note": "remove with token",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8825,
+        "method": "tools/call",
+        "params": {
+          "name": "keyframes",
+          "arguments": {
+            "action": "remove",
+            "clip_id": "$capture:clip_id",
+            "effect_id": "brightness",
+            "parameter": "level",
+            "frame": 3,
+            "confirm_token": "$capture:token"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "frame": 3
+          }
+        }
+      }
+    },
+    {
+      "note": "list after remove total 1",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8826,
+        "method": "tools/call",
+        "params": {
+          "name": "keyframes",
+          "arguments": {
+            "action": "list",
+            "clip_id": "$capture:clip_id",
+            "effect_id": "brightness",
+            "parameter": "level"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "keyframes_total": 1,
+            "keyframes": [
+              {
+                "frame": 0,
+                "interpolation": "bounce_out"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "note": "add qtblend",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8827,
+        "method": "tools/call",
+        "params": {
+          "name": "effect_edit",
+          "arguments": {
+            "action": "add",
+            "clip_id": "$capture:clip_id",
+            "catalog_id": "qtblend"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      }
+    },
+    {
+      "note": "rect opacity over 1 refused (a04)",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8828,
+        "method": "tools/call",
+        "params": {
+          "name": "keyframes",
+          "arguments": {
+            "action": "set",
+            "clip_id": "$capture:clip_id",
+            "effect_id": "qtblend",
+            "parameter": "rect",
+            "frame": 0,
+            "value": "0 0 100 100 2"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true,
+          "content": [
+            {
+              "text": "$contains:value"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "note": "rect negative width refused (a04)",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8829,
+        "method": "tools/call",
+        "params": {
+          "name": "keyframes",
+          "arguments": {
+            "action": "set",
+            "clip_id": "$capture:clip_id",
+            "effect_id": "qtblend",
+            "parameter": "rect",
+            "frame": 0,
+            "value": "0 0 -5 100 0.5"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true,
+          "content": [
+            {
+              "text": "$contains:value"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "note": "rect nan component refused (a04)",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8830,
+        "method": "tools/call",
+        "params": {
+          "name": "keyframes",
+          "arguments": {
+            "action": "set",
+            "clip_id": "$capture:clip_id",
+            "effect_id": "qtblend",
+            "parameter": "rect",
+            "frame": 0,
+            "value": "0 0 nan 100 0.5"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true,
+          "content": [
+            {
+              "text": "$contains:value"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "note": "rect extra components refused (a04)",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8831,
+        "method": "tools/call",
+        "params": {
+          "name": "keyframes",
+          "arguments": {
+            "action": "set",
+            "clip_id": "$capture:clip_id",
+            "effect_id": "qtblend",
+            "parameter": "rect",
+            "frame": 0,
+            "value": "0 0 100 100 0.5 9"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true,
+          "content": [
+            {
+              "text": "$contains:value"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "note": "rect numeric value refused teaching format (a04)",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8832,
+        "method": "tools/call",
+        "params": {
+          "name": "keyframes",
+          "arguments": {
+            "action": "set",
+            "clip_id": "$capture:clip_id",
+            "effect_id": "qtblend",
+            "parameter": "rect",
+            "frame": 0,
+            "value": 5
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true,
+          "content": [
+            {
+              "text": "$contains:value"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "note": "rect valid string accepted",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8833,
+        "method": "tools/call",
+        "params": {
+          "name": "keyframes",
+          "arguments": {
+            "action": "set",
+            "clip_id": "$capture:clip_id",
+            "effect_id": "qtblend",
+            "parameter": "rect",
+            "frame": 0,
+            "value": "0 0 100 100 0.5"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "frame": 0
+          }
+        }
+      }
+    },
+    {
+      "note": "add audio track",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8834,
+        "method": "tools/call",
+        "params": {
+          "name": "track_edit",
+          "arguments": {
+            "action": "add",
+            "kind": "audio",
+            "name": "A15KF"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "track": {
+              "kind": "audio"
+            }
+          }
+        }
+      },
+      "capture": {
+        "track_a": "result.structuredContent.track.id"
+      }
+    },
+    {
+      "note": "insert stereo on audio track",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8835,
+        "method": "tools/call",
+        "params": {
+          "name": "clip_insert",
+          "arguments": {
+            "bin_id": "$capture:bin_audio",
+            "track_id": "$capture:track_a",
+            "frame": 0
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      },
+      "capture": {
+        "aclip_id": "result.structuredContent.clip_id"
+      }
+    },
+    {
+      "note": "add audiopan",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8836,
+        "method": "tools/call",
+        "params": {
+          "name": "effect_edit",
+          "arguments": {
+            "action": "add",
+            "clip_id": "$capture:aclip_id",
+            "catalog_id": "audiopan"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      }
+    },
+    {
+      "note": "audiopan start=500 refused: raw range 0..1, not display 0..1000 (a12)",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8837,
+        "method": "tools/call",
+        "params": {
+          "name": "keyframes",
+          "arguments": {
+            "action": "set",
+            "clip_id": "$capture:aclip_id",
+            "effect_id": "audiopan",
+            "parameter": "start",
+            "frame": 0,
+            "value": 500
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true,
+          "content": [
+            {
+              "text": "$contains:range"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "note": "audiopan start=0.5 accepted",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 8838,
+        "method": "tools/call",
+        "params": {
+          "name": "keyframes",
+          "arguments": {
+            "action": "set",
+            "clip_id": "$capture:aclip_id",
+            "effect_id": "audiopan",
+            "parameter": "start",
+            "frame": 0,
+            "value": 0.5
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "frame": 0,
+            "value": 0.5
+          }
+        }
+      }
+    }
+  ]
+}

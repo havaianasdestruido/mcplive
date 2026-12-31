@@ -1,0 +1,74 @@
+{
+  "description": "Detect silent ranges in a clip and keep only the audible segments, with configurable padding around each cut.",
+  "entrypoint": "silence_cut.py",
+  "examples": [
+    {
+      "description": "Aggressive jump-cut for a talking-head clip",
+      "parameters": {
+        "min_silence_s": 0.3,
+        "pad_after_s": 0.05,
+        "pad_before_s": 0.05,
+        "threshold_db": -35
+      }
+    }
+  ],
+  "id": "silence-cut",
+  "name": "Cut silences",
+  "parameters": [
+    {
+      "default": -40,
+      "description": "Audio below this level (dBFS) counts as silence. Raise it (e.g. -35) to catch quieter speech pauses.",
+      "max": 0,
+      "min": -80,
+      "name": "threshold_db",
+      "step": 1,
+      "type": "number",
+      "unit": "dB"
+    },
+    {
+      "default": 0.5,
+      "description": "Shortest silent gap, in seconds, that gets cut. Shorter pauses are kept.",
+      "max": 10,
+      "min": 0.05,
+      "name": "min_silence_s",
+      "step": 0.05,
+      "type": "number",
+      "unit": "s"
+    },
+    {
+      "default": 0.1,
+      "description": "Breathing room kept before each kept segment starts, in seconds.",
+      "max": 2,
+      "min": 0,
+      "name": "pad_before_s",
+      "step": 0.05,
+      "type": "number",
+      "unit": "s"
+    },
+    {
+      "default": 0.1,
+      "description": "Breathing room kept after each kept segment ends, in seconds.",
+      "max": 2,
+      "min": 0,
+      "name": "pad_after_s",
+      "step": 0.05,
+      "type": "number",
+      "unit": "s"
+    },
+    {
+      "default": 0.2,
+      "description": "Kept segments shorter than this, in seconds, are dropped as clicks/noise.",
+      "max": 5,
+      "min": 0,
+      "name": "min_segment_s",
+      "step": 0.05,
+      "type": "number",
+      "unit": "s"
+    }
+  ],
+  "permissions": [
+    "read_media",
+    "edit_timeline"
+  ],
+  "version": "1.0.0"
+}

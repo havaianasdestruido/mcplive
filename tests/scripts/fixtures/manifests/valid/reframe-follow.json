@@ -1,0 +1,60 @@
+{
+  "description": "Compute a moving crop window that follows the detected subject (face or hand) for a target aspect ratio.",
+  "entrypoint": "reframe_follow.py",
+  "id": "reframe-follow",
+  "name": "Reframe following subject",
+  "parameters": [
+    {
+      "choices": [
+        "9:16",
+        "1:1",
+        "4:5",
+        "16:9"
+      ],
+      "default": "9:16",
+      "description": "Aspect ratio of the output crop window.",
+      "name": "target_aspect",
+      "type": "enum"
+    },
+    {
+      "choices": [
+        "face",
+        "hand"
+      ],
+      "default": "face",
+      "description": "What the crop window follows: the detected face or the detected hand.",
+      "name": "subject",
+      "type": "enum"
+    },
+    {
+      "default": 0.8,
+      "description": "How much the crop window lags behind the subject. 0 follows instantly, values near 1 move very slowly.",
+      "max": 0.99,
+      "min": 0,
+      "name": "smoothing",
+      "step": 0.01,
+      "type": "number"
+    },
+    {
+      "default": 1,
+      "description": "Crop tightness multiplier. 1 uses the largest window that fits the frame, 2 zooms in twice as much.",
+      "max": 4,
+      "min": 1,
+      "name": "zoom",
+      "step": 0.1,
+      "type": "number"
+    }
+  ],
+  "permissions": [
+    "read_media",
+    "edit_timeline",
+    "use_models"
+  ],
+  "requires": {
+    "models": [
+      "face-detector"
+    ],
+    "python": "3.10"
+  },
+  "version": "0.2.0"
+}

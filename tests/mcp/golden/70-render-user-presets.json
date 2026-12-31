@@ -1,0 +1,182 @@
+{
+  "name": "render user presets",
+  "description": "Phase 13 a02: preset_save dry_run + preset_get unknown teaches + preset_delete unknown teaches. Real save/delete exercised in acceptance (writes customprofiles.xml).",
+  "restart": true,
+  "steps": [
+    {
+      "note": "new",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 700,
+        "method": "tools/call",
+        "params": {
+          "name": "project",
+          "arguments": {
+            "action": "new"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      }
+    },
+    {
+      "note": "import",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 701,
+        "method": "tools/call",
+        "params": {
+          "name": "bin_import",
+          "arguments": {
+            "paths": [
+              "tests/dataset/red.mp4"
+            ]
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      },
+      "capture": {
+        "bin_id": "result.structuredContent.imported.0.id"
+      }
+    },
+    {
+      "note": "insert",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 702,
+        "method": "tools/call",
+        "params": {
+          "name": "clip_insert",
+          "arguments": {
+            "bin_id": "$capture:bin_id",
+            "track_id": "track:3",
+            "frame": 0
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      }
+    },
+    {
+      "note": "preset_save dry run",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 703,
+        "method": "tools/call",
+        "params": {
+          "name": "render",
+          "arguments": {
+            "action": "preset_save",
+            "name": "Golden Reels",
+            "export": {
+              "platform": "reels"
+            },
+            "dry_run": true
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "dry_run": true,
+            "extension": "mp4"
+          }
+        }
+      }
+    },
+    {
+      "note": "preset_save without params teaches",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 704,
+        "method": "tools/call",
+        "params": {
+          "name": "render",
+          "arguments": {
+            "action": "preset_save",
+            "name": "Golden Vazio"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true
+        }
+      }
+    },
+    {
+      "note": "preset_get unknown teaches",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 705,
+        "method": "tools/call",
+        "params": {
+          "name": "render",
+          "arguments": {
+            "action": "preset_get",
+            "name": "nao-existe-golden"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true
+        }
+      }
+    },
+    {
+      "note": "preset_delete unknown teaches",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 706,
+        "method": "tools/call",
+        "params": {
+          "name": "render",
+          "arguments": {
+            "action": "preset_delete",
+            "name": "nao-existe-golden"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true
+        }
+      }
+    },
+    {
+      "note": "presets list has install_type",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 707,
+        "method": "tools/call",
+        "params": {
+          "name": "render",
+          "arguments": {
+            "action": "presets",
+            "query": "MP4"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "presets": "$type:array"
+          }
+        }
+      }
+    }
+  ]
+}

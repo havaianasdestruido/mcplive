@@ -1,0 +1,279 @@
+{
+  "name": "ai_interpolate backends/validation/dry_run/cloud/no_backend",
+  "description": "Phase 15: ai_interpolate backends is honest (available/detail per backend, cloud_requires_opt_in, first backend captured and spent as $capture:backend_name); invalid start teaches the offending argument; status without job_id teaches job_id; dry_run start returns a plan and runs nothing (succeeds even with no backend installed); backend=cloud without allow_cloud:true is refused (cloud_opt_in_required, naming allow_cloud); a real local start with no backend/model installed fails honestly (no_backend + backends array) instead of faking a job; unknown job_id teaches. Assumes CI has no AI backend/model installed, like 59-transcribe-gate; success-path job/result is not pinned here (needs a real backend fixture).",
+  "restart": true,
+  "steps": [
+    {
+      "note": "new",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 810,
+        "method": "tools/call",
+        "params": {
+          "name": "project",
+          "arguments": {
+            "action": "new"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      }
+    },
+    {
+      "note": "import",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 811,
+        "method": "tools/call",
+        "params": {
+          "name": "bin_import",
+          "arguments": {
+            "paths": [
+              "tests/dataset/red.mp4",
+              "tests/dataset/green.mp4"
+            ]
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      },
+      "capture": {
+        "bin_id": "result.structuredContent.imported.0.id",
+        "bin_id2": "result.structuredContent.imported.1.id"
+      }
+    },
+    {
+      "note": "insert",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 812,
+        "method": "tools/call",
+        "params": {
+          "name": "clip_insert",
+          "arguments": {
+            "bin_id": "$capture:bin_id",
+            "track_id": "track:3",
+            "frame": 0
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false
+        }
+      },
+      "capture": {
+        "clip_id": "result.structuredContent.clip_id"
+      }
+    },
+    {
+      "note": "backends honest",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 813,
+        "method": "tools/call",
+        "params": {
+          "name": "ai_interpolate",
+          "arguments": {
+            "action": "backends"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "action": "backends",
+            "cloud_requires_opt_in": true,
+            "backends": [
+              {
+                "backend": "$nonempty_string",
+                "available": "$type:boolean",
+                "detail": "$nonempty_string"
+              }
+            ]
+          }
+        }
+      },
+      "capture": {
+        "backend_name": "result.structuredContent.backends.0.backend"
+      }
+    },
+    {
+      "note": "validation teaches",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 814,
+        "method": "tools/call",
+        "params": {
+          "name": "ai_interpolate",
+          "arguments": {
+            "action": "start",
+            "clip_id": "$capture:clip_id",
+            "factor": 99
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true,
+          "content": [
+            {
+              "type": "text",
+              "text": "$contains:factor"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "note": "status without job_id teaches",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 815,
+        "method": "tools/call",
+        "params": {
+          "name": "ai_interpolate",
+          "arguments": {
+            "action": "status"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true,
+          "content": [
+            {
+              "type": "text",
+              "text": "$contains:job_id"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "note": "dry_run plans, runs nothing",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 816,
+        "method": "tools/call",
+        "params": {
+          "name": "ai_interpolate",
+          "arguments": {
+            "action": "start",
+            "clip_id": "$capture:clip_id",
+            "factor": 2,
+            "backend": "$capture:backend_name",
+            "dry_run": true
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "action": "start",
+            "dry_run": true,
+            "plan": {
+              "tool": "ai_interpolate"
+            }
+          }
+        }
+      }
+    },
+    {
+      "note": "cloud without opt-in refused",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 817,
+        "method": "tools/call",
+        "params": {
+          "name": "ai_interpolate",
+          "arguments": {
+            "action": "start",
+            "clip_id": "$capture:clip_id",
+            "factor": 2,
+            "backend": "cloud"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true,
+          "content": [
+            {
+              "type": "text",
+              "text": "$contains:allow_cloud"
+            }
+          ],
+          "structuredContent": {
+            "code": "cloud_opt_in_required"
+          }
+        }
+      }
+    },
+    {
+      "note": "start no_backend honest",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 818,
+        "method": "tools/call",
+        "params": {
+          "name": "ai_interpolate",
+          "arguments": {
+            "action": "start",
+            "clip_id": "$capture:clip_id",
+            "factor": 2
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true,
+          "content": [
+            {
+              "type": "text",
+              "text": "$contains:backend"
+            }
+          ],
+          "structuredContent": {
+            "backends": "$type:array",
+            "code": "no_backend"
+          }
+        }
+      }
+    },
+    {
+      "note": "status unknown job teaches",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 820,
+        "method": "tools/call",
+        "params": {
+          "name": "ai_interpolate",
+          "arguments": {
+            "action": "status",
+            "job_id": "job:00000000-0000-4000-8000-000000000000"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true,
+          "content": [
+            {
+              "type": "text",
+              "text": "$contains:job"
+            }
+          ]
+        }
+      }
+    }
+  ]
+}
