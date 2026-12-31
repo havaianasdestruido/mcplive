@@ -125,5 +125,4 @@ frei0r_vectorscope.xml
 frei0r_vertigo.xml
 frei0r_vignette.xml
 frei0r_whirlpinch0r.xml
-mask_start_frei0r_alphaspot.xml
 DESTINATION ${KDE_INSTALL_DATADIR}${DATA_INSTALL_PREFIX}/effects)

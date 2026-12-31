@@ -30,7 +30,7 @@
     <effect LC_NUMERIC="C" tag="frei0r.alpha0ps" id="frei0r.alpha0ps" version="0.3">
         <name>Alpha Operations (SUPERSEDED)</name>
         <description><![CDATA[Display and manipulation of the alpha channel.<br>
-        This effect has been replaced by <em>frei0r.alphaops_alphaops</em>.]]></description>
+        This effect has been replaced by <em>frei0r.alpha0ps_alpha0ps</em>.]]></description>
         <author>Marko Cebokli</author>
         <parameter type="list" name="Display" default="0" paramlist="0;0.21;0.36;0.5;0.64;0.79;1">
             <name>Display</name>

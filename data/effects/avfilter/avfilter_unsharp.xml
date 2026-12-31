@@ -1,6 +1,6 @@
 <?xml version="1.0"?>
 <!DOCTYPE kpartgui>
-<effect xmlns="https://www.kdenlive.org" tag="avfilter.unsharp">
+<effect xmlns="https://www.kdenlive.org" tag="avfilter.unsharp" id="avfilter.unsharp">
 <!-- ffmpeg documentation says range for matrix settings is 3-23 but the max value can only be 13 -->
     <name>Sharp/Unsharp</name>
     <description>Sharpen or unsharpen/blur your video</description>
@@ -13,7 +13,7 @@
         <name>Luma vertical matrix</name>
         <comment><![CDATA[Set the luma matrix vertical size]]></comment>
     </parameter>
-    <parameter type="constant" name="av.la" max="5" min="-2" default="0" decimals="2">
+    <parameter type="constant" name="av.la" max="5" min="-2" default="1" decimals="2">
         <name>Luma strength</name>
         <comment><![CDATA[Set the luma effect strength.<br>
             Reasonable values are between -1.5 and 1.5. Negative values will blur the input video, while positive values will sharpen it, a value of 0 will disable the effect. ]]></comment>

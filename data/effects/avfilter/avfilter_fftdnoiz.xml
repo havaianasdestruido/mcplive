@@ -9,7 +9,7 @@
        	<comment><![CDATA[Set the noise sigma constant.<br>
        	This sets denoising strength. Using very high sigma with low overlap may give blocking artifacts.]]></comment>
     </parameter>
-    <parameter type="constant" name="av.amount" default="1" min="0" max="100" factor="100" decimals="1" suffix="%">
+    <parameter type="constant" name="av.amount" default="1" min="1" max="100" factor="100" decimals="1" suffix="%">
         <name>Amount</name>
        	<comment><![CDATA[Set the amount of denoising.<br>
        	By default all detected noise is reduced.]]></comment>

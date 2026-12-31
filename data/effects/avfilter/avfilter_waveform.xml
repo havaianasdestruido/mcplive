@@ -16,7 +16,7 @@
        	<comment><![CDATA[Smaller values are useful to find out how many values<br>
        	of the same luminance are distributed across input rows/columns]]></comment>
     </parameter>
-    <parameter type="bool" name="av.r" default="0                ">
+    <parameter type="bool" name="av.r" default="0">
         <name>Mirror</name>
        	<comment><![CDATA[In mirrored mode, higher values will be represented<br>
        	on the left side for <em>row</em> mode and at the top for <em>column</em> mode.]]></comment>
@@ -82,6 +82,6 @@
     <parameter type="list" name="av.input" default="first" paramlist="first;all">
         <name>Input Format</name>
        	<comment><![CDATA[Set input formats for filter to pick from]]></comment>
-        <paramlistdisplay>First available, All</paramlistdisplay>
+        <paramlistdisplay>First available,All</paramlistdisplay>
     </parameter>
 </effect>

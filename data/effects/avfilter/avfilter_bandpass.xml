@@ -10,11 +10,11 @@
     <parameter type="bool" name="av.csg" default="0">
         <name>Constant Skirt Gain</name>
     </parameter>
-    <parameter type="list" name="av.t" default="h" paramlist="h;q;o;s;k">
+    <parameter type="list" name="av.t" default="q" paramlist="h;q;o;s;k">
         <name>Method</name>
         <paramlistdisplay>Hz,Q-Factor,Octave,Slope,kHz</paramlistdisplay>
     </parameter>
-    <parameter type="constant" name="av.w" default="0.5" min="1" max="9999" decimals="1">
+    <parameter type="constant" name="av.w" default="0.5" min="0" max="9999" decimals="1">
         <name>Filter-width</name>
     </parameter>
     <parameter type="constant" name="av.m" default="1" min="0" max="1" decimals="2">

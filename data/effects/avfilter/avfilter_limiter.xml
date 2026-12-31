@@ -4,11 +4,11 @@
     <name>Limiter</name>
     <description>Limits the pixel components values to the specified range [min, max]</description>
     <author>libavfilter</author>
-    <parameter type="constant" name="av.min" default="0" min="0" max="255" factor="1">
+    <parameter type="constant" name="av.min" default="0" min="0" max="65535" factor="1">
         <name>Min</name>
         <comment>The Min value has not to be higher than the Max value</comment>
     </parameter>
-    <parameter type="constant" name="av.max" default="65535" min="0" max="255" factor="1">
+    <parameter type="constant" name="av.max" default="65535" min="0" max="65535" factor="1">
         <name>Max</name>
         <comment>The Max value has not to be lower than the Min value</comment>
     </parameter>

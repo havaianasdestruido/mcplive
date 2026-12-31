@@ -13,7 +13,7 @@
         <comment>Amount of gain in delayed signal into right and vice versa.
 Gives a delay effect of left signal in right output and vice versa which gives widening effect.</comment>
     </parameter>
-    <parameter type="constant" name="av.crossfeed" default="0.3" min="0" max="25" decimals="2">
+    <parameter type="constant" name="av.crossfeed" default="0.3" min="0" max="0.8" decimals="2">
         <name>Cross feed</name>
         <comment>Cross feed of left into right with inverted phase. This helps in suppressing the mono.
 If the value is 1 it will cancel all the signal common to both channels. </comment>

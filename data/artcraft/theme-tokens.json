@@ -1,0 +1,43 @@
+{
+ "schema": 1,
+ "name": "MCPLive Craft",
+ "note": "Original tokens evoking a craft-suite feel; no proprietary assets, names or artwork copied.",
+ "color": {
+  "bg": "#17191d",
+  "surface": "#202329",
+  "surface-raised": "#282c34",
+  "text": "#eceef2",
+  "muted": "#9aa3b2",
+  "accent": "#4da3ff",
+  "accent-2": "#ffb454",
+  "danger": "#ff6b6b",
+  "ok": "#51cf8a",
+  "border": "#343a45",
+  "accent-ink": "#0b1220",
+  "on-accent": "#0b1220"
+ },
+ "radius": {
+  "sm": 6,
+  "md": 10,
+  "lg": 14
+ },
+ "spacing": [
+  4,
+  8,
+  12,
+  16,
+  24,
+  32
+ ],
+ "type": {
+  "family": "Inter, Noto Sans, sans-serif",
+  "scale": [
+   12,
+   13,
+   15,
+   18,
+   24,
+   32
+  ]
+ }
+}

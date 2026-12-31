@@ -12,11 +12,11 @@
         <name>Y Offset</name>
     	<comment><![CDATA[Distance from the top edge in pixel]]></comment>
     </parameter>
-    <parameter type="animated" name="av.w" default="0" min="0" max="%width" factor="1">
+    <parameter type="animated" name="av.w" default="100" min="0" max="%width" factor="1">
         <name>Width</name>
     	<comment><![CDATA[Distance between vertical lines in pixel]]></comment>
     </parameter>
-    <parameter type="animated" name="av.h" default="0" min="0" max="%height" factor="1">
+    <parameter type="animated" name="av.h" default="100" min="0" max="%height" factor="1">
         <name>Height</name>
     	<comment><![CDATA[Distance between horizontal lines in pixel]]></comment>
     </parameter>

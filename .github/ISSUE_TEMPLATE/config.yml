@@ -1,0 +1,10 @@
+# SPDX-FileCopyrightText: 2026 mcplive contributors
+# SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
+blank_issues_enabled: false
+contact_links:
+  - name: Segurança (não abra issue pública)
+    url: https://github.com/havaianasdestruido/mcplive/blob/master/dev-docs/mcp/security.md
+    about: Leia o modelo de segurança antes; vulnerabilidade vai por canal privado com o mantenedor.
+  - name: Documentação MCP
+    url: https://github.com/havaianasdestruido/mcplive/blob/master/dev-docs/mcp/quickstart.md
+    about: Quickstart e referência de tools — talvez já responda.

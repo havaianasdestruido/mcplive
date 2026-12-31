@@ -1,0 +1,16 @@
+[Desktop Entry]
+Type=Application
+Name=MCPLive
+GenericName=Video Editor
+Comment=Video editor with native MCP and ArtCraft suite integration
+Exec=mcplive %F
+Icon=mcplive-craft
+Terminal=false
+StartupWMClass=kdenlive
+Categories=Qt;KDE;AudioVideo;AudioVideoEditing;
+Keywords=editing;video;audio;mlt;mcp;artcraft;
+MimeType=application/x-kdenlive;application/vnd.mlt+xml;
+# Not installed to APPDIR: ultimate.quack.mcplive.desktop is the canonical
+# entry (matches setDesktopFileName); this file is the ArtCraft launcher
+# payload. Installing both would duplicate the menu entry.
+NoDisplay=true

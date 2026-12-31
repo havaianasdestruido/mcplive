@@ -5,13 +5,13 @@
     <description>Apply Haas effect to audio.
 Note that this makes most sense to apply on mono signals. With this filter applied to mono signals it give some directionality and stretches its stereo image.</description>
     <author>libavfilter</author>
-    <parameter type="constant" name="av.level_in" default="1" min="0.015" max="64" decimals="3">
+    <parameter type="constant" name="av.level_in" default="1" min="0.015625" max="64" decimals="3">
         <name>Level in</name>
     </parameter>
-    <parameter type="constant" name="av.level_out" default="1" min="0.015" max="64" decimals="3">
+    <parameter type="constant" name="av.level_out" default="1" min="0.015625" max="64" decimals="3">
         <name>Level out</name>
     </parameter>
-    <parameter type="constant" name="av.side_gain" default="1" min="0.015" max="64" decimals="3">
+    <parameter type="constant" name="av.side_gain" default="1" min="0.015625" max="64" decimals="3">
         <name>Side gain</name>
     </parameter>
     <parameter type="list" name="av.middle_source" default="left" paramlist="left;right;mid;side">
@@ -27,7 +27,7 @@ Note that this makes most sense to apply on mono signals. With this filter appli
     <parameter type="constant" name="av.left_balance" default="-1" min="-1" max="1" decimals="3">
         <name>Left balance</name>
     </parameter>
-    <parameter type="constant" name="av.left_gain" default="1" min="0.015" max="64" decimals="3">
+    <parameter type="constant" name="av.left_gain" default="1" min="0.015625" max="64" decimals="3">
         <name>Left Gain</name>
     </parameter>
     <parameter type="bool" name="av.left_phase" default="0">
@@ -39,7 +39,7 @@ Note that this makes most sense to apply on mono signals. With this filter appli
     <parameter type="constant" name="av.right_balance" default="1" min="-1" max="1" decimals="3">
         <name>Right balance</name>
     </parameter>
-    <parameter type="constant" name="av.right_gain" default="1" min="0.015" max="64" decimals="3">
+    <parameter type="constant" name="av.right_gain" default="1" min="0.015625" max="64" decimals="3">
         <name>Right Gain</name>
     </parameter>
     <parameter type="bool" name="av.right_phase" default="1">

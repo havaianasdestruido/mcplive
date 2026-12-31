@@ -97,7 +97,7 @@ SPDX-FileCopyrightText = "Marco Gittler"
 SPDX-License-Identifier = "CC0-1.0"
 
 [[annotations]]
-path = ["kdenlive.entitlements","data/Info.plist", "data/camcorderfilters.rc", "data/clipjobsettings.rc", "data/encodingprofiles.rc", "data/externalproxies.rc", "data/westley.xml", "data/scripts/automask/sammodelsinfo.rc"]
+path = ["kdenlive.entitlements","data/Info.plist", "data/camcorderfilters.rc", "data/clipjobsettings.rc", "data/encodingprofiles.rc", "data/externalproxies.rc", "data/ultimate.quack.mcplive-westley.xml", "data/scripts/automask/sammodelsinfo.rc"]
 precedence = "aggregate"
 SPDX-FileCopyrightText = "Jean-Baptiste Mardelle"
 SPDX-License-Identifier = "CC0-1.0"
@@ -169,7 +169,7 @@ SPDX-FileCopyrightText = "Jean-Baptiste Mardelle, Juku Trump"
 SPDX-License-Identifier = "CC0-1.0"
 
 [[annotations]]
-path = "data/org.kde.kdenlive.**"
+path = ["data/org.kde.kdenlive.**", "data/ultimate.quack.mcplive.xml"]
 precedence = "aggregate"
 SPDX-FileCopyrightText = "Kdenlive translators"
 SPDX-License-Identifier = "GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL"
@@ -181,7 +181,7 @@ SPDX-FileCopyrightText = "Magic Lantern Project"
 SPDX-License-Identifier = "GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL"
 
 [[annotations]]
-path = "data/kdenlive**.notifyrc"
+path = "data/mcplive**.notifyrc"
 precedence = "aggregate"
 SPDX-FileCopyrightText = "Jean-Baptiste Mardelle, Kdenlive translators"
 SPDX-License-Identifier = "GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL"
@@ -259,7 +259,7 @@ SPDX-FileCopyrightText = "None"
 SPDX-License-Identifier = "CC0-1.0"
 
 [[annotations]]
-path = ["thumbnailer/mltpreview.json", "thumbnailer-deprecated/mltpreview.desktop"]
+path = ["thumbnailer/mcplivemltpreview.json", "thumbnailer-deprecated/mltpreview.desktop"]
 precedence = "aggregate"
 SPDX-FileCopyrightText = "Kdenlive translators"
 SPDX-License-Identifier = "GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL"

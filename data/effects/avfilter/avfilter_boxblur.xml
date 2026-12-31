@@ -8,7 +8,7 @@
         <name>Luma Radius</name>
         <comment>Radius of the luma blurring box</comment>
     </parameter>
-    <parameter type="constant" name="av.lp" max="100" min="0" default="0">
+    <parameter type="constant" name="av.lp" max="100" min="0" default="2">
         <name>Luma Power</name>
         <comment>How many times should the boxblur be applied to luma</comment>
     </parameter>
@@ -16,7 +16,7 @@
         <name>Chroma Radius</name>
         <comment>Radius of the chroma blurring box</comment>
     </parameter>
-    <parameter type="constant" name="av.cp" max="100" min="0" default="0">
+    <parameter type="constant" name="av.cp" max="100" min="0" default="2">
         <name>Chroma Power</name>
         <comment>How many times should the boxblur be applied to chroma</comment>
     </parameter>
@@ -24,7 +24,7 @@
         <name>Alpha Radius</name>
         <comment>Radius of the alpha blurring box</comment>
     </parameter>
-    <parameter type="constant" name="av.ap" max="100" min="0" default="0">
+    <parameter type="constant" name="av.ap" max="100" min="0" default="2">
         <name>Alpha Power</name>
         <comment>How many times should the boxblur be applied to alpha</comment>
     </parameter>

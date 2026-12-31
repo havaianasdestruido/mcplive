@@ -8,6 +8,14 @@
         <name>Filter coefficients</name>
         <paramlistdisplay>Simple,Complex</paramlistdisplay>
     </parameter>
+    <parameter type="list" name="av.mode" default="1" paramlist="0;1">
+        <name>Mode</name>
+        <paramlistdisplay>Send frame,Send field</paramlistdisplay>
+    </parameter>
+    <parameter type="list" name="av.parity" default="-1" paramlist="0;1;-1">
+        <name>Parity</name>
+        <paramlistdisplay>Top field first,Bottom field first,Auto</paramlistdisplay>
+    </parameter>
     <parameter type="list" name="av.deint" default="all" paramlist="all;interlaced">
         <name>Frames to deinterlace</name>
         <paramlistdisplay>Deinterlace all frames,Marked as interlaced only</paramlistdisplay>

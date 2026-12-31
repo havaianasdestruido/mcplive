@@ -18,7 +18,7 @@
         <comment><![CDATA[Blend percentage. 0.0 makes pixels either fully grey, or not grey at all.<br>
         Higher values result in more preserved color.]]></comment>
     </parameter>
-    <parameter type="bool" name="av.yuv" default="false">
+    <parameter type="bool" name="av.yuv" default="0">
         <name>YUV color</name>
         <comment><![CDATA[Select this if the clip has YUV data instead of RGB.]]></comment>
     </parameter>

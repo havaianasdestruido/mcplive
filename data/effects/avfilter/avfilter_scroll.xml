@@ -2,7 +2,7 @@
 <!DOCTYPE kpartgui>
 <effect xmlns="https://www.kdenlive.org" tag="avfilter.scroll" id="avfilter.scroll">
     <name>Scroll</name>
-    <description>Pick median pixel from certain rectangle defined by radius.</description>
+    <description>Scroll input video horizontally and/or vertically.</description>
     <author>libavfilter</author>
     <parameter type="animated" name="av.h" min="-1000" max="1000" default="0" factor="1000">
         <name>Horizontal Scrolling Speed</name>

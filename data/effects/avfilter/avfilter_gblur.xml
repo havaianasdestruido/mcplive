@@ -9,20 +9,20 @@
         <comment>Set number of steps for Gaussian approximation</comment>
         <paramlistdisplay>1,2,3,4,5,6</paramlistdisplay>
     </parameter>
-    <parameter type="list" name="av.planes" default="7" paramlist="0;1;2;3;4;5;6;7;8">
+    <parameter type="list" name="av.planes" default="7" paramlist="0;1;2;3;4;5;6;7;8;15">
         <name>Planes</name>
         <comment><![CDATA[Set which planes to filter.<br>
         By default all planes are filtered (YUV).]]></comment>
-        <paramlistdisplay>None,Y,U,YU,V,YV,UV,YUV,Alpha</paramlistdisplay>
+        <paramlistdisplay>None,Y,U,YU,V,YV,UV,YUV,Alpha,YUV+Alpha</paramlistdisplay>
     </parameter>
     <parameter type="animated" name="av.sigma" default="10" min="0" max="600" factor="1">
         <name>Sigma</name>
         <comment><![CDATA[Set sigma, the standard deviation of Gaussian blur.<br>
         Determines the strength of the horizontal blur. Default is 10.]]></comment>
     </parameter>
-    <parameter type="animated" name="av.sigmaV" default="10" min="0" max="600" factor="1">
+    <parameter type="animated" name="av.sigmaV" default="-1" min="-1" max="600" factor="1">
         <name>Vertical Sigma</name>
         <comment><![CDATA[Set vertical sigma.<br>
-        Determines the strength of the vertical blur. Default is 10.]]></comment>
+        Determines the strength of the vertical blur. Default -1 = same as Sigma.]]></comment>
     </parameter>
 </effect>

@@ -10,11 +10,11 @@
     <parameter type="constant" name="av.f" default="100" min="20" max="20000" suffix="Hz">
         <name>Central Frequency</name>
     </parameter>
-    <parameter type="list" name="av.t" default="h" paramlist="h;q;o;s;k">
+    <parameter type="list" name="av.t" default="q" paramlist="h;q;o;s;k">
         <name>Method</name>
         <paramlistdisplay>Hz,Q-Factor,Octave,Slope,kHz</paramlistdisplay>
     </parameter>
-    <parameter type="constant" name="av.w" default="0.5" min="1" max="9999" decimals="2">
+    <parameter type="constant" name="av.w" default="0.5" min="0" max="9999" decimals="2">
         <name>Filter-width</name>
     </parameter>
     <parameter type="list" name="av.p" default="2" paramlist="1;2">

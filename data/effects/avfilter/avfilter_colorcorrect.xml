@@ -19,8 +19,8 @@
     <parameter type="animated" name="av.saturation" default="1" min="-3" max="3" decimals="3">
         <name>Saturation</name>
     </parameter>
-    <parameter type="list" name="av.analyze" default="manual" paramlist="manual;average;minimax;median">
+    <parameter type="list" name="av.analyze" default="manual" paramlist="manual;average;minmax;median">
         <name>Analyze mode</name>
-        <paramlistdisplay>Manual,Average,Minimax,Median</paramlistdisplay>
+        <paramlistdisplay>Manual,Average,Minmax,Median</paramlistdisplay>
     </parameter>
 </effect>

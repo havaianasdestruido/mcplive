@@ -1,0 +1,32 @@
+# SPDX-FileCopyrightText: 2026 mcplive contributors
+# SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
+name: Feature / feedback de uso
+description: Pedido, ideia ou atrito usando o MCPLive com um agente
+title: "[feedback] "
+labels: ["feedback"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Feedback qualitativo é o que melhora o desenho das tools.
+        Não inclua conteúdo do seu projeto nem credenciais.
+  - type: dropdown
+    id: area
+    attributes:
+      label: "Área"
+      options: ["Tools MCP", "GUI ao vivo / multiagente", "Modelos de IA", "Scripts Python", "Mídia stock", "Exportação", "Marketplace", "Documentação", "Outra"]
+    validations: {required: true}
+  - type: input
+    id: tool
+    attributes: {label: "Tool envolvida (se houver)", placeholder: "ex.: timeline_edit"}
+  - type: textarea
+    id: story
+    attributes: {label: "O que você tentou fazer", description: "A tarefa real, não só a feature imaginada."}
+    validations: {required: true}
+  - type: textarea
+    id: friction
+    attributes: {label: "Onde travou / o que confundiu o agente ou você"}
+    validations: {required: true}
+  - type: textarea
+    id: workaround
+    attributes: {label: "Workaround atual (se houver)"}

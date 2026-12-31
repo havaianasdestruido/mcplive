@@ -35,7 +35,7 @@
         <name>Dithering mode</name>
         <paramlistdisplay>No dithering,Floyd-Steinberg dithering</paramlistdisplay>
     </parameter>
-    <parameter type="list" name="av.wpadapt" default="identity" paramlist="bradford;vonkries;identity">
+    <parameter type="list" name="av.wpadapt" default="bradford" paramlist="bradford;vonkries;identity">
         <name>Whitepoint adaptation mode</name>
         <paramlistdisplay>Bradford whitepoint adaptation,von Kries whitepoint adaptation,Identity whitepoint adaptation</paramlistdisplay>
     </parameter>

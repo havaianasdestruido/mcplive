@@ -16,6 +16,9 @@
     <parameter type="constant" name="av.stepw" default="1" min="1" max="50" decimals="0">
         <name>Horizontal step</name>
     </parameter>
+    <parameter type="constant" name="av.steph" default="1" min="1" max="50" decimals="0">
+        <name>Vertical step</name>
+    </parameter>
     <parameter type="constant" name="av.threy" default="200" min="1" max="200" decimals="0">
         <name>Y threshold</name>
     </parameter>
@@ -25,7 +28,7 @@
     <parameter type="constant" name="av.threv" default="200" min="1" max="200" decimals="0">
         <name>V threshold</name>
     </parameter>
-    <parameter type="list" name="av.distance" default="0" paramlist="manhattan;euclidean">
+    <parameter type="list" name="av.distance" default="manhattan" paramlist="manhattan;euclidean">
         <name>Distance</name>
         <paramlistdisplay>Manhattan,Euclidean</paramlistdisplay>
     </parameter>

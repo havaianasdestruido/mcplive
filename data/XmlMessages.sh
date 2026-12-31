@@ -3,13 +3,13 @@
 
 function get_files
 {
-    echo org.kde.kdenlive.xml
+    echo ultimate.quack.mcplive.xml
 }
 
 function po_for_file
 {
     case "$1" in
-       org.kde.kdenlive.xml)
+       ultimate.quack.mcplive.xml)
            echo kdenlive_xml_mimetypes.po
        ;;
     esac
@@ -18,7 +18,7 @@ function po_for_file
 function tags_for_file
 {
     case "$1" in
-       org.kde.kdenlive.xml)
+       ultimate.quack.mcplive.xml)
            echo comment
        ;;
     esac

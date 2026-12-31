@@ -1,5 +1,13 @@
 <?xml version="1.0"?>
 <!DOCTYPE kpartgui>
+<!-- Perf note (a27, measured 30/12/2026, see additions.md): do not
+     "optimize" this by swapping in avfilter.chromakey/hsvkey. At 1080p
+     the libavfilter keyers measured several times MORE expensive per
+     frame than an RGBA keying pass (scalar per-pixel distance), and
+     avfilter.chromakey is already excluded upstream ("not working /
+     heavy" in data/excluded_effects.txt). This legacy MLT filter stays
+     the cheap default; avfilter.hsvkey is a quality/semantics choice,
+     not a performance one. -->
 <effect xmlns="https://www.kdenlive.org" tag="chroma" id="chroma">
     <name>Chroma Key: Basic</name>
     <description>Make selected color transparent</description>

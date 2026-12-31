@@ -1,5 +1,5 @@
 {
-    "id": "org.kde.kdenlive",
+    "id": "ultimate.quack.mcplive",
     "default-branch": "master",
     "runtime": "org.kde.Platform",
     "runtime-version": "6.11",
@@ -75,7 +75,7 @@
         "*.cmake"
     ],
     "modules": [
-        "packaging/flatpak/org.kde.kdenlive-dependencies.json",
+        "packaging/flatpak/ultimate.quack.mcplive-dependencies.json",
         {
             "name": "kdenlive",
             "buildsystem": "cmake-ninja",

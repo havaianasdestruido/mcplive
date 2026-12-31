@@ -3,7 +3,7 @@
 <effect xmlns="https://www.kdenlive.org" LC_NUMERIC="C" tag="frei0r.alphaspot" id="frei0r.alphaspot">
     <name>Alpha Shapes (SUPERSEDED)</name>
     <description><![CDATA[Draws simple shapes into the alpha channel.<br>
-    This effect has been replaced by <em>frei0r.alphaops_alphaspot</em>.]]></description>
+    This effect has been replaced by <em>frei0r.alpha0ps_alphaspot</em>.]]></description>
     <author>Marko Cebokli</author>
     <parameter type="list" name="Shape" default="0" paramlist="0;0.38;0.62;1">
         <name>Shape</name>

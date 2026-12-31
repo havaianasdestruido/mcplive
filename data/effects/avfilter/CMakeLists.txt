@@ -26,6 +26,7 @@ avfilter_cas.xml
 avfilter_curves.xml
 avfilter_ciescope.xml
 avfilter_chromahold.xml
+avfilter_chromakey.xml
 avfilter_chromanr.xml
 avfilter_chromashift.xml
 avfilter_colorbalance.xml

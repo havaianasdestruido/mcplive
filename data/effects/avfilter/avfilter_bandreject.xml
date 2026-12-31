@@ -7,7 +7,7 @@
     <parameter type="constant" name="av.f" default="3000" min="20" max="20000" suffix="Hz">
         <name>Central Frequency</name>
     </parameter>
-    <parameter type="list" name="av.t" default="h" paramlist="h;q;o;s;k">
+    <parameter type="list" name="av.t" default="q" paramlist="h;q;o;s;k">
         <name>Method</name>
         <paramlistdisplay>Hz,Q-Factor,Octave,Slope,kHz</paramlistdisplay>
     </parameter>

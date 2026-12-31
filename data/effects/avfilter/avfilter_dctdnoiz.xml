@@ -7,7 +7,7 @@
     <parameter type="constant" name="av.s" default="0" max="999" min="0" decimals="3">
         <name>Sigma</name>
     </parameter>
-    <parameter type="constant" name="av.overlap" default="0" max="7" min="0" factor="1">
+    <parameter type="constant" name="av.overlap" default="-1" max="15" min="-1" factor="1">
         <name>Overlap</name>
     </parameter>
     <parameter type="switch" name="av.n" default="3" max="4" min="3">

@@ -8,7 +8,7 @@
         <name>Base Component</name>
         <paramlistdisplay>Red,Green,Blue,Alpha</paramlistdisplay>
     </parameter>
-    <parameter type="list" name="av.preset" default="0" paramlist="none;magma;inferno;plasma;viridis;turbo;cividis;range1;range2;shadows;highlights;solar;nominal;preferred;total;spectral;cool;heat;fiery;blues;green;helix">
+    <parameter type="list" name="av.preset" default="magma" paramlist="none;magma;inferno;plasma;viridis;turbo;cividis;range1;range2;shadows;highlights;solar;nominal;preferred;total;spectral;cool;heat;fiery;blues;green;helix">
         <name>Preset</name>
         <paramlistdisplay>None,Magma,Inferno,Plasma,Viridis,Turbo,Cividis,Range 1,Range 2,Shadows,Highlights,Solar,Nominal,Preferred,Total,Spectral,Cool,Heat,Fiery,Blues,Green,Helix</paramlistdisplay>
     </parameter>

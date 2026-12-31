@@ -1,0 +1,5 @@
+{"schema":1,"kind":"shared-template","name":"Suite starter","profile":{"width":1920,"height":1080,"fps":[25,1]},
+"tracks":[{"kind":"video","name":"V2 titles"},{"kind":"video","name":"V1"},{"kind":"audio","name":"A1"}],
+"placeholders":[{"slot":"title-art","app":"vectorcraft","format":"svg"},
+{"slot":"hero-still","app":"photocraft","format":"psd"},
+{"slot":"music","app":"soundcraft","format":"wav"}]}

@@ -40,7 +40,7 @@
     <parameter type="constant" name="counterclockwise" max="360" min="0" default="0" suffix="°" factor="1">
         <name>Counter Clockwise</name>
     </parameter>
-    <parameter type="constant" name="window_size" max="2048" min="640" default="2048" factor="2">
+    <parameter type="constant" name="window_size" max="2048" min="640" default="2048">
         <name>Window Size</name>
     </parameter>
 </effect>

@@ -27,13 +27,24 @@ install(FILES
 
   DESTINATION ${KDE_INSTALL_DATADIR}${DATA_INSTALL_PREFIX})
 
-install(FILES kdenlive.notifyrc DESTINATION ${KDE_INSTALL_KNOTIFYRCDIR})
+install(FILES mcplive.notifyrc DESTINATION ${KDE_INSTALL_KNOTIFYRCDIR})
 
 install(FILES profiles.xml DESTINATION ${KDE_INSTALL_DATADIR}${DATA_INSTALL_PREFIX}/export)
 install(FILES org.kde.kdenlive.appdata.xml DESTINATION ${KDE_INSTALL_METAINFODIR})
-install(FILES org.kde.kdenlive.desktop DESTINATION ${KDE_INSTALL_APPDIR})
+# Canonical entry: matches setDesktopFileName("ultimate.quack.mcplive") and
+# Exec=mcplive (the binary target). org.kde.kdenlive.desktop says
+# Exec=kdenlive, which does not exist in this fork.
+install(FILES ultimate.quack.mcplive.desktop DESTINATION ${KDE_INSTALL_APPDIR})
+install(FILES
+  artcraft/mcplive-craft.qss
+  artcraft/theme-tokens.json
+  artcraft/home.html
+  artcraft/mcplive-launcher.desktop
+  DESTINATION ${KDE_INSTALL_DATADIR}${DATA_INSTALL_PREFIX}/artcraft)
+install(FILES artcraft/icons/mcplive-craft.svg
+  DESTINATION ${KDE_INSTALL_ICONDIR}/hicolor/scalable/apps)
 
 find_package(SharedMimeInfo REQUIRED)
-install(FILES org.kde.kdenlive.xml westley.xml DESTINATION ${KDE_INSTALL_MIMEDIR})
+install(FILES ultimate.quack.mcplive.xml ultimate.quack.mcplive-westley.xml DESTINATION ${KDE_INSTALL_MIMEDIR})
 update_xdg_mimetypes(${KDE_INSTALL_MIMEDIR})
 

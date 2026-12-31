@@ -14,8 +14,8 @@
         <name>Modes</name>
         <paramlistdisplay>Wires,Colormix,Canny</paramlistdisplay>
     </parameter>
-    <parameter type="list" name="av.planes" default="7" paramlist="0;1;2;3;4;5;6;7;8">
+    <parameter type="list" name="av.planes" default="7" paramlist="0;1;2;3;4;5;6;7;8;16;32;63">
         <name>Planes</name>
-        <paramlistdisplay>None,Y,U,YU,V,YV,UV,YUV,Alpha</paramlistdisplay>
+        <paramlistdisplay>None,Y,U,YU,V,YV,UV,YUV,Red,Green,Blue,All</paramlistdisplay>
     </parameter>
 </effect>

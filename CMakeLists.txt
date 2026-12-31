@@ -28,6 +28,33 @@ add_feature_info(QCH ${BUILD_QCH} "Source code documentation in QCH format (for 
 option(BUILD_MCP "Build the native MCP (Model Context Protocol) server" ON)
 add_feature_info(MCP ${BUILD_MCP} "Native MCP (Model Context Protocol) server (--mcp)")
 
+# Compiler cache (ccache/sccache): makes incremental rebuilds, branch
+# switches and parallel agent build trees mostly cache hits. It only
+# wraps the compiler invocation; the produced binary is unchanged.
+# An explicitly configured CMAKE_CXX_COMPILER_LAUNCHER always wins, and
+# -DUSE_COMPILER_CACHE=OFF disables the auto-detection entirely.
+# Note for ccache + the kdenliveLib PCH (src/CMakeLists.txt): export
+# CCACHE_SLOPPINESS=pch_defines,time_macros so PCH-using TUs are cached
+# instead of always missing.
+option(USE_COMPILER_CACHE "Use ccache/sccache as compiler launcher when found" ON)
+if(USE_COMPILER_CACHE AND NOT CMAKE_CXX_COMPILER_LAUNCHER)
+    if(MSVC)
+        find_program(KDENLIVE_COMPILER_CACHE NAMES sccache ccache)
+    else()
+        find_program(KDENLIVE_COMPILER_CACHE NAMES ccache sccache)
+    endif()
+    if(KDENLIVE_COMPILER_CACHE)
+        set(CMAKE_C_COMPILER_LAUNCHER "${KDENLIVE_COMPILER_CACHE}")
+        set(CMAKE_CXX_COMPILER_LAUNCHER "${KDENLIVE_COMPILER_CACHE}")
+        message(STATUS "Compiler cache: ${KDENLIVE_COMPILER_CACHE} (disable with -DUSE_COMPILER_CACHE=OFF)")
+        if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+            # Required for ccache to hash/cache TUs that use a PCH;
+            # no effect on generated code.
+            add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-fpch-preprocess>)
+        endif()
+    endif()
+endif()
+
 # shall we use DBus?
 # enabled per default on Linux & BSD systems
 set(USE_DBUS_DEFAULT OFF)
@@ -69,12 +96,25 @@ include(ECMAddQch)
 include(ECMDeprecationSettings)
 include(ECMQmlModule)
 remove_definitions(-DQT_NO_CAST_FROM_ASCII) # Defined in KDECompilerSettings, but we don't want that yet
+if(WIN32)
+    # windows.h (included by main.cpp and a few lib sources, and pulled in
+    # transitively by Qt/MLT headers) must not define min/max macros: the
+    # MCP sources use std::min/std::max and plain min/max identifiers, which
+    # break if a unity/PCH translation unit sees windows.h first.
+    add_compile_definitions(NOMINMAX)
+endif()
 if(MSVC)
     # kdenliveLib.dir\Unity\unity_qmlcache_cxx.cxx : fatal error C1128: number of sections exceeded object file format limit: compile with /bigobj
-    set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} /bigobj")
+    # /utf-8: sources contain non-ASCII literals/comments (22 files under
+    # src/mcp alone); without it MSVC assumes the system codepage (C4819,
+    # mangled QStringLiteral text). Qt::Core usually propagates /utf-8, but
+    # do not rely on link-interface propagation for every target.
+    # add_compile_options instead of appending to the cached CMAKE_CXX_FLAGS,
+    # which duplicated the flags on every reconfigure.
+    add_compile_options(/bigobj /utf-8)
 else()
     # MLT uses variadic macros upstream and hence the build log gets spamed, so disable the warning
-    set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wno-variadic-macros")
+    add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-Wno-variadic-macros>)
 endif()
 
 # KDE Frameworks
@@ -107,6 +147,7 @@ find_package(KF${KF_MAJOR} ${KF_DEP_VERSION}
 
     OPTIONAL_COMPONENTS
     Crash
+    Wallet
 )
 
 ecm_set_disabled_deprecation_versions(
@@ -138,10 +179,11 @@ if(USE_DBUS)
     find_package(Qt${QT_MAJOR_VERSION} REQUIRED COMPONENTS DBus)
 endif()
 
-if(BUILD_MCP)
-    # Qt Network backs the MCP Streamable HTTP transport (src/mcp/transport).
-    find_package(Qt${QT_MAJOR_VERSION} REQUIRED COMPONENTS Network)
-endif()
+# Qt Network backs the MCP Streamable HTTP transport (src/mcp/transport)
+# and is linked unconditionally by kdenlive_render (renderer/CMakeLists.txt),
+# so find it regardless of BUILD_MCP instead of relying on the NetworkAuth
+# component creating the Qt::Network target transitively.
+find_package(Qt${QT_MAJOR_VERSION} REQUIRED COMPONENTS Network)
 add_definitions(-DQT_NO_CAST_TO_ASCII -DQT_NO_URL_CAST_FROM_STRING)
 set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} ${Qt${QT_MAJOR_VERSION}Widgets_EXECUTABLE_COMPILE_FLAGS}")
 

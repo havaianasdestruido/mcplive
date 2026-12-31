@@ -1,0 +1,45 @@
+# SPDX-FileCopyrightText: 2026 mcplive contributors
+# SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
+name: Bug report
+description: Algo quebrou no MCPLive (GUI ou MCP)
+title: "[bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Obrigado pelo relato. **Não cole** token MCP, caminhos privados,
+        nem mídia/conteúdo do seu projeto. Se um log tiver caminho pessoal,
+        troque por `<projeto>` antes de enviar.
+  - type: input
+    id: version
+    attributes: {label: "Versão do MCPLive / commit", placeholder: "2.0.0 ou hash do commit"}
+    validations: {required: true}
+  - type: dropdown
+    id: os
+    attributes: {label: "Sistema", options: ["Linux", "Windows", "macOS"]}
+    validations: {required: true}
+  - type: dropdown
+    id: mode
+    attributes:
+      label: "Modo"
+      options: ["GUI sem MCP", "GUI ao vivo (bridge)", "Headless stdio", "Headless HTTP", "Render/export"]
+    validations: {required: true}
+  - type: input
+    id: client
+    attributes: {label: "Cliente MCP (se aplicável)", placeholder: "nome e versão do cliente"}
+  - type: textarea
+    id: steps
+    attributes: {label: "Passos para reproduzir", description: "Mínimo reproduzível; chamada de tool sem dados pessoais ajuda muito."}
+    validations: {required: true}
+  - type: textarea
+    id: expected
+    attributes: {label: "Esperado x obtido"}
+    validations: {required: true}
+  - type: checkboxes
+    id: upstream
+    attributes:
+      label: "Compatibilidade"
+      options:
+        - label: "O projeto abre no Kdenlive upstream da mesma versão"
+        - label: "Testei sem MCP e o bug some (ou não se aplica)"

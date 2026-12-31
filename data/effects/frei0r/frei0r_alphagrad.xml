@@ -3,7 +3,7 @@
 <effect xmlns="https://www.kdenlive.org" LC_NUMERIC="C" tag="frei0r.alphagrad" id="frei0r.alphagrad">
     <name>Alpha Gradient (SUPERSEDED)</name>
     <description><![CDATA[Fill the alpha channel with a specified gradient.<br>
-    This effect has been replaced by frei0r.alphaops_alphagrad.]]></description>
+    This effect has been replaced by frei0r.alpha0ps_alphagrad.]]></description>
     <author>Marko Cebokli</author>
     <parameter type="animated" name="Position" default="0.5" min="0" max="%height" factor="%height">
         <name>Position</name>

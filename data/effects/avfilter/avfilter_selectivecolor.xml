@@ -9,30 +9,30 @@
         <paramlistdisplay>Absolute,Relative</paramlistdisplay>
     </parameter>
     <parameter type="constant" name="av.reds" default="0" min="-1" max="1" decimals="3">
-        <name>Reds</name>
+        <name>Reds (cyan only)</name>
     </parameter>
     <parameter type="constant" name="av.yellows" default="0" min="-1" max="1" decimals="3">
-        <name>Yellows</name>
+        <name>Yellows (cyan only)</name>
     </parameter>
     <parameter type="constant" name="av.greens" default="0" min="-1" max="1" decimals="3">
-        <name>Greens</name>
+        <name>Greens (cyan only)</name>
     </parameter>
     <parameter type="constant" name="av.cyans" default="0" min="-1" max="1" decimals="3">
-        <name>Cyans</name>
+        <name>Cyans (cyan only)</name>
     </parameter>
     <parameter type="constant" name="av.blues" default="0" min="-1" max="1" decimals="3">
-        <name>Blues</name>
+        <name>Blues (cyan only)</name>
     </parameter>
     <parameter type="constant" name="av.magentas" default="0" min="-1" max="1" decimals="3">
-        <name>Magentas</name>
+        <name>Magentas (cyan only)</name>
     </parameter>
     <parameter type="constant" name="av.whites" default="0" min="-1" max="1" decimals="3">
-        <name>Whites</name>
+        <name>Whites (cyan only)</name>
     </parameter>
     <parameter type="constant" name="av.neutrals" default="0" min="-1" max="1" decimals="3">
-        <name>Neutrals</name>
+        <name>Neutrals (cyan only)</name>
     </parameter>
     <parameter type="constant" name="av.blacks" default="0" min="-1" max="1" decimals="3">
-        <name>Blacks</name>
+        <name>Blacks (cyan only)</name>
     </parameter>
 </effect>

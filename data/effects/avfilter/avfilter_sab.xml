@@ -16,7 +16,7 @@
     <parameter type="constant" name="av.cr" max="4" min="-0.9" default="-0.9">
         <name>Chroma Radius</name>
     </parameter>
-    <parameter type="constant" name="av.cpfr" max="2" min="0.1" default="1" decimals="2">
+    <parameter type="constant" name="av.cpfr" max="2" min="-0.9" default="-0.9" decimals="2">
         <name>Chroma pre-filter radius</name>
     </parameter>
     <parameter type="constant" name="av.cs" max="100" min="-0.9" default="-0.9">

@@ -413,6 +413,70 @@ Estimativas em semanas de uma pessoa focada (com ajuda de agentes, menos; são o
 - [ ] Vídeo-desafio muito difícil apresentando o mcplive: o teto do que as tools conseguem — se algo faltar, implementar no fork (mantendo compatibilidade do arquivo com upstream).
 - **Aceite:** MP4 + `.kdenlive` upstream-compatível; relatório do que precisou ser criado no código pra viabilizar.
 
+### Fase 11 — MCPLive como app próprio, lado a lado com o Kdenlive (pedido do Pato, 29/12/2026 — só anotado, não começar sem ele mandar)
+- [ ] Transformar o fork em outro app instalável **ao mesmo tempo** que o Kdenlive upstream, sem conflito: nome do app/pacote **MCPLive**, identificador de pacote `ultimate.quack.mcplive` (ou derivado dele — Flatpak app-id, Android-style reverse-DNS onde couber, bundle id macOS, AppUserModelID/registro Windows).
+- [ ] Renomear o que precisa pra coexistência de verdade: binário `mcplive`, `.desktop`/appdata, ícone, diretórios de config/cache/dados próprios (não compartilhar settings com o upstream), MIME/associação de arquivo sem roubar a do Kdenlive (`.kdenlive` continua abrindo nos dois), socket de render/discovery MCP sem colisão, título/janela/about como MCPLive.
+- [ ] **Logo:** a logo do Kdenlive com **hue rotate de +20°** (mesma arte, matiz girada) em todos os tamanhos/formatos do empacotamento (ícone do app, about, splash se houver, favicon/docs).
+- [ ] Empacotamento da Fase 7 (AppImage/Flatpak/Windows/macOS) refeito com a identidade nova; provar instalação lado a lado com o Kdenlive oficial na mesma máquina e projeto `.kdenlive` abrindo nos dois.
+- **Aceite:** MCPLive e Kdenlive instalados juntos, cada um com sua config/logo, vídeo-prova das Fases 8–10 abrindo nos dois. Revisita a decisão de branding da Fase 7 (`dev-docs/mcp/branding.md` recomendava manter `kdenlive` até release público — esta fase é esse momento).
+
+### Fase 12 — Windows e macOS de verdade (pedido do Pato, 29/12/2026 — só anotado)
+- [ ] Hoje só foi testado em Linux (container Arch). **Não há certeza de Windows/macOS**: compilar e rodar o aceite MCP nos dois (CI ou máquina real), incluindo o risco conhecido do stdio `--mcp` em exe GUI-subsystem no Windows e socket virando named pipe.
+- **Aceite:** harness + aceite headless verdes em Windows e macOS, ou lista honesta do que quebra.
+
+### Fase 13 — Exportação pelo MCP com paridade da interface (pedido do Pato, 29/12/2026; implementada na madrugada de 30/12/2026, sem commit — 16 agentes despachados, todos barrados por rate limit 429, coordenador implementou o núcleo)
+- [x] Render pelo MCP com as mesmas opções da tela de exportar: resolução/definição, fps, codec, bitrate/qualidade, formato, áudio, faixa/trecho, presets nomeados — tudo parametrizável pela tool `render`, com validação que ensina as opções.
+- **Aceite:** exportar o mesmo projeto pela GUI e pelo MCP com as mesmas opções e conferir ffprobe idêntico nos parâmetros.
+
+### Fase 14 — Downloads de modelos de IA e dependências Python (pedido do Pato, 29/12/2026 — só anotado)
+- [ ] O Kdenlive já tem modelos de IA embutidos (transcrição de voz→texto, síntese de voz etc.), mas o sistema de download deles é bugado, principalmente ao baixar dependências Python no Windows.
+- [ ] Auditar o fluxo atual (download, instalação de deps Python, cache, retomada, erro/retry, verificação de integridade) e arrumar: progresso honesto, retomada após falha, mensagens de erro que ensinam a correção, sem travar a GUI.
+- [ ] Expor estado/download dos modelos também via MCP (listar modelos, baixar, status), reusando jobs.
+- **Aceite:** baixar modelo de transcrição e deps Python do zero no Windows (e Linux/macOS) sem gambiarra manual; falha simulada retoma ou ensina o passo.
+
+### Fase 15 — Mais modelos de IA, tudo no MCP (pedido do Pato, 29/12/2026 — só anotado)
+- [ ] Levantar **tudo** que dá pra fazer com modelo de IA num editor de vídeo e adicionar os modelos que faltam, além dos que o Kdenlive já tem (transcrição, voz): candidatos a avaliar — legendas/tradução automática, dublagem/voice cloning, remoção de fundo (matting), upscale/restauração, estabilização, detecção de cena/objetos/rostos, remoção de silêncio por IA, separação de áudio (voz/música), denoise, colorização, interpolação de frames, geração de imagem/vídeo, busca semântica no bin.
+- [ ] **Tudo exposto no MCP**: listar modelos instalados/disponíveis, baixar (Fase 14), rodar como job com progresso/cancelamento, resultado como clip/legenda/efeito na timeline com undo.
+- [ ] Modelo local primeiro (privacidade/custo); nuvem só opt-in explícito, com custo avisado antes.
+- **Aceite:** cada modelo novo demonstrado via MCP num vídeo-prova; catálogo documentado com tamanho, licença e hardware mínimo.
+
+### Fase 16 — Benchmark de render + CI de regressão visual (pedido do Pato, 29/12/2026 — só anotado)
+- [ ] Vídeo de teste de **5 segundos** que concentra muita coisa (efeitos, transições, títulos, keyframes, áudio, composições) como projeto de referência versionado no repo.
+- [ ] Benchmark: renderizar esse projeto medindo tempo/fps/memória, comparável entre versões e máquinas.
+- [ ] CI (GitHub Actions): a cada PR, renderizar o vídeo de teste e **analisar todos os frames** contra os frames de referência da versão atual (golden frames), detectando diferença de renderização (diff perceptual com tolerância, relatório com frames divergentes).
+- [ ] PR que quebra a renderização falha no CI com evidência visual; atualizar a referência é ato explícito e revisado.
+- **Aceite:** CI rodando no fork, benchmark publicado por release, e um PR de teste com quebra proposital sendo barrado.
+
+### Fase 17 — Baixar mídia da internet e bibliotecas de stock (pedido do Pato, 29/12/2026 — só anotado)
+- [ ] Integração pra baixar coisas da internet direto pro bin: bibliotecas de vídeo/foto stock (Shutterstock e outras — Pexels, Pixabay etc.), com busca, preview, licença mostrada antes de baixar e crédito registrado no projeto.
+- [ ] Pesquisa de vídeos e fotos em buscadores (Google Vídeos/Fotos, Bing Vídeos/Fotos, Yahoo Vídeos/Fotos etc.) de dentro do editor e via MCP, respeitando termos de cada serviço e direitos autorais — baixar só o que a licença permite ou o usuário confirmar que tem direito.
+- [ ] Tudo via MCP também: buscar, listar resultados com thumbnail/licença, baixar pro bin como job com progresso.
+- **Aceite:** buscar um clipe stock, ver licença, baixar e inserir na timeline sem sair do editor nem do MCP.
+
+### Fase 18 — Scripts Python dentro do editor (pedido do Pato, 29/12/2026 — só anotado)
+- [ ] Scripts em Python rodando **dentro do próprio editor** (não só via MCP): o usuário clica ou pede, o script roda na timeline com undo.
+- [ ] Biblioteca de scripts prontos, cada um com **bastante parâmetro configurável e bastante documentação** (o que faz, cada parâmetro, exemplos): ex. cortar silêncios (limiar de detecção, corte seco vs. deixar um respiro/espaço antes/depois, duração mínima), ajustar enquadramento com modelo de IA detectando onde a pessoa está (seguir rosto, seguir mão), e muitos outros usando os modelos da Fase 15.
+- [ ] Scripts do usuário também: pasta de scripts, API Python documentada pro projeto/timeline/clips, erro com traceback legível sem derrubar o editor.
+- [ ] Os mesmos scripts chamáveis via MCP (parâmetros iguais), pra agente e humano usarem a mesma coisa.
+- **Aceite:** cortar silêncio e reenquadrar seguindo o rosto a partir de um clique no editor, com parâmetros ajustados na UI e documentação de cada um.
+
+### Fase 19 — Modo agêntico ao vivo na janela do editor (pedido do Pato, 29/12/2026 — só anotado)
+- [ ] Ao usar o MCP, opção de abrir a janela do MCPLive em **modo agêntico**: em vez de tudo pelo terminal, o editor abre e mostra as mudanças do agente **em tempo real**, animadas — clipe sendo cortado, movido, efeito entrando — como um cursor fantasma do agente trabalhando na timeline (referência: como Codex/Claude Code mostram o que estão fazendo).
+- [ ] O usuário pode mexer junto (editor continua editável), pausar/retomar o agente, ver o passo atual e o próximo, e desfazer qualquer passo.
+- [ ] Velocidade da animação configurável (tempo real, acelerado, instantâneo) e trilha/auditoria visual do que foi feito.
+- **Aceite:** agente edita via MCP com a janela aberta e cada mudança aparece animada na timeline, sem travar a edição manual.
+
+### Fase 20 — MCPLive 2.0: o lançamento (conceito do Bacon a pedido do Pato, 29/12/2026 — só anotado)
+A fase que junta tudo que veio antes e transforma o fork em produto: **o editor de vídeo feito pra humanos e agentes editarem juntos**.
+- [ ] **App próprio de verdade** (Fase 11): MCPLive `ultimate.quack.mcplive`, logo hue +20°, instalável lado a lado, releases assinados pra Linux/Windows/macOS (Fase 12) com atualização automática.
+- [ ] **Modo agêntico como centro** (Fase 19): janela viva com cursor do agente, vários agentes ao mesmo tempo em tracks/sequências diferentes com cores próprias, humano e agente editando juntos sem se atropelar (revisão/undo por autor).
+- [ ] **IA completa** (Fases 14–15): catálogo de modelos com download que funciona, tudo via MCP e via scripts Python no editor (Fase 18), com marketplace de scripts/modelos da comunidade (instalar com um clique, permissões declaradas).
+- [ ] **Mídia sem sair do editor** (Fase 17): stock, buscadores e bibliotecas com licença clara, direto pro bin.
+- [ ] **Exportação total** (Fase 13): paridade GUI×MCP, presets por plataforma (YouTube, Reels, TikTok) e render distribuído/fila.
+- [ ] **Qualidade provada** (Fase 16): benchmark público por release, CI de regressão visual barrando PR que quebra render, vídeos-prova das Fases 8–10 refeitos na 2.0.
+- [ ] **Ecossistema**: documentação completa (usuário, MCP, scripts, modelos), site do MCPLive, exemplos e templates, proposta upstream do que couber (Fase 7), canal de feedback e telemetria só opt-in.
+- **Aceite:** uma pessoa baixa o MCPLive 2.0 em qualquer sistema, instala ao lado do Kdenlive, pede pro agente montar um vídeo vendo ele trabalhar na janela, baixa um clipe stock e um modelo de legenda, exporta — sem abrir terminal e sem gambiarra.
+
 **Total estimado:** MVP editável (Fases 0–2) em ~6–9 semanas; "completo" da §1 em ~14–20 semanas de uma pessoa. O gargalo não é protocolo — é save headless, IDs, políticas não-interativas e a cauda longa de casos da timeline (mirror tracks, grupos, nesting, clips carregando).
 
 ---

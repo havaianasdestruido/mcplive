@@ -16,4 +16,11 @@
     <parameter type="fixed" name="av.d" default="90">
         <name>Duration</name>
     </parameter>
+    <parameter type="list" name="av.s" default="hd720" paramlist="sqcif;film;pal;ntsc;hd480;hd720;hd1080;2k;4k">
+        <name>Size</name>
+        <paramlistdisplay>128p,360p,PAL SD,NTSC SD,480p,720 HD,1080 Full HD,2K,4K</paramlistdisplay>
+    </parameter>
+    <parameter type="constant" name="av.fps" default="25" min="1" max="120">
+        <name>FPS</name>
+    </parameter>
 </effect>

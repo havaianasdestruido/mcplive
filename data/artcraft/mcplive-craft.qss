@@ -1,0 +1,18 @@
+/* MCPLive Craft theme (Phase 30) - original QSS from theme-tokens.json */
+QWidget { background:#17191d; color:#eceef2; font-family:"Inter","Noto Sans",sans-serif;
+          selection-background-color:#4da3ff; selection-color:#0b1220; }
+QWidget:disabled { color:#9aa3b2; }
+QPushButton { background:#282c34; border:1px solid #343a45; border-radius:10px; padding:6px 12px; }
+QPushButton:hover { border-color:#4da3ff; }
+QPushButton:focus { border-color:#4da3ff; background:#202329; }
+QPushButton:pressed { background:#4da3ff; color:#0b1220; }
+QPushButton:disabled { background:#202329; color:#9aa3b2; border-color:#343a45; }
+QLineEdit, QComboBox { background:#202329; border:1px solid #343a45; border-radius:6px; padding:4px 8px; }
+QLineEdit:focus, QComboBox:focus { border-color:#4da3ff; }
+QLineEdit:disabled, QComboBox:disabled { color:#9aa3b2; }
+QTabBar::tab { background:#202329; color:#9aa3b2; padding:6px 12px; }
+QTabBar::tab:selected { background:#17191d; color:#4da3ff; }
+QTabBar::tab:focus { color:#eceef2; }
+QToolTip { background:#282c34; color:#eceef2; border:1px solid #343a45; padding:4px 8px; }
+QMenu { background:#202329; color:#eceef2; border:1px solid #343a45; }
+QMenu::item:selected { background:#4da3ff; color:#0b1220; }

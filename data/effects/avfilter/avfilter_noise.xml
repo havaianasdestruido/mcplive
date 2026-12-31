@@ -10,13 +10,13 @@
     <parameter type="constant" name="av.alls" max="100" min="0" default="0">
         <name>Strength</name>
     </parameter>
-     <parameter type="list" name="av.allf" default="a" paramlist="a;p;t;u">
+     <parameter type="list" name="av.allf" default="a" paramlist="0;a;p;t;u;a+t;t+u;a+t+u">
         <name>Type</name>
         <comment><![CDATA[Available noise types:<ul><li>Averaged temporal noise (smoother)</li>
         <li>Mix random noise with a (semi)regular pattern</li>
         <li>Temporal noise (noise pattern changes between frames)</li>
         <li>Uniform noise (Gaussian otherwise)</li></ul>]]></comment>
-        <paramlistdisplay>Averaged temporal noise,Mix random noise,Temporal noise,Uniform noise</paramlistdisplay>
+        <paramlistdisplay>None,Averaged temporal noise,Mix random noise,Temporal noise,Uniform noise,Averaged+Temporal,Temporal+Uniform,Averaged+Temporal+Uniform</paramlistdisplay>
     </parameter>
     <parameter type="constant" name="av.c0_seed" max="123457" min="-1" default="-1">
         <name><![CDATA[<b><u>Component #0</u></b> Noise Seed]]></name>
@@ -24,13 +24,13 @@
    <parameter type="constant" name="av.c0s" max="100" min="0" default="0">
         <name> Strength</name>
     </parameter>
-    <parameter type="list" name="av.c0f" default="a" paramlist="a;p;t;u">
+    <parameter type="list" name="av.c0f" default="a" paramlist="0;a;p;t;u;a+t;t+u;a+t+u">
         <name>Type</name>
         <comment><![CDATA[Available noise types:<ul><li>Averaged temporal noise (smoother)</li>
         <li>Mix random noise with a (semi)regular pattern</li>
         <li>Temporal noise (noise pattern changes between frames)</li>
         <li>Uniform noise (Gaussian otherwise)</li></ul>]]></comment>
-        <paramlistdisplay>Averaged temporal noise,Mix random noise,Temporal noise,Uniform noise</paramlistdisplay>
+        <paramlistdisplay>None,Averaged temporal noise,Mix random noise,Temporal noise,Uniform noise,Averaged+Temporal,Temporal+Uniform,Averaged+Temporal+Uniform</paramlistdisplay>
     </parameter>
     <parameter type="constant" name="av.c1_seed" max="123457" min="-1" default="-1">
         <name><![CDATA[<b><u>Component #1</u></b> Noise Seed]]></name>
@@ -38,13 +38,13 @@
     <parameter type="constant" name="av.c1s" max="100" min="0" default="0">
         <name>Strength</name>
     </parameter>
-    <parameter type="list" name="av.c1f" default="a" paramlist="a;p;t;u">
+    <parameter type="list" name="av.c1f" default="a" paramlist="0;a;p;t;u;a+t;t+u;a+t+u">
         <name>Type</name>
         <comment><![CDATA[Available noise types:<ul><li>Averaged temporal noise (smoother)</li>
         <li>Mix random noise with a (semi)regular pattern</li>
         <li>Temporal noise (noise pattern changes between frames)</li>
         <li>Uniform noise (Gaussian otherwise)</li></ul>]]></comment>
-        <paramlistdisplay>Averaged temporal noise,Mix random noise,Temporal noise,Uniform noise</paramlistdisplay>
+        <paramlistdisplay>None,Averaged temporal noise,Mix random noise,Temporal noise,Uniform noise,Averaged+Temporal,Temporal+Uniform,Averaged+Temporal+Uniform</paramlistdisplay>
     </parameter>
     <parameter type="constant" name="av.c2_seed" max="123457" min="-1" default="-1">
         <name><![CDATA[<b><u>Component #2</u></b> Noise Seed]]></name>
@@ -52,13 +52,13 @@
     <parameter type="constant" name="av.c2s" max="100" min="0" default="0">
         <name>Strength</name>
     </parameter>
-    <parameter type="list" name="av.c2f" default="a" paramlist="a;p;t;u">
+    <parameter type="list" name="av.c2f" default="a" paramlist="0;a;p;t;u;a+t;t+u;a+t+u">
         <name>Type</name>
         <comment><![CDATA[Available noise types:<ul><li>Averaged temporal noise (smoother)</li>
         <li>Mix random noise with a (semi)regular pattern</li>
         <li>Temporal noise (noise pattern changes between frames)</li>
         <li>Uniform noise (Gaussian otherwise)</li></ul>]]></comment>
-        <paramlistdisplay>Averaged temporal noise,Mix random noise,Temporal noise,Uniform noise</paramlistdisplay>
+        <paramlistdisplay>None,Averaged temporal noise,Mix random noise,Temporal noise,Uniform noise,Averaged+Temporal,Temporal+Uniform,Averaged+Temporal+Uniform</paramlistdisplay>
     </parameter>
     <parameter type="constant" name="av.c3_seed" max="123457" min="-1" default="-1">
         <name><![CDATA[<b><u>Component #3</u></b> Noise Seed]]></name>
@@ -66,12 +66,12 @@
     <parameter type="constant" name="av.c3s" max="100" min="0" default="0">
         <name>Strength</name>
     </parameter>
-    <parameter type="list" name="av.c3f" default="a" paramlist="a;p;t;u">
+    <parameter type="list" name="av.c3f" default="a" paramlist="0;a;p;t;u;a+t;t+u;a+t+u">
         <name>Type</name>
         <comment><![CDATA[Available noise types:<ul><li>Averaged temporal noise (smoother)</li>
         <li>Mix random noise with a (semi)regular pattern</li>
         <li>Temporal noise (noise pattern changes between frames)</li>
         <li>Uniform noise (Gaussian otherwise)</li></ul>]]></comment>
-        <paramlistdisplay>Averaged temporal noise,Mix random noise,Temporal noise,Uniform noise</paramlistdisplay>
+        <paramlistdisplay>None,Averaged temporal noise,Mix random noise,Temporal noise,Uniform noise,Averaged+Temporal,Temporal+Uniform,Averaged+Temporal+Uniform</paramlistdisplay>
     </parameter>
 </effect>

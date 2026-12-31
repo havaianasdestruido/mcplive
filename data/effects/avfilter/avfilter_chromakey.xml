@@ -1,0 +1,21 @@
+<?xml version="1.0"?>
+<!DOCTYPE kpartgui>
+<effect xmlns="https://www.kdenlive.org" tag="avfilter.chromakey" id="avfilter.chromakey">
+    <name>Chroma Key (FFmpeg)</name>
+    <description>Turns a certain color into transparency. Operates on YUV colors and replaces the alpha channel.</description>
+    <author>libavfilter</author>
+    <parameter type="fixedcolor" name="av.color" notintimeline="1" default="0x00ff00ff" alpha="0">
+        <name>Color key</name>
+    </parameter>
+    <parameter type="animated" name="av.similarity" min="0" max="100" default="10" factor="100" decimals="3" suffix="%">
+        <name>Similarity</name>
+        <comment>Measured: values below ~4% do not key even the exact key color; 10% keys pure green/blue.</comment>
+    </parameter>
+    <parameter type="animated" name="av.blend" min="0" max="100" default="10" factor="100" decimals="1" suffix="%">
+        <name>Blend</name>
+    </parameter>
+    <parameter type="bool" name="av.yuv" default="0">
+        <name>YUV color</name>
+        <comment>Select this if the color key is given in YUV instead of RGB.</comment>
+    </parameter>
+</effect>

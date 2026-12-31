@@ -16,7 +16,7 @@
         <name>Y Offset</name>
         <comment>The relative vertical position of the shadow</comment>
     </parameter>
-    <parameter type="color" name="color" default="#b4636363" alpha="1">
+    <parameter type="color" name="color" default="0x636363b4" alpha="1">
         <name>Color</name>
         <comment>The color of the shadow including alpha</comment>
     </parameter>

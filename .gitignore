@@ -23,3 +23,5 @@ compile_commands.json
 
 # Artefacts from running KDE CI locally
 kde-ci-reports/*
+__pycache__/
+*.pyc

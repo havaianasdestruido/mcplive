@@ -7,7 +7,7 @@
     <parameter type="constant" name="av.frames" default="30" min="2" max="512" factor="1">
         <name>Number of frames in cache</name>
     </parameter>
-    <parameter type="fixed" name="av.seed" default="-1">
+    <parameter type="constant" name="av.seed" default="-1" min="-1" max="2147483647">
         <name>Seed</name>
     </parameter>
 </effect>

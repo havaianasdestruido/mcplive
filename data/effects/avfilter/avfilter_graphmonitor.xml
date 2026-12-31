@@ -11,15 +11,15 @@
     <parameter type="constant" name="av.o" max="1" min="0" default="0.9" decimals="1">
         <name>Opacity</name>
     </parameter>
-    <parameter type="list" name="av.m" default="full" paramlist="compact;full">
+    <parameter type="list" name="av.m" default="full" paramlist="full;compact;nozero;noeof;nodisabled">
         <name>Mode</name>
-        <paramlistdisplay>Compact,Full</paramlistdisplay>
+        <paramlistdisplay>Full,Compact,No zero,No EOF,No disabled</paramlistdisplay>
     </parameter>
-    <parameter type="list" name="av.f" paramlist="queue;frame_count_in;frame_count_out;pts;time;timebase;format;size;rate">
+    <parameter type="list" name="av.f" default="all+queue" paramlist="all+queue;none;all;queue;frame_count_in;frame_count_out;frame_count_delta;pts;pts_delta;time;time_delta;timebase;format;size;rate;eof;sample_count_in;sample_count_out;sample_count_delta;disabled">
         <name>Flags</name>
-        <paramlistdisplay>Queue,Frame count In,Frame count Out,Pts,Time,Timebase,Format,Size,Rate</paramlistdisplay>
+        <paramlistdisplay>All+Queue,None,All,Queue,Frame count In,Frame count Out,Frame count Delta,Pts,Pts Delta,Time,Time Delta,Timebase,Format,Size,Rate,EOF,Sample count In,Sample count Out,Sample count Delta,Disabled</paramlistdisplay>
     </parameter>
-    <parameter type="constant" name="av.r" max="60" min="1" default="25" factor="1" suffix="frames">
-        <name>Video Ratio</name>
+    <parameter type="constant" name="av.r" max="60" min="1" default="25" factor="1" suffix="fps">
+        <name>Video Rate</name>
     </parameter>
 </effect>

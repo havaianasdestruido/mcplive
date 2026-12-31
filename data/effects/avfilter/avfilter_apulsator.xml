@@ -4,10 +4,10 @@
     <name>Pulsator</name>
     <description> Audio pulsator.</description>
     <author>libavfilter</author>
-    <parameter type="constant" name="av.level_in" default="1" min="0.015" max="64" decimals="3">
+    <parameter type="constant" name="av.level_in" default="1" min="0.015625" max="64" decimals="3">
         <name>Input gain</name>
     </parameter>
-    <parameter type="constant" name="av.level_out" default="1" min="0.015" max="64" decimals="3">
+    <parameter type="constant" name="av.level_out" default="1" min="0.015625" max="64" decimals="3">
         <name>Output gain</name>
     </parameter>
     <parameter type="list" name="av.mode" default="sine" paramlist="sine;triangle;square;sawup;sawdown">

@@ -20,4 +20,8 @@
         <name>Bypass</name>
         <comment>Leave frames unchanged</comment>
     </parameter>
+    <parameter type="animated" name="av.blend" min="0" max="1" default="1" decimals="2">
+        <name>Blend</name>
+        <comment>Set blending factor (0 always duplicates frames)</comment>
+    </parameter>
 </effect>

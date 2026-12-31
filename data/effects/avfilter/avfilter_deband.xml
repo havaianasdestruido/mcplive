@@ -29,7 +29,7 @@
         <comment><![CDATA[Banding detection range in pixels. Default is 16.<br>
         If positive, random number in range 0 to set value will be used. If negative, exact absolute value will be used. The range defines square of four pixels around current pixel.]]></comment>
     </parameter>
-    <parameter type="constant" name="av.d" default="360" max="360" min="-360" decimals="1" factor="57.2958" suffix="°">
+    <parameter type="constant" name="av.d" default="6.28318" max="360" min="-360" decimals="1" factor="57.2958" suffix="°">
         <name>Direction</name>
         <comment><![CDATA[Sets direction in degrees from which four pixel will be compared.<br>
         If positive, random direction from 0 to set direction will be picked. If negative, exact of absolute value will be picked. For example direction 0°, -180°, or -360° will pick only pixels on same row and -90° will pick only pixels on same column]]></comment>

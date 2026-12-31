@@ -10,10 +10,10 @@
     <parameter type="constant" name="av.out_gain" max="1" min="0" default="0.3" decimals="3">
         <name>Output Gain</name>
     </parameter>
-    <parameter type="constant" name="av.delays" max="90000" min="0" default="1000">
+    <parameter type="constant" name="av.delays" max="90000" min="1" default="1000">
         <name>Delay</name>
     </parameter>
-    <parameter type="constant" name="av.decays" max="1" min="0" default="0.5" decimals="2">
+    <parameter type="constant" name="av.decays" max="1" min="0.01" default="0.5" decimals="2">
         <name>Decay</name>
     </parameter>
 </effect>

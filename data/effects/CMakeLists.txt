@@ -13,6 +13,7 @@ audiowaveform.xml
 boxblur.xml
 box_blur.xml
 brightness.xml
+mcplive_motionblur.xml
 burningtv.xml
 channelcopy.xml
 copychannelstostereo.xml
@@ -48,7 +49,6 @@ luma.xml
 lumakey.xml
 lumaliftgaingamma.xml
 mask_start.xml
-mask_start_frei0r_alphaspot.xml
 mask_start_frei0r_select0r.xml
 mask_start_rotoscoping.xml
 mask_start_shape.xml

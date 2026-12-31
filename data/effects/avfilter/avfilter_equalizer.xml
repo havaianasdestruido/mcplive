@@ -23,9 +23,9 @@
     <parameter type="bool" name="av.n" default="0">
         <name>Normalize</name>
     </parameter>
-    <parameter type="list" name="av.a" default="di" paramlist="di;dii;tdii;latt;svf;zdf">
+    <parameter type="list" name="av.a" default="di" paramlist="di;dii;tdi;tdii;latt;svf;zdf">
         <name>Transform Type</name>
-        <paramlistdisplay>DI,DII,TDII,LATT,State Variable Filter (SVF),Zero Delay Filter (ZDF)</paramlistdisplay>
+        <paramlistdisplay>DI,DII,TDI,TDII,LATT,State Variable Filter (SVF),Zero Delay Filter (ZDF)</paramlistdisplay>
     </parameter>
     <parameter type="list" name="av.r" default="auto" paramlist="auto;s16;s32;f32;f64">
         <name>Filter Precision</name>

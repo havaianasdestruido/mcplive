@@ -27,9 +27,9 @@
         <name>Envelope</name>
         <paramlistdisplay>None,Instant,Peak,Peak+Instant</paramlistdisplay>
     </parameter>
-    <parameter type="list" name="av.g" default="color" paramlist="none;green;color">
+    <parameter type="list" name="av.g" default="color" paramlist="none;green;color;invert">
         <name>Graticule</name>
-        <paramlistdisplay>None,Green,Color</paramlistdisplay>
+        <paramlistdisplay>None,Green,Color,Invert</paramlistdisplay>
     </parameter>
     <parameter type="constant" name="av.o" default="0.75" min="0" max="1" decimals="2">
         <name>Graticule Opacity</name>

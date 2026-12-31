@@ -1,4 +1,4 @@
-# mcplive — Kdenlive with a native MCP server
+# MCPLive — Kdenlive with a native MCP server
 
 **mcplive** is a fork of [Kdenlive](https://kdenlive.org) that embeds a
 [Model Context Protocol](https://modelcontextprotocol.io) (MCP) server
