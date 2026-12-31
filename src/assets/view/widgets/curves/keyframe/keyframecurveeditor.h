@@ -12,6 +12,7 @@
 #include "assets/keyframes/model/keyframemodellist.hpp"
 #include "utils/colortools.h"
 #include <QMutex>
+#include <QPolygonF>
 #include <QWidget>
 
 /** @class KeyframeCurveEditor
@@ -80,6 +81,15 @@ private:
     double m_factor;
     double m_paddingfactor;
     BPoint::PointType m_currentPointType{BPoint::PointType::P};
+    // Cached interpolated curve: paintEvent used to call getInterpolatedValue
+    // once per pixel column on every repaint (i.e. every playback frame,
+    // although only the current-point colour depends on position).
+    QPolygonF m_curveCache;
+    int m_curveCacheWidth{-1};
+    int m_curveCacheHeight{-1};
+    int m_curveCacheDuration{-1};
+    int m_curveCacheOffset{-1};
+    bool m_curveCacheDirty{true};
     double m_grabOffsetX{0};
     double m_grabOffsetY{0};
     /** selected point before it was modified by dragging (at the time of the mouse press) */

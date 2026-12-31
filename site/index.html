@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<!--
+SPDX-FileCopyrightText: 2026 mcplive contributors
+SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
+-->
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MCPLive — o editor de vídeo para humanos e agentes</title>
+<meta name="description" content="MCPLive é um fork do Kdenlive com servidor MCP nativo: um agente de IA abre, edita, pré-visualiza e renderiza projetos reais, com o mesmo undo do editor.">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="hero">
+  <p class="eyebrow">Fork do Kdenlive · MCP nativo · Software livre (GPL)</p>
+  <h1>MCPLive</h1>
+  <p class="tagline">O editor de vídeo feito para humanos e agentes editarem juntos.</p>
+  <p class="lede">Nada de script externo mexendo em XML por fora: o servidor
+  <a href="https://modelcontextprotocol.io">Model Context Protocol</a> vive
+  dentro do editor. O agente abre o projeto, corta, aplica efeitos, olha um
+  frame de verdade, renderiza e valida a saída — e cada passo é um passo de
+  undo nomeado, que você desfaz com Ctrl+Z.</p>
+  <p class="cta">
+    <!-- TODO(release): apontar para a página de downloads da 2.0 quando
+         os binários assinados existirem (Fases 11–12). Não inventar URL. -->
+    <a class="btn" href="https://github.com/havaianasdestruido/mcplive">Código e releases no GitHub</a>
+    <a class="btn ghost" href="https://github.com/havaianasdestruido/mcplive/blob/master/dev-docs/mcp/quickstart.md">Quickstart em 5 minutos</a>
+  </p>
+  <p class="status"><strong>Estado honesto:</strong> o núcleo MCP (Fases 0–7)
+  está no repositório e o binário ainda se chama <code>kdenlive</code>. A
+  <strong>2.0</strong> — app próprio instalável lado a lado com o Kdenlive,
+  releases para Linux/Windows/macOS, modo agêntico ao vivo, catálogo de
+  modelos de IA, mídia stock e exportação total — é o lançamento em
+  preparação (Fase 20 do <code>PLAN.md</code>), não um download disponível hoje.</p>
+</header>
+
+<main>
+<section>
+  <h2>O que o agente ganha</h2>
+  <ul class="cards">
+    <li><h3>Tools tipadas, não cliques</h3>
+      <p>43 tools compostas (centenas de ações): projeto, bin, timeline,
+      efeitos, transições, keyframes, títulos, legendas, áudio, relink/proxy,
+      workflows como rough cut e remoção de silêncios, render assíncrono com
+      progresso e validação via ffprobe, OTIO e transcrição.</p></li>
+    <li><h3>Ele enxerga o que fez</h3>
+      <p><code>preview_frame</code> devolve uma imagem real do frame, além de
+      contact sheet, waveform e relatório de QC. Agente editando no escuro,
+      não.</p></li>
+    <li><h3>IDs estáveis e tempo exato</h3>
+      <p>IDs persistentes (<code>clip:…</code>, <code>track:…</code>,
+      <code>bin:…</code>) gravados no projeto, tempo em frames inteiros na
+      fps racional do projeto, <code>dry_run</code>,
+      <code>expected_revision</code> e rollback transacional.</p></li>
+    <li><h3>Seguro por padrão</h3>
+      <p>Na GUI o MCP nasce <strong>desligado</strong>. Modos
+      <code>read-only</code> / <code>edit</code> / <code>full</code>, pastas
+      permitidas para leitura/escrita, confirmação para ações destrutivas e
+      log de auditoria completo. HTTP só em loopback, com token. Sem escape
+      hatch de comando arbitrário.</p></li>
+    <li><h3>Protocolo dual-era</h3>
+      <p>MCP moderno <code>2026-07-28</code> e legacy <code>2025-11-25</code>
+      (aceita também <code>2025-06-18</code> / <code>2025-03-26</code>),
+      negociado por conexão.</p></li>
+    <li><h3>Arquivo compatível</h3>
+      <p>Projetos continuam abrindo no Kdenlive upstream. O que o fork adiciona
+      fora do MCP é registrado em <code>additions.md</code>, com o impacto de
+      compatibilidade de cada adição.</p></li>
+  </ul>
+</section>
+
+<section>
+  <h2>Três jeitos de conectar</h2>
+  <table>
+    <thead><tr><th>Modo</th><th>Comando</th><th>Quando</th></tr></thead>
+    <tbody>
+      <tr><td>Headless</td><td><code>kdenlive --mcp [projeto.kdenlive]</code></td>
+          <td>Lote, CI, agente sozinho</td></tr>
+      <tr><td>GUI ao vivo</td><td>ligar em Configurações → MCP; cliente roda
+          <code>kdenlive --mcp-bridge</code></td>
+          <td>Você vê a timeline mexer e desfaz com Ctrl+Z</td></tr>
+      <tr><td>HTTP</td><td><code>kdenlive --mcp-http=8765</code></td>
+          <td>Cliente HTTP em loopback, com token</td></tr>
+    </tbody>
+  </table>
+  <pre><code>{
+  "mcpServers": {
+    "mcplive": {
+      "command": "kdenlive",
+      "args": ["--mcp"],
+      "env": { "MCPLIVE_MCP_ROOTS": "/home/voce/videos" }
+    }
+  }
+}</code></pre>
+</section>
+
+<section>
+  <h2>Rumo à 2.0</h2>
+  <p>A Fase 20 junta as frentes anteriores num produto: app próprio
+  (<code>ultimate.quack.mcplive</code>) lado a lado com o Kdenlive, modo
+  agêntico como centro (cursor do agente na janela, vários agentes sem se
+  atropelar), catálogo de modelos de IA com download, scripts Python no
+  editor, mídia stock sem sair do bin, exportação com paridade GUI×MCP e
+  presets por plataforma, benchmark público por release e documentação
+  completa. O aceite é simples de enunciar e difícil de fingir: baixar,
+  instalar ao lado do Kdenlive, pedir o vídeo vendo o agente trabalhar,
+  baixar um clipe stock e um modelo de legenda, exportar — sem terminal e
+  sem gambiarra.</p>
+</section>
+</main>
+
+<footer>
+  <p>MCPLive é um fork comunitário do <a href="https://kdenlive.org">Kdenlive</a>
+  (projeto KDE), sem afiliação oficial. Licença GPL; código em
+  <a href="https://github.com/havaianasdestruido/mcplive">github.com/havaianasdestruido/mcplive</a>.</p>
+</footer>
+</body>
+</html>

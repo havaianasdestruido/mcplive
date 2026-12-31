@@ -134,8 +134,6 @@ void ListDependencyParamWidget::checkDependencies(const QString &val)
 
 void ListDependencyParamWidget::slotRefresh()
 {
-    const QSignalBlocker bk(m_list);
-    m_list->clear();
     QStringList names = m_model->data(m_index, AssetParameterModel::ListNamesRole).toStringList();
     QStringList values = m_model->data(m_index, AssetParameterModel::ListValuesRole).toStringList();
     QString value = m_model->data(m_index, AssetParameterModel::ValueRole).toString();
@@ -144,7 +142,16 @@ void ListDependencyParamWidget::slotRefresh()
         checkDependencies(value);
     }
     m_lastProcessedAlgo = value;
-    if (values.first() == QLatin1String("%lumaPaths")) {
+    if (m_cacheValid && names == m_cachedNames && values == m_cachedValues && value == m_cachedValue) {
+        return;
+    }
+    m_cachedNames = names;
+    m_cachedValues = values;
+    m_cachedValue = value;
+    m_cacheValid = true;
+    const QSignalBlocker bk(m_list);
+    m_list->clear();
+    if (!values.isEmpty() && values.first() == QLatin1String("%lumaPaths")) {
         // Special case: Luma files
         // Create thumbnails
         values = pCore->getLumasForProfile();

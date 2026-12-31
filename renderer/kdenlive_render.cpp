@@ -15,6 +15,7 @@
 #include <QDebug>
 #include <QDir>
 #include <QDomDocument>
+#include <QFileInfo>
 #include <QImageReader>
 #include <QTemporaryFile>
 #include <QUrl>
@@ -157,14 +158,24 @@ int main(int argc, char **argv)
             }
             fprintf(stderr, "START:%d \n", frame.toInt());
             QString fileName = QStringLiteral("%1.%2").arg(frame, extension);
-            if (baseFolder.exists(fileName)) {
-                // Don't overwrite an existing file
+            if (QFileInfo(baseFolder.absoluteFilePath(fileName)).size() > 0) {
+                // Don't overwrite an existing file. A zero-byte file is a
+                // truncated leftover, not a rendered chunk: fall through
+                // and render it again.
                 fprintf(stderr, "DONE:%d \n", frame.toInt());
                 continue;
             }
+            baseFolder.remove(fileName);
+            // Render to a temporary name and rename into place at the end,
+            // so an interrupted render (crash, full disk) never leaves a
+            // partial file under the final chunk name, where existence
+            // checks would treat it as rendered. The extension stays last
+            // so the avformat consumer still detects the format.
+            const QString tmpFileName = QStringLiteral("%1.tmp.%2").arg(frame, extension);
+            baseFolder.remove(tmpFileName);
             QScopedPointer<Mlt::Producer> playlst(prod.cut(frame.toInt(), frame.toInt() + chunkSize));
             QScopedPointer<Mlt::Consumer> cons(
-                new Mlt::Consumer(profile, QStringLiteral("avformat:%1").arg(baseFolder.absoluteFilePath(fileName)).toUtf8().constData()));
+                new Mlt::Consumer(profile, QStringLiteral("avformat:%1").arg(baseFolder.absoluteFilePath(tmpFileName)).toUtf8().constData()));
             for (const QString &param : std::as_const(consumerParams)) {
                 if (param.contains(QLatin1Char('='))) {
                     cons->set(param.section(QLatin1Char('='), 0, 0).toUtf8().constData(), param.section(QLatin1Char('='), 1).toUtf8().constData());
@@ -180,6 +191,17 @@ int main(int argc, char **argv)
             cons->run();
             cons->stop();
             cons->purge();
+            cons.reset();
+            if (QFileInfo(baseFolder.absoluteFilePath(tmpFileName)).size() <= 0 ||
+                !QFile::rename(baseFolder.absoluteFilePath(tmpFileName), baseFolder.absoluteFilePath(fileName))) {
+                // Nothing usable was written (e.g. full disk). Do not emit
+                // DONE: the caller would mark the chunk rendered and trust
+                // a missing/truncated file. Fail so it reports the error
+                // and keeps the chunk dirty.
+                fprintf(stderr, "ERROR writing preview chunk %s\n", qPrintable(baseFolder.absoluteFilePath(fileName)));
+                baseFolder.remove(tmpFileName);
+                return 1;
+            }
             fprintf(stderr, "DONE:%d \n", frame.toInt());
         }
         // Mlt::Factory::close();

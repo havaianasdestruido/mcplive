@@ -11,12 +11,18 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include <QPersistentModelIndex>
 
 #include <QObject>
+#include <QStringList>
+#include <QPair>
+#include <QPointer>
 #include <QVariant>
+#include <QVariantList>
 
 #include <memory>
+#include <unordered_map>
 
 class Monitor;
 class AssetParameterModel;
+class KeyframeModel;
 
 /** @class KeyframeMonitorHelper
     @brief This class helps manage effects that receive data from the monitor's qml overlay to translate
@@ -67,8 +73,37 @@ protected:
     bool m_active;
     SceneType::MonitorSceneType m_requestedSceneType{SceneType::MonitorSceneNone};
 
+private:
+    // Cache of the keyframe center points last sent to the monitor scene by
+    // refreshParams(). The centers only change when a keyframe value/type
+    // changes, but refreshParams() runs on every playback frame, so rebuilding
+    // (and re-sending, which repaints the QML canvas) is skipped while the
+    // fingerprint below is unchanged.
+    QStringList m_cachedRectData;
+    QVariantList m_cachedTypes;
+    bool m_cachedPointsSent{false};
+
+private:
+    // refreshParams() runs on every seek/playback frame, but the keyframe
+    // centers/types it sends to the monitor only change when keyframes change.
+    // Cache them per parameter index, invalidated by the keyframe model's
+    // change signals (see slotInvalidatePointsCache).
+    struct CachedPoints {
+        QPointer<KeyframeModel> model;
+        QVariantList points;
+        QVariantList types;
+    };
+    std::unordered_map<QPersistentModelIndex, CachedPoints> m_pointsCache;
+    // refreshParamsWhenReady(): single sceneChanged connection + pending pos,
+    // instead of one more never-disconnected lambda per call.
+    bool m_sceneWaitConnected{false};
+    bool m_hasPendingPos{false};
+    int m_pendingPos{0};
+
 private Q_SLOTS:
     virtual void slotUpdateFromMonitorData(const QVariantList &v);
+    void slotInvalidatePointsCache();
+    void slotInvalidatePointsCacheForData(const QModelIndex &topLeft, const QModelIndex &bottomRight, const QVector<int> &roles);
 
 public Q_SLOTS:
     /**

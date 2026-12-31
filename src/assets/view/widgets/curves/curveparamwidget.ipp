@@ -795,25 +795,11 @@ CurveParamWidget<KisCurveWidget>::CurveParamWidget(std::shared_ptr<AssetParamete
     slotRefresh();
     deleteIrrelevantItems();
 
-    // emit valueChanged for the currently active index; also refresh ghosts so
-    // other tabs see an up-to-date curve if the user edits this one then switches away
-    connect(m_edit, &KisCurveWidget::modified, [this]() {
-        Q_EMIT valueChanged(m_index, m_edit->toString(), true);
-        if (!m_tabIndexes.isEmpty()) {
-            const int activeTab = m_tabBar ? m_tabBar->currentIndex() : 0;
-            QList<QPair<KisCubicCurve, QColor>> ghosts;
-            for (int i = 0; i < m_tabIndexes.size(); ++i) {
-                if (i == activeTab) continue;
-                const QString val = m_model->data(m_tabIndexes.at(i), AssetParameterModel::ValueRole).toString();
-                if (isIdentityCurve(val)) continue;
-                KisCubicCurve curve;
-                curve.fromString(val);
-                const QColor color = (i < m_tabColors.size()) ? m_tabColors.at(i) : QColor();
-                ghosts.append({curve, color});
-            }
-            m_edit->setGhostCurves(ghosts);
-        }
-    });
+    // Emit valueChanged for the currently active index. Ghosts exclude the
+    // active channel, so they cannot change here; slotTabChanged() rebuilds
+    // them on switch. (Rebuilding + setGhostCurves() on every modified --
+    // i.e. every drag tick with direct update -- only forced extra repaints.)
+    connect(m_edit, &KisCurveWidget::modified, [this]() { Q_EMIT valueChanged(m_index, m_edit->toString(), true); });
 }
 
 template <> void CurveParamWidget<KisCurveWidget>::addAvCurveTab(const QModelIndex &index)

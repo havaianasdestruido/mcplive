@@ -41,4 +41,5 @@ private Q_SLOTS:
 
 private:
     std::unique_ptr<GeometryWidget> m_geom;
+    int m_lastSeekInRange{-1};
 };

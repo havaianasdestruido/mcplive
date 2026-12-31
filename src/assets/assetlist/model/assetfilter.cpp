@@ -9,7 +9,6 @@
 #include "abstractmodel/treeitem.hpp"
 #include "assettreemodel.hpp"
 #include "kdenlivesettings.h"
-#include <KLocalizedString>
 
 AssetFilter::AssetFilter(QObject *parent)
     : QSortFilterProxyModel(parent)
@@ -23,27 +22,43 @@ AssetFilter::AssetFilter(QObject *parent)
 
 void AssetFilter::setFilterName(bool enabled, const QString &pattern)
 {
+    if (enabled == m_name_enabled && pattern == m_name_value) {
+        // textChanged also fires for programmatic/no-op edits; a full
+        // refilter + view relayout for the same pattern is pure lag.
+        return;
+    }
     beginFilterChange();
     m_name_enabled = enabled;
     m_name_value = pattern;
+    // Case-folded once here; cached name/id are folded too, so the
+    // per-item contains() is case-sensitive (a28).
+    m_name_pattern = normalizeText(pattern).toCaseFolded();
     endFilterChange(QSortFilterProxyModel::Direction::Rows);
-    if (rowCount() > 1) {
-        sort(0);
-    }
+    // No sort(0) here: filtering never changes the relative order
+    // of the rows that remain, and re-sorting a few hundred rows
+    // with locale collation per keystroke was the search cost.
 }
 
 void AssetFilter::updateIncludeList()
 {
+    const bool enabled = KdenliveSettings::effectsFilter() && KdenliveSettings::enableAssetsIncludeList();
+    if (enabled == m_includeListEnabled) {
+        return;
+    }
     beginFilterChange();
-    m_includeListEnabled = KdenliveSettings::effectsFilter() && KdenliveSettings::enableAssetsIncludeList();
+    m_includeListEnabled = enabled;
     endFilterChange(QSortFilterProxyModel::Direction::Rows);
 }
 
 bool AssetFilter::lessThan(const QModelIndex &left, const QModelIndex &right) const
 {
-    QString leftData = sourceModel()->data(left).toString();
-    QString rightData = sourceModel()->data(right).toString();
-    return QString::localeAwareCompare(leftData, rightData) < 0;
+    // Same strings sourceModel()->data() returned for Display/Name role,
+    // without the virtual data() dispatch; same ordering as
+    // QString::localeAwareCompare(), without rebuilding a collator per call.
+    auto *model = static_cast<AbstractTreeModel *>(sourceModel());
+    const QString leftData = model->getItemById(int(left.internalId()))->dataColumn(AssetTreeModel::NameCol).toString();
+    const QString rightData = model->getItemById(int(right.internalId()))->dataColumn(AssetTreeModel::NameCol).toString();
+    return m_collator.compare(leftData, rightData) < 0;
 }
 
 bool AssetFilter::filterName(const std::shared_ptr<TreeItem> &item) const
@@ -51,12 +66,22 @@ bool AssetFilter::filterName(const std::shared_ptr<TreeItem> &item) const
     if (!m_name_enabled) {
         return true;
     }
-    const QString itemId = normalizeText(item->dataColumn(AssetTreeModel::IdCol).toString());
-    QString itemText = i18n(item->dataColumn(AssetTreeModel::NameCol).toString().toUtf8().constData());
-    itemText = normalizeText(itemText);
-    QString patt = normalizeText(m_name_value);
-
-    return itemText.contains(patt, Qt::CaseInsensitive) || itemId.contains(patt, Qt::CaseInsensitive);
+    // Asset names are already translated when the repository parses them
+    // (AbstractAssetsRepository), so the i18n() lookup that used to run here
+    // per item per keystroke could only return its input. Normalized
+    // name/id are cached per item; the pattern is normalized once in
+    // setFilterName().
+    const QString rawName = item->dataColumn(AssetTreeModel::NameCol).toString();
+    const QString rawId = item->dataColumn(AssetTreeModel::IdCol).toString();
+    const int itemKey = item->getId();
+    auto it = m_normalizedCache.find(itemKey);
+    if (it == m_normalizedCache.end() || it->rawName != rawName || it->rawId != rawId) {
+        if (m_normalizedCache.size() > 8192) {
+            m_normalizedCache.clear();
+        }
+        it = m_normalizedCache.insert(itemKey, NormalizedAsset{rawName, rawId, normalizeText(rawName).toCaseFolded(), normalizeText(rawId).toCaseFolded()});
+    }
+    return it->name.contains(m_name_pattern) || it->id.contains(m_name_pattern);
 }
 
 QString AssetFilter::normalizeText(const QString &text)
@@ -65,10 +90,12 @@ QString AssetFilter::normalizeText(const QString &text)
     // diacritics are removed by checking isLetterOrNumber().
     const QString normalized = text.normalized(QString::NormalizationForm_D);
     QString newString;
-    std::copy_if(normalized.begin(), normalized.end(), std::back_inserter(newString),
-        [](QChar c){
-            return c.isLetterOrNumber() || c.isSpace();
-        });
+    newString.reserve(normalized.size());
+    for (const QChar c : normalized) {
+        if (c.isLetterOrNumber() || c.isSpace()) {
+            newString.append(c);
+        }
+    }
     return newString;
 }
 
@@ -77,7 +104,7 @@ bool AssetFilter::filterAcceptsRow(int sourceRow, const QModelIndex &sourceParen
     QModelIndex row = sourceModel()->index(sourceRow, 0, sourceParent);
     auto *model = static_cast<AbstractTreeModel *>(sourceModel());
     std::shared_ptr<TreeItem> item = model->getItemById(int(row.internalId()));
-    if (item->dataColumn(AssetTreeModel::IdCol) != QStringLiteral("root")) {
+    if (item->dataColumn(AssetTreeModel::IdCol).toString() != QLatin1String("root")) {
         // This is an asset
         if (m_includeListEnabled) {
             if (!item->dataColumn(AssetTreeModel::IncludeListCol).toBool()) {
@@ -86,13 +113,12 @@ bool AssetFilter::filterAcceptsRow(int sourceRow, const QModelIndex &sourceParen
         }
     } else {
         // In that case, we have a category. We hide it if it does not have children.
-        QModelIndex category = sourceModel()->index(sourceRow, 0, sourceParent);
-        if (!category.isValid()) {
-            return false;
-        }
+        // This re-evaluates children that the proxy will evaluate again as
+        // their own rows; that is only acceptable because applyAll() is now
+        // cache-backed (see filterName()).
         bool accepted = false;
-        for (int i = 0; i < sourceModel()->rowCount(category) && !accepted; ++i) {
-            accepted = filterAcceptsRow(i, category);
+        for (int i = 0; i < sourceModel()->rowCount(row) && !accepted; ++i) {
+            accepted = filterAcceptsRow(i, row);
         }
         return accepted;
     }
@@ -177,12 +203,13 @@ QModelIndex AssetFilter::getCategory(int catRow) const
 
 QVariantList AssetFilter::getCategories() const
 {
+    // Categories visible in the proxy. This used to iterate the *source*
+    // row count while indexing the proxy, producing invalid indexes for
+    // every filtered-out category on each search keystroke.
     QVariantList list;
-    for (int i = 0; i < sourceModel()->rowCount(); i++) {
-        QModelIndex cat = getCategory(i);
-        if (cat.isValid()) {
-            list << cat;
-        }
+    list.reserve(rowCount());
+    for (int i = 0; i < rowCount(); i++) {
+        list << index(i, 0, QModelIndex());
     }
     return list;
 }

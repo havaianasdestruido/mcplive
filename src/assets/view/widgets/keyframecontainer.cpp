@@ -463,7 +463,17 @@ void KeyframeContainer::monitorSeek(int pos)
         out = in + pCore->getItemDuration(m_model->getOwnerId());
     }
     bool isInRange = pos >= in && pos < out;
-    connectMonitor(isInRange && m_model->isActive());
+    const bool active = isInRange && m_model->isActive();
+    // connectMonitor() walks helpers and (on change) refreshes params; only
+    // re-run it when the range/active state it depends on actually changed,
+    // not on every playback frame.
+    if (!m_seekStateValid || in != m_lastSeekIn || out != m_lastSeekOut || active != m_lastSeekActive) {
+        m_seekStateValid = true;
+        m_lastSeekIn = in;
+        m_lastSeekOut = out;
+        m_lastSeekActive = active;
+        connectMonitor(active);
+    }
     m_addDeleteAction->setEnabled(isInRange && pos > in);
     int framePos = qBound(in, pos, out) - in;
     if (isInRange && framePos != m_time->getValue()) {
@@ -492,50 +502,77 @@ void KeyframeContainer::slotEditKeyframeType(QAction *action)
 
 void KeyframeContainer::slotRefreshParams()
 {
-    int pos = getPosition();
-    KeyframeType::KeyframeEnum keyType = m_keyframes->keyframeType(GenTime(pos, pCore->getCurrentFps()));
-    int i = 0;
-    while (auto ac = m_selectType->action(i)) {
-        if (ac->data().toInt() == int(keyType)) {
-            m_selectType->setCurrentItem(i);
-            m_selectType->setIcon(ac->icon());
-            break;
-        }
-        i++;
+    // Signal-driven entry (keyframe/curve modified): values may have changed
+    // at the current position, so never serve this from the position cache.
+    refreshParamsAt(getPosition(), true);
+}
+
+void KeyframeContainer::refreshParamsAt(int pos, bool force)
+{
+    if (!force && !m_paramsDirty && pos == m_lastRefreshPos) {
+        return;
     }
-    for (const auto &w : m_parameters) {
-        auto type = m_model->data(w.first, AssetParameterModel::TypeRole).value<ParamType>();
-        if (type == ParamType::AnimatedFakePoint || type == ParamType::AnimatedPoint) {
-            const QString val = m_keyframes->getInterpolatedValue(pos, w.first).toString();
-            const QStringList vals = val.split(QLatin1Char(' '), Qt::SkipEmptyParts);
-            QPointF point;
-            if (vals.size() > 1) {
-                point = QPointF(vals.at(0).toDouble(), vals.at(1).toDouble());
+    m_lastRefreshPos = pos;
+    m_paramsDirty = false;
+    KeyframeType::KeyframeEnum keyType = m_keyframes->keyframeType(GenTime(pos, pCore->getCurrentFps()));
+    if (force || int(keyType) != m_lastKeyType) {
+        m_lastKeyType = int(keyType);
+        int i = 0;
+        while (auto ac = m_selectType->action(i)) {
+            if (ac->data().toInt() == int(keyType)) {
+                m_selectType->setCurrentItem(i);
+                m_selectType->setIcon(ac->icon());
+                break;
             }
-            (static_cast<PointParamWidget *>(w.second))->setValue(point);
+            i++;
+        }
+    }
+    for (auto &w : m_parameters) {
+        ParamEntry &entry = w.second;
+        const auto type = static_cast<ParamType>(entry.type);
+        if (type == ParamType::AnimatedFakePoint || type == ParamType::AnimatedPoint) {
+            QPointF point;
+            m_keyframes->getInterpolatedPoint(pos, w.first, point);
+            if (force || !entry.lastValid || point != entry.lastPoint) {
+                entry.lastPoint = point;
+                entry.lastValid = true;
+                (static_cast<PointParamWidget *>(entry.widget))->setValue(point);
+            }
         } else if (type == ParamType::KeyframeParam) {
-            (static_cast<DoubleWidget *>(w.second))->setValue(m_keyframes->getInterpolatedValue(pos, w.first).toDouble());
+            const double value = m_keyframes->getInterpolatedValue(pos, w.first).toDouble();
+            if (force || !entry.lastValid || value != entry.lastDouble) {
+                entry.lastDouble = value;
+                entry.lastValid = true;
+                (static_cast<DoubleWidget *>(entry.widget))->setValue(value);
+            }
         } else if (type == ParamType::AnimatedRect || type == ParamType::AnimatedFakeRect) {
-            const QString val = m_keyframes->getInterpolatedValue(pos, w.first).toString();
-            const QStringList vals = val.split(QLatin1Char(' '));
             QRect rect;
             double opacity = -1;
-            if (vals.count() >= 4) {
-                rect = QRect(vals.at(0).toInt(), vals.at(1).toInt(), vals.at(2).toInt(), vals.at(3).toInt());
-                if (vals.count() > 4) {
-                    opacity = vals.at(4).toDouble();
-                }
-            }
+            m_keyframes->getInterpolatedRect(pos, w.first, rect, opacity);
             if (m_geom) {
-                m_geom->setValue(rect, opacity, pos);
+                // m_frameForRect inside GeometryWidget must still track pos
+                // even when the rect itself is unchanged.
+                if (force || !entry.lastValid || rect != entry.lastRect || opacity != entry.lastOpacity) {
+                    entry.lastRect = rect;
+                    entry.lastOpacity = opacity;
+                    entry.lastValid = true;
+                    m_geom->setValue(rect, opacity, pos);
+                } else {
+                    m_geom->setFrameForRect(pos);
+                }
             } else {
-                qDebug() << "=== QUERY REFRESH FAILED!!!: " << val;
+                qDebug() << "=== QUERY REFRESH FAILED at pos: " << pos;
             }
         } else if (type == ParamType::ColorWheel) {
-            (static_cast<LumaLiftGainParam *>(w.second)->slotRefresh(pos));
+            (static_cast<LumaLiftGainParam *>(entry.widget)->slotRefresh(pos, force));
         } else if (type == ParamType::Color) {
-            const QString value = m_keyframes->getInterpolatedValue(pos, w.first).toString();
-            (static_cast<ChooseColorWidget *>(w.second)->slotColorModified(QColorUtils::stringToColor(value)));
+            QColor color;
+            m_keyframes->getInterpolatedColor(pos, w.first, color);
+            if (force || !entry.lastValid || color != entry.lastColor) {
+                entry.lastColor = color;
+                entry.lastValid = true;
+                (static_cast<ChooseColorWidget *>(entry.widget)->slotColorModified(color));
+            }
         }
     }
     if (m_monitorHelper && m_model->isActive() && m_curveeditorcontainer->isEnabled()) {
@@ -560,7 +597,7 @@ void KeyframeContainer::slotSetPosition(int pos, bool update)
     }
     slotAtKeyframe(m_keyframes->hasKeyframe(pos + (m_isRelative ? 0 : pCore->getItemIn(m_keyframes->getOwnerId()))), m_keyframes->singleKeyframe());
     m_addDeleteAction->setEnabled(pos > 0);
-    slotRefreshParams();
+    refreshParamsAt(getPosition(), false);
 
     if (update) {
         Q_EMIT seekToPos(pos + offset);
@@ -574,20 +611,28 @@ int KeyframeContainer::getPosition() const
 
 void KeyframeContainer::slotAtKeyframe(bool atKeyframe, bool singleKeyframe)
 {
-    m_addDeleteAction->setActive(!atKeyframe);
-    m_centerAction->setEnabled(!atKeyframe && getCurrentView() == 0);
-
     int pos = pCore->getMonitorPosition(m_model->monitorId);
     bool outside = !pCore->itemContainsPos(m_keyframes->getOwnerId(), pos);
-    Q_EMIT updateEffectKeyframe(atKeyframe || singleKeyframe, outside);
     bool enableWidgets = (m_monitorActive && atKeyframe) || singleKeyframe;
+    // Called on every seek/playback frame (and again from modelChanged):
+    // setEnabled() on every param widget + a monitor signal only matter when
+    // the resulting state actually flips. Cache is invalidated whenever the
+    // monitor connection is (re)established, see connectMonitor().
+    const int state = (atKeyframe ? 1 : 0) | (singleKeyframe ? 2 : 0) | (outside ? 4 : 0) | (enableWidgets ? 8 : 0) | (getCurrentView() == 0 ? 16 : 0);
+    if (state == m_lastAtKeyframeState) {
+        return;
+    }
+    m_lastAtKeyframeState = state;
+    m_addDeleteAction->setActive(!atKeyframe);
+    m_centerAction->setEnabled(!atKeyframe && getCurrentView() == 0);
+    Q_EMIT updateEffectKeyframe(atKeyframe || singleKeyframe, outside);
     m_selectType->setEnabled(enableWidgets);
     if (m_geom) {
         m_geom->setEnabled(enableWidgets);
     }
     for (const auto &w : m_parameters) {
-        if (w.second) {
-            w.second->setEnabled(enableWidgets);
+        if (w.second.widget) {
+            w.second.widget->setEnabled(enableWidgets);
         }
     }
 }
@@ -608,7 +653,6 @@ void KeyframeContainer::slotRefresh()
     } else {
         int pos = m_time->getValue();
         bool isInRange = pos >= in && pos < out;
-        qDebug() << "::: MONITOR SEEK FROM KFRW2: " << (isInRange && m_model->isActive());
         connectMonitor(isInRange && m_model->isActive());
         m_addDeleteAction->setEnabled(isInRange && pos > in);
         int framePos = qBound(in, pos, out) - in;
@@ -701,7 +745,6 @@ void KeyframeContainer::addParameter(const QPersistentModelIndex &index)
     QString suffix = m_model->data(index, AssetParameterModel::SuffixRole).toString();
     auto type = m_model->data(index, AssetParameterModel::TypeRole).value<ParamType>();
 
-    qDebug() << "::::::PARAM ADDED:" << name << static_cast<int>(type) << comment << suffix;
     // create KeyframeCurveEditor(s) which controls the current parameter
     if (type == ParamType::AnimatedRect || type == ParamType::AnimatedFakeRect) {
         QVector<QString> tabname = QVector<QString>() << i18n("X position") << i18n("Y position") << i18n("Width") << i18n("Height");
@@ -853,7 +896,7 @@ void KeyframeContainer::addParameter(const QPersistentModelIndex &index)
         labelWidget = doubleWidget->createLabel();
     }
     if (paramWidget) {
-        m_parameters[index] = paramWidget;
+        m_parameters[index] = ParamEntry{paramWidget, int(type)};
         if (labelWidget) {
             m_layout->addRow(labelWidget, paramWidget);
         } else {
@@ -862,7 +905,7 @@ void KeyframeContainer::addParameter(const QPersistentModelIndex &index)
         m_addedHeight += paramWidget->minimumHeight() + m_layout->horizontalSpacing();
         m_fixedHeight = m_baseHeight + m_addedHeight;
     } else {
-        m_parameters[index] = nullptr;
+        m_parameters[index] = ParamEntry{nullptr, int(type)};
     }
 }
 
@@ -889,6 +932,9 @@ void KeyframeContainer::slotInitMonitor(bool active, bool)
 
 void KeyframeContainer::connectMonitor(bool active)
 {
+    // Monitor scene/overlay state may have been reset by the caller.
+    m_lastAtKeyframeState = -1;
+    m_paramsDirty = true;
     if (m_monitorHelper) {
         if (m_model->isActive()) {
             connect(m_monitorHelper.get(), &KeyframeMonitorHelper::updateKeyframeData, this, &KeyframeContainer::slotUpdateKeyframesFromMonitor,
@@ -992,7 +1038,6 @@ void KeyframeContainer::slotUpdateKeyframesFromMonitor(const QPersistentModelInd
 
 SceneType::MonitorSceneType KeyframeContainer::requiredScene() const
 {
-    qDebug() << "// // // RESULTING REQUIRED SCENE: " << m_neededScene;
     return m_neededScene;
 }
 
@@ -1112,6 +1157,9 @@ void KeyframeContainer::slotPasteKeyframeFromClipBoard()
         if (storedValues.contains(paramName)) {
             KeyframeModel *km = m_keyframes->getKeyModel(ix);
             const QMap<std::pair<int, QChar>, QVariant> values = storedValues.value(paramName);
+            if (values.isEmpty()) {
+                continue;
+            }
             int offset = values.firstKey().first;
             QMapIterator<std::pair<int, QChar>, QVariant> i(values);
             while (i.hasNext()) {

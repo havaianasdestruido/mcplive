@@ -6,13 +6,13 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 # mcplive on macOS — packaging notes
 
 Status: **recipe only, NOT proven.** No macOS build of this fork has been
-produced or tested yet. Derived from upstream Kdenlive's macOS setup plus
+produced or tested yet. Derived from upstream MCPLive's macOS setup plus
 a source audit of the MCP code paths.
 
 ## How upstream packages
 
-Upstream builds a `Kdenlive.app` bundle via CMake (`MACOSX_BUNDLE` in
-`src/CMakeLists.txt`, `data/Info.plist`, bundle id `org.kde.Kdenlive`)
+Upstream builds a `MCPLive.app` bundle via CMake (`MACOSX_BUNDLE` in
+`src/CMakeLists.txt`, `data/Info.plist`, bundle id `org.kde.MCPLive`)
 with dependencies from KDE Craft (macOS target) or Homebrew/MacPorts for
 development builds, then ships a `.dmg` (Craft's dmg packager /
 `macdeployqt`-style bundling of Qt + KF6 + MLT + FFmpeg), code-signed and
@@ -22,11 +22,11 @@ currently only requests microphone access
 
 ## What changes for the fork
 
-- **Bundle/binary**: unchanged (`Kdenlive.app`, `kdenlive` binary inside
+- **Bundle/binary**: unchanged (`MCPLive.app`, `kdenlive` binary inside
   `Contents/MacOS/`). MCP is compiled in by default (`BUILD_MCP=ON`),
   adding only a `Qt::Network` link — already in the bundle via Qt.
 - **MCP client launch path**: clients spawn the binary directly, e.g.
-  `/Applications/Kdenlive.app/Contents/MacOS/kdenlive --mcp` (stdio) or
+  `/Applications/MCPLive.app/Contents/MacOS/kdenlive --mcp` (stdio) or
   `--mcp-bridge` for the live GUI. Document this exact path in client
   configs (`dev-docs/mcp/clients.md`); `open -a` does not pass stdio.
 - **GUI live transport**: `QLocalServer` on macOS is a Unix domain socket

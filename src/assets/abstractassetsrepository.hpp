@@ -98,6 +98,12 @@ protected:
      */
     virtual void parseCustomAssetFile(const QString &file_name, std::unordered_map<QString, Info> &customAssets) const = 0;
 
+    /** @brief Duplicate-id rule when merging custom XML files at startup.
+     * Effects keep the higher version, transitions keep the last file
+     * seen; this preserves each parser's historical precedence when the
+     * per-file results are merged after parallel parsing. */
+    virtual bool preferHigherVersionCustomAsset() const { return false; }
+
     /** @brief Returns the path to custom XML description of the assets*/
     virtual QStringList assetDirs() const = 0;
 

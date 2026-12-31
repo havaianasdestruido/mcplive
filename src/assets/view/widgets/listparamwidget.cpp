@@ -70,12 +70,21 @@ QString ListParamWidget::getValue()
 
 void ListParamWidget::slotRefresh()
 {
-    const QSignalBlocker bk(m_list);
-    m_list->clear();
     QStringList names = m_model->data(m_index, AssetParameterModel::ListNamesRole).toStringList();
     QStringList values = m_model->data(m_index, AssetParameterModel::ListValuesRole).toStringList();
     QString value = m_model->data(m_index, AssetParameterModel::ValueRole).toString();
-    if (values.first() == QLatin1String("%lumaPaths")) {
+    // Rebuilding the combo (incl. luma thumbnails) on every refresh is the
+    // expensive part; skip when nothing it displays has changed.
+    if (m_cacheValid && names == m_cachedNames && values == m_cachedValues && value == m_cachedValue) {
+        return;
+    }
+    m_cachedNames = names;
+    m_cachedValues = values;
+    m_cachedValue = value;
+    m_cacheValid = true;
+    const QSignalBlocker bk(m_list);
+    m_list->clear();
+    if (!values.isEmpty() && values.first() == QLatin1String("%lumaPaths")) {
         // Special case: Luma files
         // Create thumbnails
         values = pCore->getLumasForProfile();

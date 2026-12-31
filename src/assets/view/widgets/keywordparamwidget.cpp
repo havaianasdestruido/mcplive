@@ -48,5 +48,12 @@ void KeywordParamWidget::slotShowComment(bool show)
 
 void KeywordParamWidget::slotRefresh()
 {
-    lineeditwidget->setPlainText(m_model->data(m_index, AssetParameterModel::ValueRole).toString());
+    const QString value = m_model->data(m_index, AssetParameterModel::ValueRole).toString();
+    if (lineeditwidget->toPlainText() == value) {
+        return;
+    }
+    // Block textChanged: it is wired to valueChanged/commit, so a plain
+    // refresh used to create an undo entry (and reset cursor/undo stack).
+    const QSignalBlocker bk(lineeditwidget);
+    lineeditwidget->setPlainText(value);
 }

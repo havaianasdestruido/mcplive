@@ -89,16 +89,20 @@ void TreeItem::moveChild(int ix, const std::shared_ptr<TreeItem> &child)
         auto parentPtr = child->m_parentItem.lock();
         if (parentPtr && parentPtr->getId() != m_id) {
             parentPtr->removeChild(child);
-        } else {
-            // deletion of child
-            auto it = m_iteratorTable[child->getId()];
-            m_childItems.erase(it);
+        } else if (parentPtr) {
+            // deletion of child (only if it really is ours; operator[] would
+            // otherwise fabricate a singular iterator and erase() would be UB)
+            auto tableIt = m_iteratorTable.find(child->getId());
+            if (tableIt != m_iteratorTable.end()) {
+                m_childItems.erase(tableIt->second);
+                m_iteratorTable.erase(tableIt);
+            }
         }
         ptr->notifyRowAboutToAppend(shared_from_this());
         child->updateParent(shared_from_this());
         int id = child->getId();
         auto pos = m_childItems.begin();
-        std::advance(pos, ix);
+        std::advance(pos, qBound(0, ix, int(m_childItems.size())));
         auto it = m_childItems.insert(pos, child);
         m_iteratorTable[id] = it;
         ptr->notifyRowAppended(child);
@@ -112,9 +116,11 @@ void TreeItem::moveChild(int ix, const std::shared_ptr<TreeItem> &child)
 void TreeItem::removeChild(const std::shared_ptr<TreeItem> &child)
 {
     if (auto ptr = m_model.lock()) {
+        if (m_iteratorTable.count(child->getId()) == 0) {
+            return;
+        }
         ptr->notifyRowAboutToDelete(shared_from_this(), child->row());
         // get iterator corresponding to child
-        Q_ASSERT(m_iteratorTable.count(child->getId()) > 0);
         auto it = m_iteratorTable[child->getId()];
         // deletion of child
         m_childItems.erase(it);
@@ -154,7 +160,9 @@ bool TreeItem::changeParent(std::shared_ptr<TreeItem> newParent)
 
 std::shared_ptr<TreeItem> TreeItem::child(int row) const
 {
-    Q_ASSERT(row >= 0 && row < int(m_childItems.size()));
+    if (row < 0 || row >= int(m_childItems.size())) {
+        return nullptr;
+    }
     auto it = m_childItems.cbegin();
     std::advance(it, row);
     return (*it);
@@ -177,6 +185,12 @@ QVariant TreeItem::dataColumn(int column) const
 
 void TreeItem::setData(int column, const QVariant &dataColumn)
 {
+    if (column < 0) {
+        return;
+    }
+    if (column >= m_itemData.size()) {
+        m_itemData.resize(column + 1);
+    }
     m_itemData[column] = dataColumn;
 }
 
@@ -189,8 +203,12 @@ int TreeItem::row() const
 {
     if (auto ptr = m_parentItem.lock()) {
         // we compute the distance in the parent's children list
+        auto tableIt = ptr->m_iteratorTable.find(m_id);
+        if (tableIt == ptr->m_iteratorTable.end()) {
+            return -1;
+        }
         auto it = ptr->m_childItems.begin();
-        return int(std::distance(it, static_cast<decltype(it)>(ptr->m_iteratorTable.at(m_id))));
+        return int(std::distance(it, static_cast<decltype(it)>(tableIt->second)));
     }
     return -1;
 }

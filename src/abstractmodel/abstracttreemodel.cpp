@@ -38,7 +38,7 @@ int AbstractTreeModel::columnCount(const QModelIndex &parent) const
 
     const auto id = int(parent.internalId());
     auto item = getItemById(id);
-    return item->columnCount();
+    return item ? item->columnCount() : 0;
 }
 
 QVariant AbstractTreeModel::data(const QModelIndex &index, int role) const
@@ -51,7 +51,7 @@ QVariant AbstractTreeModel::data(const QModelIndex &index, int role) const
         return QVariant();
     }
     auto item = getItemById(int(index.internalId()));
-    return item->dataColumn(index.column());
+    return item ? item->dataColumn(index.column()) : QVariant();
 }
 
 Qt::ItemFlags AbstractTreeModel::flags(const QModelIndex &index) const
@@ -59,7 +59,7 @@ Qt::ItemFlags AbstractTreeModel::flags(const QModelIndex &index) const
     const auto flags = QAbstractItemModel::flags(index);
     if (index.isValid()) {
         auto item = getItemById(int(index.internalId()));
-        if (item->depth() == 1) {
+        if (item && item->depth() == 1) {
             return flags & ~Qt::ItemIsSelectable;
         }
     }
@@ -82,7 +82,7 @@ QModelIndex AbstractTreeModel::index(int row, int column, const QModelIndex &par
     else
         parentItem = getItemById(int(parent.internalId()));
 
-    if (row >= parentItem->childCount()) return QModelIndex();
+    if (!parentItem || row < 0 || row >= parentItem->childCount()) return QModelIndex();
 
     std::shared_ptr<TreeItem> childItem = parentItem->child(row);
     if (childItem) return createIndex(row, column, quintptr(childItem->getId()));
@@ -95,11 +95,10 @@ QModelIndex AbstractTreeModel::parent(const QModelIndex &index) const
     if (!index.isValid()) return {};
 
     std::shared_ptr<TreeItem> childItem = getItemById(int(index.internalId()));
+    if (!childItem) return {};
     std::shared_ptr<TreeItem> parentItem = childItem->parentItem().lock();
 
-    Q_ASSERT(parentItem);
-
-    if (parentItem == rootItem) return QModelIndex();
+    if (!parentItem || parentItem == rootItem) return QModelIndex();
 
     return createIndex(parentItem->row(), 0, quintptr(parentItem->getId()));
 }
@@ -114,7 +113,7 @@ int AbstractTreeModel::rowCount(const QModelIndex &parent) const
     else
         parentItem = getItemById(int(parent.internalId()));
 
-    return parentItem->childCount();
+    return parentItem ? parentItem->childCount() : 0;
 }
 
 QModelIndex AbstractTreeModel::getIndexFromItem(const std::shared_ptr<TreeItem> &item, int column) const
@@ -134,10 +133,10 @@ QModelIndex AbstractTreeModel::getIndexFromId(int id) const
     if (id == rootItem->getId()) {
         return QModelIndex();
     }
-    Q_ASSERT(m_allItems.count(id) > 0);
-    if (auto ptr = m_allItems.at(id).lock()) return getIndexFromItem(ptr);
-
-    Q_ASSERT(false);
+    auto it = m_allItems.find(id);
+    if (it != m_allItems.end()) {
+        if (auto ptr = it->second.lock()) return getIndexFromItem(ptr);
+    }
     return {};
 }
 
@@ -189,8 +188,11 @@ std::shared_ptr<TreeItem> AbstractTreeModel::getItemById(int id) const
     if (id == rootItem->getId()) {
         return rootItem;
     }
-    Q_ASSERT(m_allItems.count(id) > 0);
-    return m_allItems.at(id).lock();
+    // Stale QModelIndex internalIds (item deregistered while a view still
+    // holds the index) must not throw std::out_of_range out of a Qt model
+    // callback; callers check for nullptr.
+    auto it = m_allItems.find(id);
+    return it == m_allItems.end() ? nullptr : it->second.lock();
 }
 
 std::shared_ptr<TreeItem> AbstractTreeModel::getRoot() const
@@ -224,6 +226,10 @@ bool AbstractTreeModel::checkConsistency()
             return false;
         }
         auto currentItem = m_allItems[currentId].lock();
+        if (!currentItem) {
+            qCCritical(KDENLIVE_LOG) << "Invalid tree: item expired but still registered";
+            return false;
+        }
         if (currentItem->depth() != currentDepth) {
             qCCritical(KDENLIVE_LOG) << "Invalid tree: invalid depth info found";
             return false;
@@ -298,6 +304,9 @@ Fun AbstractTreeModel::removeItem_lambda(int id)
             return false;
         }
         auto parent = item->parentItem().lock();
+        if (!parent) {
+            return false;
+        }
         parent->removeChild(item);
         return true;
     };
@@ -308,6 +317,9 @@ Fun AbstractTreeModel::moveItem_lambda(int id, int destRow, bool force)
     Fun lambda = []() { return true; };
     std::vector<std::shared_ptr<TreeItem>> oldStack;
     auto item = getItemById(id);
+    if (!item) {
+        return []() { return false; };
+    }
     if (!force && item->row() == destRow) {
         // nothing to do
         return lambda;

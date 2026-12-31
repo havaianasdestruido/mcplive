@@ -7,6 +7,8 @@
 #include <QMouseEvent>
 #include <QResizeEvent>
 #include <QFontInfo>
+#include <QLineF>
+#include <QVector>
 
 template <typename Curve_t>
 AbstractCurveWidget<Curve_t>::AbstractCurveWidget(QWidget *parent)
@@ -77,10 +79,13 @@ template <typename Curve_t> void AbstractCurveWidget<Curve_t>::paintBackground(Q
     if (m_gridLines != 0) {
         double stepH = m_wWidth / double(m_gridLines + 1);
         double stepV = m_wHeight / double(m_gridLines + 1);
+        QVector<QLineF> grid;
+        grid.reserve(2 * m_gridLines);
         for (int i = 1; i <= m_gridLines; ++i) {
-            p->drawLine(QLineF(i * stepH, 0, i * stepH, m_wHeight));
-            p->drawLine(QLineF(0, i * stepV, m_wWidth, i * stepV));
+            grid.append(QLineF(i * stepH, 0, i * stepH, m_wHeight));
+            grid.append(QLineF(0, i * stepV, m_wWidth, i * stepV));
         }
+        p->drawLines(grid);
     }
 
     p->setRenderHint(QPainter::Antialiasing);
@@ -111,20 +116,32 @@ template <typename Curve_t> int AbstractCurveWidget<Curve_t>::gridLines() const
 
 template <typename Curve_t> void AbstractCurveWidget<Curve_t>::setGridLines(int lines)
 {
-    m_gridLines = qBound(0, lines, 8);
+    lines = qBound(0, lines, 8);
+    if (m_gridLines == lines) {
+        return;
+    }
+    m_gridLines = lines;
     update();
 }
 
 template <typename Curve_t> void AbstractCurveWidget<Curve_t>::slotZoomIn()
 {
-    m_zoomLevel = qMax(m_zoomLevel - 1, 0);
+    const int zoom = qMax(m_zoomLevel - 1, 0);
+    if (zoom == m_zoomLevel) {
+        return;
+    }
+    m_zoomLevel = zoom;
     m_pixmapIsDirty = true;
     update();
 }
 
 template <typename Curve_t> void AbstractCurveWidget<Curve_t>::slotZoomOut()
 {
-    m_zoomLevel = qMin(m_zoomLevel + 1, 3);
+    const int zoom = qMin(m_zoomLevel + 1, 3);
+    if (zoom == m_zoomLevel) {
+        return;
+    }
+    m_zoomLevel = zoom;
     m_pixmapIsDirty = true;
     update();
 }
@@ -154,6 +171,9 @@ template <typename Curve_t> QString AbstractCurveWidget<Curve_t>::toString()
 template <typename Curve_t> void AbstractCurveWidget<Curve_t>::updateCurrentPoint(const Point_t &p, bool final)
 {
     if (m_currentPointIndex >= 0) {
+        if (!final && m_curve.getPoint(m_currentPointIndex) == p) {
+            return; // spinbox echo of the same point: no repaint/commit
+        }
         m_curve.setPoint(m_currentPointIndex, p);
         // during validation the point might have changed
         Q_EMIT currentPoint(m_curve.getPoint(m_currentPointIndex), isCurrentPointExtremal());

@@ -15,6 +15,7 @@
 #include <kdenlivesettings.h>
 
 #include <QDebug>
+#include <cmath>
 #include <utility>
 KeyframeModelList::KeyframeModelList(std::weak_ptr<AssetParameterModel> model, const QModelIndex &index, std::weak_ptr<DocUndoStack> undo_stack, int in,
                                      int out)
@@ -60,22 +61,30 @@ int KeyframeModelList::activeKeyframe() const
 
 void KeyframeModelList::setActiveKeyframe(int ix)
 {
-    m_parameters.begin()->second->setActiveKeyframe(ix);
+    if (!m_parameters.empty()) {
+        m_parameters.begin()->second->setActiveKeyframe(ix);
+    }
 }
 
 void KeyframeModelList::removeFromSelected(int ix)
 {
-    m_parameters.begin()->second->setSelectedKeyframe(ix, true);
+    if (!m_parameters.empty()) {
+        m_parameters.begin()->second->setSelectedKeyframe(ix, true);
+    }
 }
 
 void KeyframeModelList::setSelectedKeyframes(const QVector<int> &list)
 {
-    m_parameters.begin()->second->setSelectedKeyframes(list);
+    if (!m_parameters.empty()) {
+        m_parameters.begin()->second->setSelectedKeyframes(list);
+    }
 }
 
 void KeyframeModelList::appendSelectedKeyframe(int ix)
 {
-    m_parameters.begin()->second->setSelectedKeyframe(ix, true);
+    if (!m_parameters.empty()) {
+        m_parameters.begin()->second->setSelectedKeyframe(ix, true);
+    }
 }
 
 const QString KeyframeModelList::getAssetRow()
@@ -111,7 +120,11 @@ bool KeyframeModelList::applyOperation(const std::function<bool(std::shared_ptr<
 
     bool res = true;
     for (const auto &param : m_parameters) {
-        res = op(param.second, false, undo, redo);
+        // Parameters of one effect are supposed to share keyframe
+        // positions, but a project can load inconsistent ones: skip a
+        // parameter that does not have the keyframe instead of failing
+        // (or, before the model guards, corrupting) the whole operation.
+        res = op(param.second, true, undo, redo);
         if (!res) {
             bool undone = undo();
             Q_ASSERT(undone);
@@ -163,7 +176,10 @@ bool KeyframeModelList::addKeyframe(GenTime pos, KeyframeType::KeyframeEnum type
 std::shared_ptr<KeyframeModel> KeyframeModelList::modelInTimeline() const
 {
     if (m_inTimelineIndex.isValid()) {
-        return m_parameters.at(m_inTimelineIndex);
+        const auto it = m_parameters.find(m_inTimelineIndex);
+        if (it != m_parameters.end()) {
+            return it->second;
+        }
     }
     return nullptr;
 }
@@ -188,9 +204,10 @@ bool KeyframeModelList::addKeyframe(int frame, double val)
             pType = ptr->data(m_inTimelineIndex, AssetParameterModel::TypeRole).value<ParamType>();
         }
     }
-    auto op = [this, pos, val, pType](std::shared_ptr<KeyframeModel> param, bool, Fun &undo, Fun &redo) {
+    const std::shared_ptr<KeyframeModel> timelineModel = modelInTimeline();
+    const std::shared_ptr<KeyframeModel> firstParam = m_parameters.begin()->second;
+    auto op = [pos, val, pType, timelineModel, firstParam](std::shared_ptr<KeyframeModel> param, bool, Fun &undo, Fun &redo) {
         QVariant value;
-        std::shared_ptr<KeyframeModel> timelineModel = modelInTimeline();
         if (timelineModel) {
             if (timelineModel == param) {
                 if (pType == ParamType::AnimatedRect || pType == ParamType::AnimatedPoint) {
@@ -204,12 +221,12 @@ bool KeyframeModelList::addKeyframe(int frame, double val)
             } else {
                 value = param->getInterpolatedValue(pos);
             }
-        } else if (isFirstParameter(param)) {
+        } else if (param == firstParam) {
             value = param->getNormalizedValue(val);
         } else {
             value = param->getInterpolatedValue(pos);
         }
-        return param->addKeyframe(pos, KeyframeType::KeyframeEnum(KdenliveSettings::defaultkeyframeinterp()), value, true, undo, redo);
+        return param->addKeyframe(pos, KeyframeModel::convertFromMltType(mlt_keyframe_type(KdenliveSettings::defaultkeyframeinterp())), value, true, undo, redo);
     };
     const QString opText = update ? i18n("Change keyframe type") : i18n("Add keyframe");
     Fun undo = []() { return true; };
@@ -222,9 +239,11 @@ bool KeyframeModelList::addKeyframe(int frame, double val)
         QList<std::shared_ptr<KeyframeModelList>> groupedKfrModels = pCore->getGroupKeyframeModels(id, getAssetId());
         for (auto km : std::as_const(groupedKfrModels)) {
             GenTime posWithOffset = GenTime(pCore->getItemIn(km->getOwnerId()), fps) + offset;
-            auto op2 = [km, posWithOffset, val, pType](std::shared_ptr<KeyframeModel> param, bool, Fun &undo, Fun &redo) {
+            const std::shared_ptr<KeyframeModel> kmTimelineModel = km->modelInTimeline();
+            const std::shared_ptr<KeyframeModel> kmFirstParam = km->m_parameters.begin()->second;
+            auto op2 = [posWithOffset, val, pType, kmTimelineModel, kmFirstParam](std::shared_ptr<KeyframeModel> param, bool, Fun &undo, Fun &redo) {
                 QVariant value;
-                std::shared_ptr<KeyframeModel> timelineModel = km->modelInTimeline();
+                const std::shared_ptr<KeyframeModel> &timelineModel = kmTimelineModel;
                 if (timelineModel) {
                     if (timelineModel == param) {
                         if (pType == ParamType::AnimatedRect || pType == ParamType::AnimatedPoint) {
@@ -238,12 +257,12 @@ bool KeyframeModelList::addKeyframe(int frame, double val)
                     } else {
                         value = param->getInterpolatedValue(posWithOffset);
                     }
-                } else if (km->isFirstParameter(param)) {
+                } else if (param == kmFirstParam) {
                     value = param->getNormalizedValue(val);
                 } else {
                     value = param->getInterpolatedValue(posWithOffset);
                 }
-                return param->addKeyframe(posWithOffset, KeyframeType::KeyframeEnum(KdenliveSettings::defaultkeyframeinterp()), value, true, undo, redo);
+                return param->addKeyframe(posWithOffset, KeyframeModel::convertFromMltType(mlt_keyframe_type(KdenliveSettings::defaultkeyframeinterp())), value, true, undo, redo);
             };
             res = res && km->applyOperation(op2, undo, redo);
         }
@@ -301,7 +320,7 @@ bool KeyframeModelList::removeKeyframeWithUndo(GenTime pos, Fun &undo, Fun &redo
 {
     bool result = true;
     for (const auto &param : m_parameters) {
-        result = result && param.second->removeKeyframe(pos, undo, redo);
+        result = result && param.second->removeKeyframe(pos, undo, redo, true, true, true);
     }
     if (result && KdenliveSettings::applyEffectParamsToGroup()) {
         ObjectId id = getOwnerId();
@@ -315,9 +334,14 @@ bool KeyframeModelList::removeKeyframeWithUndo(GenTime pos, Fun &undo, Fun &redo
                 continue;
             }
             for (const auto &param : km->getAllParameters()) {
-                result = result && param.second->removeKeyframe(posWithOffset, undo, redo);
+                result = result && param.second->removeKeyframe(posWithOffset, undo, redo, true, true, true);
             }
         }
+    }
+    if (!result) {
+        undo();
+        undo = []() { return true; };
+        redo = []() { return true; };
     }
     return result;
 }
@@ -327,6 +351,11 @@ bool KeyframeModelList::duplicateKeyframeWithUndo(GenTime srcPos, GenTime destPo
     bool result = true;
     for (const auto &param : m_parameters) {
         result = result && param.second->duplicateKeyframe(srcPos, destPos, undo, redo);
+    }
+    if (!result) {
+        undo();
+        undo = []() { return true; };
+        redo = []() { return true; };
     }
     return result;
 }
@@ -390,7 +419,7 @@ bool KeyframeModelList::moveKeyframeByIndex(int index, int newPos, Fun &undo, Fu
     QWriteLocker locker(&m_lock);
     Q_ASSERT(m_parameters.size() > 0);
     auto op = [index, newPos, logUndo, updateView](std::shared_ptr<KeyframeModel> param, bool allowedToFail, Fun &undo, Fun &redo) {
-        return param->moveKeyframeByIndex(index, newPos, undo, redo, logUndo, updateView);
+        return param->moveKeyframeByIndex(index, newPos, undo, redo, logUndo, updateView, allowedToFail);
     };
     const QString opText = logUndo ? i18nc("@action", "Move keyframe") : QString();
     bool res = applyOperation(op, undo, redo);
@@ -461,7 +490,7 @@ bool KeyframeModelList::offsetKeyframes(int oldPos, int pos, bool logUndo)
     bool res = true;
     for (const auto &t : std::as_const(times)) {
         auto op = [t, diff, logUndo](std::shared_ptr<KeyframeModel> param, bool allowedToFail, Fun &undo, Fun &redo) {
-            return param->moveKeyframe(t, t + diff, QVariant(), logUndo, undo, redo, true, allowedToFail);
+            return param->moveOneKeyframe(t, t + diff, QVariant(), logUndo, undo, redo, true, allowedToFail);
         };
         res = res && applyOperation(op, undo, redo);
     }
@@ -522,7 +551,7 @@ bool KeyframeModelList::moveKeyframeWithUndo(GenTime oldPos, GenTime pos, Fun &u
 {
     bool result = true;
     for (const auto &param : m_parameters) {
-        result = result && param.second->moveKeyframe(oldPos, pos, QVariant(), true, undo, redo);
+        result = result && param.second->moveKeyframe(oldPos, pos, QVariant(), true, undo, redo, true, true);
     }
     if (result && KdenliveSettings::applyEffectParamsToGroup()) {
         ObjectId id = getOwnerId();
@@ -539,9 +568,14 @@ bool KeyframeModelList::moveKeyframeWithUndo(GenTime oldPos, GenTime pos, Fun &u
                 continue;
             }
             for (const auto &param : km->getAllParameters()) {
-                result = result && param.second->moveKeyframe(oldPosWithOffset, posWithOffset, QVariant(), true, undo, redo);
+                result = result && param.second->moveKeyframe(oldPosWithOffset, posWithOffset, QVariant(), true, undo, redo, true, true);
             }
         }
+    }
+    if (!result) {
+        undo();
+        undo = []() { return true; };
+        redo = []() { return true; };
     }
     return result;
 }
@@ -559,9 +593,11 @@ bool KeyframeModelList::updateKeyframe(GenTime oldPos, GenTime pos, const QVaria
             }
         }
     }
-    auto op = [this, oldPos, pos, normalizedVal, isRectParam, logUndo](std::shared_ptr<KeyframeModel> param, bool allowedToFail, Fun &undo, Fun &redo) {
+    const std::shared_ptr<KeyframeModel> timelineModel = modelInTimeline();
+    const std::shared_ptr<KeyframeModel> firstParam = m_parameters.begin()->second;
+    auto op = [oldPos, pos, normalizedVal, isRectParam, logUndo, timelineModel, firstParam](std::shared_ptr<KeyframeModel> param, bool allowedToFail, Fun &undo,
+                                                                                           Fun &redo) {
         QVariant value;
-        std::shared_ptr<KeyframeModel> timelineModel = modelInTimeline();
         if (timelineModel) {
             if (timelineModel == param) {
                 if (isRectParam) {
@@ -574,7 +610,7 @@ bool KeyframeModelList::updateKeyframe(GenTime oldPos, GenTime pos, const QVaria
                     value = normalizedVal;
                 }
             }
-        } else if (isFirstParameter(param)) {
+        } else if (param == firstParam) {
             value = normalizedVal;
         }
         return param->moveKeyframe(oldPos, pos, value, logUndo, undo, redo, true, allowedToFail);
@@ -597,12 +633,13 @@ bool KeyframeModelList::updateKeyframe(GenTime oldPos, GenTime pos, const QVaria
                 // Keyframe is outside object, don't process
                 continue;
             }
-            auto op2 = [km, oldPosWithOffset, posWithOffset, normalizedVal, isRectParam, logUndo](std::shared_ptr<KeyframeModel> param, bool allowedToFail,
-                                                                                                  Fun &undo, Fun &redo) {
+            const std::shared_ptr<KeyframeModel> kmTimelineModel = km->modelInTimeline();
+            const std::shared_ptr<KeyframeModel> kmFirstParam = km->m_parameters.begin()->second;
+            auto op2 = [oldPosWithOffset, posWithOffset, normalizedVal, isRectParam, logUndo, kmTimelineModel, kmFirstParam](
+                           std::shared_ptr<KeyframeModel> param, bool allowedToFail, Fun &undo, Fun &redo) {
                 QVariant value;
-                std::shared_ptr<KeyframeModel> timelineModel = km->modelInTimeline();
-                if (timelineModel) {
-                    if (timelineModel == param) {
+                if (kmTimelineModel) {
+                    if (kmTimelineModel == param) {
                         if (isRectParam) {
                             if (normalizedVal.isValid()) {
                                 double newValue = normalizedVal.toDouble();
@@ -613,7 +650,7 @@ bool KeyframeModelList::updateKeyframe(GenTime oldPos, GenTime pos, const QVaria
                             value = normalizedVal;
                         }
                     }
-                } else if (km->isFirstParameter(param)) {
+                } else if (param == kmFirstParam) {
                     value = normalizedVal;
                 }
                 return param->moveKeyframe(oldPosWithOffset, posWithOffset, value, logUndo, undo, redo, true, allowedToFail);
@@ -638,7 +675,6 @@ bool KeyframeModelList::updateKeyframe(GenTime pos, const QVariant &value, int i
     }
     if (auto ptr = m_model.lock()) {
         const QVariant previousValue = getKeyModel(index)->getInterpolatedValue(pos);
-        qDebug() << "::::: UPDATE KLMMODELLIST KEYFRAME AT: " << pos.frames(25);
         auto *command = new AssetKeyframeCommand(ptr, index, value, pos, parentCommand);
         pCore->groupAssetKeyframeCommand(ptr->getOwnerId(), ptr->getAssetId(), index, pos, previousValue, value, ix, command);
         if (parentCommand == nullptr) {
@@ -680,12 +716,20 @@ bool KeyframeModelList::updateKeyframeType(GenTime pos, int type, const QPersist
     for (const auto &param : m_parameters) {
         res = res && param.second->updateKeyframeType(pos, type, undo, redo);
     }
+    if (!res) {
+        undo();
+        undo = []() { return true; };
+        redo = []() { return true; };
+    }
     return res;
 }
 
 KeyframeType::KeyframeEnum KeyframeModelList::keyframeType(GenTime pos) const
 {
-    QWriteLocker locker(&m_lock);
+    // Read-only query called on every playback frame from
+    // KeyframeContainer::refreshParamsAt(); it used to take the exclusive
+    // write lock, serializing against every other keyframe reader.
+    READ_LOCK();
     if (singleKeyframe()) {
         bool ok = false;
         Keyframe kf = m_parameters.begin()->second->getNextKeyframe(GenTime(-1), &ok);
@@ -721,6 +765,15 @@ int KeyframeModelList::count() const
     READ_LOCK();
     if (m_parameters.size() > 0) return m_parameters.begin()->second->rowCount();
     return 0;
+}
+
+QList<GenTime> KeyframeModelList::getKeyframePositions() const
+{
+    READ_LOCK();
+    if (m_parameters.empty()) {
+        return {};
+    }
+    return m_parameters.begin()->second->getKeyframePos();
 }
 
 Keyframe KeyframeModelList::getNextKeyframe(const GenTime &pos, bool *ok) const
@@ -761,8 +814,8 @@ KeyframeType::KeyframeEnum KeyframeModelList::getKeyframeTypeForPos(const GenTim
 bool KeyframeModelList::hasKeyframes(const QPersistentModelIndex index) const
 {
     READ_LOCK();
-    Q_ASSERT(m_parameters.count(index) > 0);
-    return m_parameters.at(index)->keyframesCount() > 0;
+    const auto it = m_parameters.find(index);
+    return it != m_parameters.end() && it->second->keyframesCount() > 0;
 }
 
 void KeyframeModelList::refresh()
@@ -814,21 +867,46 @@ void KeyframeModelList::reset()
 QVariant KeyframeModelList::getInterpolatedValue(int pos, const QPersistentModelIndex &index) const
 {
     READ_LOCK();
-    Q_ASSERT(m_parameters.count(index) > 0);
-    return m_parameters.at(index)->getInterpolatedValue(pos);
+    const auto it = m_parameters.find(index);
+    return it == m_parameters.cend() ? QVariant() : it->second->getInterpolatedValue(pos);
 }
 
 QVariant KeyframeModelList::getInterpolatedValue(const GenTime &pos, const QPersistentModelIndex &index) const
 {
     READ_LOCK();
-    Q_ASSERT(m_parameters.count(index) > 0);
-    return m_parameters.at(index)->getInterpolatedValue(pos);
+    const auto it = m_parameters.find(index);
+    return it == m_parameters.cend() ? QVariant() : it->second->getInterpolatedValue(pos);
+}
+
+bool KeyframeModelList::getInterpolatedRect(int pos, const QPersistentModelIndex &index, QRect &rect, double &opacity) const
+{
+    READ_LOCK();
+    const auto it = m_parameters.find(index);
+    return it != m_parameters.end() && it->second->getInterpolatedRect(pos, rect, opacity);
+}
+
+bool KeyframeModelList::getInterpolatedPoint(int pos, const QPersistentModelIndex &index, QPointF &point) const
+{
+    READ_LOCK();
+    const auto it = m_parameters.find(index);
+    return it != m_parameters.end() && it->second->getInterpolatedPoint(pos, point);
+}
+
+bool KeyframeModelList::getInterpolatedColor(int pos, const QPersistentModelIndex &index, QColor &color) const
+{
+    READ_LOCK();
+    const auto it = m_parameters.find(index);
+    return it != m_parameters.end() && it->second->getInterpolatedColor(pos, color);
 }
 
 KeyframeModel *KeyframeModelList::getKeyModel()
 {
     if (m_inTimelineIndex.isValid()) {
-        return m_parameters.at(m_inTimelineIndex).get();
+        const auto it = m_parameters.find(m_inTimelineIndex);
+        if (it != m_parameters.end()) {
+            return it->second.get();
+        }
+        m_inTimelineIndex = QPersistentModelIndex();
     }
     if (auto ptr = m_model.lock()) {
         for (const auto &param : m_parameters) {
@@ -851,14 +929,16 @@ KeyframeModel *KeyframeModelList::getKeyModel()
 
 KeyframeModel *KeyframeModelList::getKeyModel(const QPersistentModelIndex &index)
 {
-    if (m_parameters.size() > 0) {
-        if (m_parameters.find(index) != m_parameters.end()) {
-            return m_parameters.at(index).get();
+    if (!m_parameters.empty()) {
+        auto it = m_parameters.find(index);
+        if (it != m_parameters.end()) {
+            return it->second.get();
         }
         if (auto ptr = m_model.lock()) {
             auto ix = ptr->index(index.row(), 0);
-            if (m_parameters.find(ix) != m_parameters.end()) {
-                return m_parameters.at(ix).get();
+            it = m_parameters.find(ix);
+            if (it != m_parameters.end()) {
+                return it->second.get();
             }
         }
     }
@@ -867,18 +947,20 @@ KeyframeModel *KeyframeModelList::getKeyModel(const QPersistentModelIndex &index
 
 void KeyframeModelList::moveKeyframes(int oldIn, int in, Fun &undo, Fun &redo)
 {
+    if (m_parameters.empty()) {
+        return;
+    }
     // Get list of keyframes positions
     QList<GenTime> positions = m_parameters.begin()->second->getKeyframePos();
     GenTime offset(in - oldIn, pCore->getCurrentFps());
     if (in > oldIn) {
-        // Moving to the right, process in reverse order to prevent collisions
-        std::sort(positions.begin(), positions.end(), std::greater<>());
-    } else {
-        std::sort(positions.begin(), positions.end());
+        // Moving to the right, process in reverse order to prevent collisions.
+        // getKeyframePos() is already in sorted (map) order.
+        std::reverse(positions.begin(), positions.end());
     }
     for (const auto &param : m_parameters) {
         for (auto frame : std::as_const(positions)) {
-            param.second->moveKeyframe(frame, frame + offset, QVariant(), true, undo, redo);
+            param.second->moveOneKeyframe(frame, frame + offset, QVariant(), true, undo, redo);
         }
     }
 }
@@ -893,8 +975,7 @@ void KeyframeModelList::resizeKeyframes(int oldIn, int oldOut, int in, int out, 
             GenTime old_in(oldIn, pCore->getCurrentFps());
             GenTime new_in(in + offset, pCore->getCurrentFps());
             getKeyframe(new_in, &ok2);
-            positions = m_parameters.begin()->second->getKeyframePos();
-            std::sort(positions.begin(), positions.end());
+            positions = m_parameters.begin()->second->getKeyframePos(); // already sorted
             for (const auto &param : m_parameters) {
                 if (offset > 0) {
                     QVariant value = param.second->getInterpolatedValue(new_in);
@@ -903,11 +984,11 @@ void KeyframeModelList::resizeKeyframes(int oldIn, int oldOut, int in, int out, 
                 for (auto frame : std::as_const(positions)) {
                     if (new_in > GenTime()) {
                         if (frame > new_in) {
-                            param.second->moveKeyframe(frame, frame - new_in, QVariant(), true, undo, redo);
+                            param.second->moveOneKeyframe(frame, frame - new_in, QVariant(), true, undo, redo);
                             continue;
                         }
                     } else if (frame > GenTime()) {
-                        param.second->moveKeyframe(frame, frame - new_in, QVariant(), true, undo, redo);
+                        param.second->moveOneKeyframe(frame, frame - new_in, QVariant(), true, undo, redo);
                         continue;
                     }
                     if (frame != GenTime()) {
@@ -970,7 +1051,7 @@ void KeyframeModelList::resizeKeyframes(int oldIn, int oldOut, int in, int out, 
                 if (kf.first == current_in) {
                     // We have a 2 keyframes situation, move last one to new out
                     for (const auto &param : m_parameters) {
-                        param.second->moveKeyframe(old_out, new_out, QVariant(), true, undo, redo);
+                        param.second->moveOneKeyframe(old_out, new_out, QVariant(), true, undo, redo);
                     }
                     return;
                 }
@@ -1004,39 +1085,90 @@ void KeyframeModelList::checkConsistency()
     if (m_parameters.size() < 2) {
         return;
     }
-    // Check keyframes in all parameters
+    // Check keyframes in all parameters. getKeyframePos() is sorted
+    // (map order), so union and missing-detection are linear merges
+    // instead of QList::contains scans or std::set node allocations:
+    // O(P*N) rather than O(P*N^2) (a10). GenTime equality is fuzzy
+    // (<0.9 frame) and map keys are >1 frame apart, so the
+    // two-pointer walk matches contains() semantics.
     QList<GenTime> fullList;
     for (const auto &param : m_parameters) {
-        QList<GenTime> list = param.second->getKeyframePos();
-        for (auto &time : list) {
-            if (!fullList.contains(time)) {
-                fullList << time;
+        const QList<GenTime> list = param.second->getKeyframePos();
+        QList<GenTime> merged;
+        merged.reserve(fullList.size() + list.size());
+        qsizetype i = 0;
+        qsizetype j = 0;
+        while (i < fullList.size() && j < list.size()) {
+            if (fullList[i] == list[j]) {
+                merged << fullList[i];
+                ++i;
+                ++j;
+            } else if (fullList[i] < list[j]) {
+                merged << fullList[i++];
+            } else {
+                merged << list[j++];
             }
         }
+        while (i < fullList.size()) {
+            merged << fullList[i++];
+        }
+        while (j < list.size()) {
+            merged << list[j++];
+        }
+        fullList = merged;
     }
-    Fun local_update = []() { return true; };
-    auto type = KeyframeType::KeyframeEnum(KdenliveSettings::defaultkeyframeinterp());
     for (const auto &param : m_parameters) {
-        QList<GenTime> list = param.second->getKeyframePos();
-        for (auto &time : fullList) {
-            if (!list.contains(time)) {
-                qDebug() << " = = = \n\n = = = = \n\nWARNING; MISSING KF DETECTED AT: " << time.seconds() << "\n\n= = = \n\n= = =";
-                pCore->displayMessage(i18n("Missing keyframe detected at %1, automatically re-added", time.seconds()), ErrorMessage);
-                QVariant missingVal = param.second->getInterpolatedValue(time);
-                local_update = param.second->addKeyframe_lambda(time, type, missingVal, false);
-                local_update();
+        const QList<GenTime> list = param.second->getKeyframePos();
+        qsizetype j = 0;
+        for (const auto &time : fullList) {
+            while (j < list.size() && list[j] < time) {
+                ++j;
             }
+            if (j < list.size() && list[j] == time) {
+                continue;
+            }
+            qDebug() << " = = = \n\n = = = = \n\nWARNING; MISSING KF DETECTED AT: " << time.seconds() << "\n\n= = = \n\n= = =";
+            pCore->displayMessage(i18n("Missing keyframe detected at %1, automatically re-added", time.seconds()), ErrorMessage);
+            // Reuse the interpolation type of a parameter that does have
+            // this keyframe instead of the user's default, so repairing
+            // consistency does not change the animation curve.
+            auto type = KeyframeModel::convertFromMltType(mlt_keyframe_type(KdenliveSettings::defaultkeyframeinterp()));
+            for (const auto &donor : m_parameters) {
+                bool ok = false;
+                const Keyframe kf = donor.second->getKeyframe(time, &ok);
+                if (ok) {
+                    type = kf.second;
+                    break;
+                }
+            }
+            QVariant missingVal = param.second->getInterpolatedValue(time);
+            if (!missingVal.isValid()) {
+                if (auto ptr = m_model.lock()) {
+                    missingVal = ptr->data(param.first, AssetParameterModel::DefaultRole);
+                }
+            }
+            if (!missingVal.isValid()) {
+                missingVal = QVariant(0.);
+            }
+            Fun local_update = param.second->addKeyframe_lambda(time, type, missingVal, false);
+            local_update();
         }
     }
 }
 
 GenTime KeyframeModelList::getPosAtIndex(int ix)
 {
+    if (m_parameters.empty()) {
+        return GenTime();
+    }
     return m_parameters.begin()->second->getPosAtIndex(ix);
 }
 
 int KeyframeModelList::getIndexForPos(GenTime pos)
 {
+    if (m_parameters.empty()) {
+        return -1;
+    }
     return m_parameters.begin()->second->getIndexForPos(pos);
 }
 
@@ -1075,6 +1207,10 @@ void KeyframeModelList::setScaledInfo(int sourcePos)
         m_scaledLimits.second = pCore->getItemDuration(owner);
     }
     QVector<int> selection = selectedKeyframes();
+    if (selection.isEmpty()) {
+        m_scaledKFInfo.clear();
+        return;
+    }
     std::sort(selection.begin(), selection.end());
     auto km = m_parameters.begin()->second;
     bool ok;
@@ -1116,7 +1252,6 @@ void KeyframeModelList::moveScaledKeyframe(int updatedPos, bool logUndo, bool up
     bool success = true;
     double percentage;
     int kfrCount = 1;
-    qDebug() << "1111111111111111111\n\n::: SCALED MOVING TO: " << updatedPos << ", LOGUNDO: " << logUndo << "\n\n1111111111111111111111";
     for (auto i = m_scaledKFInfo.cbegin(), end = m_scaledKFInfo.cend(); i != end; ++i) {
         int cnt = i.value().size();
         kfrCount = qMax(cnt, kfrCount);
@@ -1128,7 +1263,7 @@ void KeyframeModelList::moveScaledKeyframe(int updatedPos, bool logUndo, bool up
         updatedPos = qMax(m_scaledLimits.first + kfrCount, updatedPos);
         percentage = double(updatedPos - m_scaledRange.first) / (m_scaledRange.second - m_scaledRange.first);
     }
-    if (percentage < 0.01 || percentage == m_lastResizePercentage) {
+    if (!std::isfinite(percentage) || percentage < 0.01 || percentage == m_lastResizePercentage) {
         return;
     }
     GenTime firstKeyframe;
@@ -1157,7 +1292,8 @@ void KeyframeModelList::moveScaledKeyframe(int updatedPos, bool logUndo, bool up
                                                  : m_scaledRange.first + (j.second - m_scaledRange.first) * percentage;
             // qBound returns random numbers
             // updatedFrame = qBound(m_scaledLimits.first, updatedFrame, m_scaledLimits.second);
-            if (updatedFrame == j.first) {
+            if (updatedFrame == j.second) {
+                // j is {index, frame}: this compared against the index.
                 continue;
             }
             if (hasKeyframe(updatedFrame)) {

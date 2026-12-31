@@ -8,6 +8,8 @@
 
 #include "kis_cubic_curve.h"
 
+#include <algorithm>
+
 #include <QPointF>
 #include <QSharedData>
 #include <QStringList>
@@ -94,6 +96,9 @@ protected:
     QVector<T> m_d;
 
     QVector<T> m_h;
+    // Cumulative interval starts (size intervals+1), built by the same
+    // accumulation the old linear findRegion() did, for binary search.
+    QVector<T> m_x;
     T m_begin;
     T m_end;
     int m_intervals{0};
@@ -120,6 +125,18 @@ public:
      */
     void createSpline(const QList<T_point> &a)
     {
+        if (a.size() < 2) {
+            // Empty/single-point curve (malformed stored string): stay
+            // degenerate instead of constFirst()/resize(-1) aborts.
+            m_intervals = 0;
+            m_begin = m_end = a.isEmpty() ? 0 : a.constFirst().x();
+            m_a = {a.isEmpty() ? T(0) : a.constFirst().y(), a.isEmpty() ? T(0) : a.constFirst().y()};
+            m_b = {T(0)};
+            m_c = {T(0), T(0)};
+            m_d = {T(0)};
+            m_h = {T(1)};
+            return;
+        }
         int intervals = m_intervals = a.size() - 1;
         int i;
         m_begin = a.constFirst().x();
@@ -130,11 +147,16 @@ public:
         m_c.clear();
         m_d.resize(intervals);
         m_h.resize(intervals);
+        m_x.resize(intervals + 1);
 
+        T xAccum = m_begin;
         for (i = 0; i < intervals; ++i) {
             m_h[i] = a[i + 1].x() - a[i].x();
+            m_x[i] = xAccum;
+            xAccum += m_h[i];
             m_a.append(a[i].y());
         }
+        m_x[intervals] = xAccum;
         m_a.append(a.last().y());
 
         QList<T> tri_b;
@@ -189,25 +211,32 @@ protected:
      */
     int findRegion(T x, T &x0) const
     {
-        int i;
-        x0 = m_begin;
-        for (i = 0; i < m_intervals; ++i) {
-            if (x >= x0 && x < x0 + m_h[i]) {
-                return i;
-            }
-            x0 += m_h[i];
+        if (m_intervals <= 0) {
+            x0 = m_begin;
+            return 0;
         }
-        if (x >= x0) {
-            x0 -= m_h[m_intervals - 1];
+        // Paint evaluates value() once per pixel column; the old linear scan
+        // made that O(width * points) per repaint (x ghost curves). Binary
+        // search over cumulative starts keeps identical interval semantics:
+        // x in [m_x[i], m_x[i+1]) -> i, x >= end -> last interval.
+        if (x < m_begin) {
+            qDebug("X value: %f\n", x);
+            qDebug("m_begin: %f\n", m_begin);
+            qDebug("m_end  : %f\n", m_end);
+            Q_ASSERT_X(0, "findRegion", "X value is outside regions");
+            /* **never reached** */
+            x0 = m_begin;
+            return -1;
+        }
+        if (x >= m_x[m_intervals]) {
+            // Same arithmetic as the old scan (accumulated end minus last h).
+            x0 = m_x[m_intervals] - m_h[m_intervals - 1];
             return m_intervals - 1;
         }
-
-        qDebug("X value: %f\n", x);
-        qDebug("m_begin: %f\n", m_begin);
-        qDebug("m_end  : %f\n", m_end);
-        Q_ASSERT_X(0, "findRegion", "X value is outside regions");
-        /* **never reached** */
-        return -1;
+        int i = int(std::upper_bound(m_x.cbegin(), m_x.cend(), x) - m_x.cbegin()) - 1;
+        i = qBound(0, i, m_intervals - 1);
+        x0 = m_x[i];
+        return i;
     }
 };
 
@@ -359,11 +388,21 @@ void KisCubicCurve::setPoints(const QList<QPointF> &points)
 {
     d->data.detach();
     d->data->points = points;
+    d->data->keepSorted();
+    // Drop duplicate x values: a zero-width interval divides by h == 0.
+    for (int i = d->data->points.size() - 1; i > 0; --i) {
+        if (qFuzzyCompare(d->data->points.at(i).x(), d->data->points.at(i - 1).x())) {
+            d->data->points.removeAt(i);
+        }
+    }
     d->data->invalidate();
 }
 
 int KisCubicCurve::setPoint(int idx, const QPointF &point)
 {
+    if (idx < 0 || idx >= d->data->points.size()) {
+        return -1;
+    }
     d->data.detach();
     d->data->points[idx] = point;
     d->data->keepSorted();
@@ -382,6 +421,9 @@ int KisCubicCurve::addPoint(const QPointF &point)
 
 void KisCubicCurve::removePoint(int idx)
 {
+    if (idx < 0 || idx >= d->data->points.size()) {
+        return;
+    }
     d->data.detach();
     d->data->points.removeAt(idx);
     d->data->invalidate();

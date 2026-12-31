@@ -65,6 +65,9 @@ NegQColor WheelContainer::color() const
 void WheelContainer::setColor(const QList<double> &values)
 {
     const NegQColor color = NegQColor::fromRgbF(values.at(0) / m_sizeFactor, values.at(1) / m_sizeFactor, values.at(2) / m_sizeFactor);
+    if (qAbs(color.redF() - m_color.redF()) < 1e-9 && qAbs(color.greenF() - m_color.greenF()) < 1e-9 && qAbs(color.blueF() - m_color.blueF()) < 1e-9) {
+        return;
+    }
     m_color = color;
     drawSlider();
     update();

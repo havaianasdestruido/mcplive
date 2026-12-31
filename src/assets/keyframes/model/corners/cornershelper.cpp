@@ -25,6 +25,9 @@ void CornersHelper::slotUpdateFromMonitorData(const QVariantList &v)
     QSize frameSize = pCore->getCurrentFrameSize();
     int ix = 0;
     for (const auto &point : points) {
+        if (ix + 1 >= m_indexes.size()) {
+            break;
+        }
         QPointF pt = point.toPointF();
         double x = (pt.x() / frameSize.width() + 1) / 3;
         double y = (pt.y() / frameSize.height() + 1) / 3;

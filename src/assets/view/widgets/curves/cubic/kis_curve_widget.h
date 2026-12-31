@@ -10,6 +10,7 @@
 // Qt includes.
 
 #include <QColor>
+#include <QPolygonF>
 #include <QWidget>
 
 #include "../abstractcurvewidget.h"
@@ -66,6 +67,9 @@ public:
     /** @brief Set the color used to draw the curve line. An invalid/default-constructed QColor means "use palette text". */
     void setCurveColor(const QColor &color)
     {
+        if (m_curveColor == color) {
+            return;
+        }
         m_curveColor = color;
         update();
     }
@@ -73,6 +77,9 @@ public:
     /** @brief Set ghost curves (other channels) to draw faintly behind the active curve. */
     void setGhostCurves(const QList<QPair<KisCubicCurve, QColor>> &curves)
     {
+        if (m_ghostCurves == curves) {
+            return;
+        }
         m_ghostCurves = curves;
         update();
     }
@@ -95,4 +102,15 @@ private:
     QColor m_colorGuide;
     QColor m_curveColor;
     QList<QPair<KisCubicCurve, QColor>> m_ghostCurves;
+    // Polyline caches: paintEvent used to evaluate the spline once per pixel
+    // column (plus once per ghost) on every repaint, including expose/hover
+    // repaints where nothing changed. Keyed by points + plot size.
+    QPolygonF m_cachedPoly;
+    QList<QPointF> m_cachedPoints;
+    int m_cachedPolyW{-1};
+    int m_cachedPolyH{-1};
+    QVector<QPolygonF> m_cachedGhostPolys;
+    QList<QPair<KisCubicCurve, QColor>> m_cachedGhosts;
+    int m_cachedGhostW{-1};
+    int m_cachedGhostH{-1};
 };

@@ -96,9 +96,13 @@ void GeometryEditWidget::monitorSeek(int pos)
     // Update monitor scene for geometry params
     int start = m_model->data(m_index, AssetParameterModel::ParentPositionRole).toInt();
     int end = start + m_model->data(m_index, AssetParameterModel::ParentDurationRole).toInt();
-    if (pos >= start && pos < end) {
+    const bool inRange = pos >= start && pos < end;
+    if (inRange == (m_lastSeekInRange == 1)) {
+        return; // playback frame, nothing changed
+    }
+    m_lastSeekInRange = inRange ? 1 : 0;
+    if (inRange) {
         m_geom->connectMonitor(true);
-        qDebug() << ":::: MONITOR SEEK INSIDE EFFECT!!!!!\n__________________";
         pCore->getMonitor(m_model->monitorId)->setEffectKeyframe(true, false);
     } else {
         if (m_geom->connectMonitor(false)) {
@@ -109,6 +113,7 @@ void GeometryEditWidget::monitorSeek(int pos)
 
 void GeometryEditWidget::slotInitMonitor(bool active, bool outside)
 {
+    m_lastSeekInRange = -1;
     m_geom->connectMonitor(active);
     Monitor *monitor = pCore->getMonitor(m_model->monitorId);
     if (active) {

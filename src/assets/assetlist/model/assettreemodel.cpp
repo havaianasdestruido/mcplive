@@ -40,7 +40,7 @@ Qt::ItemFlags AssetTreeModel::flags(const QModelIndex &index) const
 {
     if (!index.isValid()) return Qt::ItemFlags();
     std::shared_ptr<TreeItem> item = getItemById(int(index.internalId()));
-    if (item->dataColumn(AssetTreeModel::IdCol) == QStringLiteral("root")) {
+    if (item->dataColumn(AssetTreeModel::IdCol).toString() == QLatin1String("root")) {
         return Qt::ItemIsEnabled | Qt::ItemIsSelectable;
     }
     return Qt::ItemIsDragEnabled | Qt::ItemIsEnabled | Qt::ItemIsSelectable;
@@ -101,13 +101,23 @@ QVariant AssetTreeModel::data(const QModelIndex &index, int role) const
     case TenBitRole:
         return item->dataColumn(AssetTreeModel::TenBitCol);
     case Qt::DecorationRole: {
-        if (item->dataColumn(AssetTreeModel::IdCol).toString() == QLatin1String("root") || item->dataColumn(0).toString().isEmpty()) {
+        // Queried for every visible row on every repaint/scroll: fetch each
+        // column once and build the icon-provider key in a single allocation.
+        // The pixmap itself is cached inside AssetIconProvider.
+        const QString name = item->dataColumn(AssetTreeModel::NameCol).toString();
+        if (name.isEmpty() || item->dataColumn(AssetTreeModel::IdCol).toString() == QLatin1String("root")) {
             return QIcon();
         }
         if (auto pt = item->parentItem().lock()) {
-            return QIcon(m_assetIconProvider->makePixmap(pt->dataColumn(0).toString() + QLatin1String("/") +
-                                                         QString::number(item->dataColumn(AssetTreeModel::TypeCol).toInt()) + QLatin1String("/") +
-                                                         item->dataColumn(0).toString().at(0).toUpper()));
+            const QString category = pt->dataColumn(AssetTreeModel::NameCol).toString();
+            QString key;
+            key.reserve(category.size() + 8);
+            key.append(category);
+            key.append(QLatin1Char('/'));
+            key.append(QString::number(item->dataColumn(AssetTreeModel::TypeCol).toInt()));
+            key.append(QLatin1Char('/'));
+            key.append(name.at(0).toUpper());
+            return QIcon(m_assetIconProvider->makePixmap(key));
         }
         return QIcon();
     }

@@ -43,6 +43,9 @@ void RotatedRectHelper::refreshParams(int pos)
     double rotation = 0;
     QPointF rotation_anchor(0.5, 0.5);
     std::shared_ptr<KeyframeModelList> keyframes = m_model->getKeyframeModel();
+    if (!keyframes) {
+        return;
+    }
 
     // Find rotation parameter and get its interpolated value
     for (const auto &ix : std::as_const(m_indexes)) {
@@ -53,8 +56,10 @@ void RotatedRectHelper::refreshParams(int pos)
         } else if (name == QLatin1String("rotate_anchor")) {
             const QString anchorData = keyframes->getInterpolatedValue(pos, ix).toString();
             qDebug() << "::: GOT ANCHOR DATA: " << anchorData;
-            QStringList anchors = anchorData.split(QLatin1Char(' '));
-            rotation_anchor = QPointF(anchors.at(0).toDouble(), anchors.at(1).toDouble());
+            QStringList anchors = anchorData.split(QLatin1Char(' '), Qt::SkipEmptyParts);
+            if (anchors.size() >= 2) {
+                rotation_anchor = QPointF(anchors.at(0).toDouble(), anchors.at(1).toDouble());
+            }
         }
     }
 

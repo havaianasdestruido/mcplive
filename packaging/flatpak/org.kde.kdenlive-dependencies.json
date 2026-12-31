@@ -1,5 +1,5 @@
 {
-    "name": "org.kde.kdenlive-dependencies",
+    "name": "ultimate.quack.mcplive-dependencies",
     "modules": [
         {
             "name": "fftw-float",

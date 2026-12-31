@@ -1,0 +1,679 @@
+{
+  "$defs": {
+    "apiVersion": {
+      "description": "Versão da API como maior.menor, ex.: 1.0.",
+      "pattern": "^[0-9]+\\.[0-9]+$",
+      "type": "string"
+    },
+    "localized": {
+      "anyOf": [
+        {
+          "maxLength": 4000,
+          "minLength": 1,
+          "type": "string"
+        },
+        {
+          "additionalProperties": {
+            "maxLength": 4000,
+            "minLength": 1,
+            "type": "string"
+          },
+          "anyOf": [
+            {
+              "required": [
+                "pt-BR"
+              ]
+            },
+            {
+              "required": [
+                "en"
+              ]
+            }
+          ],
+          "minProperties": 1,
+          "propertyNames": {
+            "pattern": "^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$"
+          },
+          "type": "object"
+        }
+      ],
+      "description": "Texto para o usuário: string simples (vale para todos os idiomas) ou mapa idioma->texto com pelo menos pt-BR ou en. O host escolhe o idioma da UI e cai para en, depois pt-BR, depois qualquer um."
+    },
+    "parameter": {
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "else": {
+            "not": {
+              "required": [
+                "options"
+              ]
+            }
+          },
+          "if": {
+            "properties": {
+              "type": {
+                "const": "enum"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "required": [
+              "options"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "enum": [
+                  "boolean",
+                  "string",
+                  "color",
+                  "file",
+                  "directory",
+                  "clip",
+                  "clips",
+                  "track",
+                  "sequence",
+                  "bin_item"
+                ]
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "min"
+                  ]
+                },
+                {
+                  "required": [
+                    "max"
+                  ]
+                },
+                {
+                  "required": [
+                    "step"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "not": {
+                  "const": "string"
+                }
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "multiline"
+                  ]
+                },
+                {
+                  "required": [
+                    "max_length"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "not": {
+                  "const": "file"
+                }
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "not": {
+              "required": [
+                "file_filter"
+              ]
+            }
+          }
+        }
+      ],
+      "description": "Um parâmetro configurável. label+description são obrigatórios: parâmetro sem documentação não entra (pedido da Fase 18).",
+      "properties": {
+        "advanced": {
+          "default": false,
+          "description": "true = recolhido em 'Avançado' na GUI; continua visível no MCP.",
+          "type": "boolean"
+        },
+        "default": {
+          "description": "Valor inicial na GUI e valor assumido no MCP quando omitido. Tem de ser do tipo declarado e dentro de min/max/options — o host confere (JSON Schema não cruza campos)."
+        },
+        "description": {
+          "$ref": "#/$defs/localized"
+        },
+        "file_filter": {
+          "description": "Filtro do seletor para type=file, ex.: *.srt *.vtt. Só apresentação; validar extensão de verdade é do script/host.",
+          "maxLength": 200,
+          "type": "string"
+        },
+        "group": {
+          "$ref": "#/$defs/slug",
+          "description": "Id de um parameter_groups. Sem grupo = seção principal."
+        },
+        "id": {
+          "$ref": "#/$defs/slug"
+        },
+        "label": {
+          "$ref": "#/$defs/localized"
+        },
+        "max": {
+          "description": "Máximo inclusivo. min <= max, conferido pelo host.",
+          "type": "number"
+        },
+        "max_length": {
+          "description": "Teto de caracteres para type=string.",
+          "maximum": 100000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "min": {
+          "description": "Mínimo inclusivo (integer/number/duration_seconds/time_frame).",
+          "type": "number"
+        },
+        "multiline": {
+          "default": false,
+          "description": "type=string com caixa de texto de várias linhas.",
+          "type": "boolean"
+        },
+        "options": {
+          "description": "Obrigatório para type=enum, proibido nos demais (allOf abaixo).",
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "description": {
+                "$ref": "#/$defs/localized"
+              },
+              "label": {
+                "$ref": "#/$defs/localized"
+              },
+              "value": {
+                "description": "Valor que chega em params. Estável: renomear quebra presets.",
+                "type": [
+                  "string",
+                  "integer",
+                  "number",
+                  "boolean"
+                ]
+              }
+            },
+            "required": [
+              "value",
+              "label"
+            ],
+            "type": "object"
+          },
+          "maxItems": 256,
+          "minItems": 1,
+          "type": "array"
+        },
+        "required": {
+          "default": false,
+          "description": "true = sem valor (e sem default) não roda. Parâmetro com default nunca é required na prática; o host rejeita required=true junto de default.",
+          "type": "boolean"
+        },
+        "step": {
+          "description": "Passo do controle na GUI (slider/spinbox). Não arredonda valor vindo do MCP.",
+          "exclusiveMinimum": 0,
+          "type": "number"
+        },
+        "type": {
+          "description": "boolean/integer/number/string/enum: escalares. color: #RRGGBB ou #AARRGGBB. file/directory: caminho escolhido pelo usuário (a GUI abre seletor; o MCP recebe caminho dentro das raízes). clip/track/sequence/bin_item: id estável (clip:..., track:..., sequence:..., bin:...); clips: lista de ids de clipe. duration_seconds: número >= 0 em segundos. time_frame: inteiro >= 0, frame absoluto na sequência alvo.",
+          "enum": [
+            "boolean",
+            "integer",
+            "number",
+            "string",
+            "enum",
+            "color",
+            "file",
+            "directory",
+            "clip",
+            "clips",
+            "track",
+            "sequence",
+            "bin_item",
+            "duration_seconds",
+            "time_frame"
+          ],
+          "type": "string"
+        },
+        "unit": {
+          "description": "Unidade exibida ao lado do campo, ex.: dB, s, %, px. Só apresentação; o valor é sempre o número puro.",
+          "maxLength": 16,
+          "type": "string"
+        },
+        "visible_when": {
+          "additionalProperties": false,
+          "description": "Mostra só quando outro parâmetro tem o valor dado (ex.: modo=personalizado libera o limiar). Só apresentação: valor escondido continua valendo e continua em params.",
+          "properties": {
+            "equals": {
+              "type": [
+                "string",
+                "integer",
+                "number",
+                "boolean"
+              ]
+            },
+            "parameter": {
+              "$ref": "#/$defs/slug"
+            }
+          },
+          "required": [
+            "parameter",
+            "equals"
+          ],
+          "type": "object"
+        }
+      },
+      "required": [
+        "id",
+        "type",
+        "label",
+        "description"
+      ],
+      "type": "object"
+    },
+    "permission": {
+      "description": "project.read/edit/save: abrir informações, mutar e salvar o projeto. bin/timeline/effects/subtitles: escopos de leitura/edição. filesystem.read/write: fora do projeto, sempre dentro das raízes permitidas e dos caminhos vindos de parâmetros file/directory. network: qualquer acesso de rede. subprocess: rodar executável externo. models.use: inferência com modelo do catálogo. render.start: disparar render/exportação.",
+      "enum": [
+        "project.read",
+        "project.edit",
+        "project.save",
+        "bin.read",
+        "bin.edit",
+        "timeline.read",
+        "timeline.edit",
+        "effects.edit",
+        "subtitles.edit",
+        "filesystem.read",
+        "filesystem.write",
+        "network",
+        "subprocess",
+        "models.use",
+        "render.start"
+      ],
+      "type": "string"
+    },
+    "slug": {
+      "description": "Identificador de parâmetro/grupo: minúsculas, dígitos e _, começando por letra. É a chave em params e no MCP; renomear quebra presets — trate como API pública.",
+      "maxLength": 64,
+      "minLength": 1,
+      "pattern": "^[a-z][a-z0-9_]*$",
+      "type": "string"
+    }
+  },
+  "$id": "urn:mcplive:script-manifest:1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Contrato de um script que roda dentro do editor (GUI) e, opcionalmente, via MCP com os mesmos parâmetros. Ver manifest.md neste diretório. Campos desconhecidos são erro: additionalProperties=false em todos os objetos, para typo não virar comportamento silencioso.",
+  "properties": {
+    "$schema": {
+      "description": "Opcional; só para editores. Valor recomendado: urn:mcplive:script-manifest:1. O host ignora este campo.",
+      "type": "string"
+    },
+    "api": {
+      "additionalProperties": false,
+      "description": "Faixa da API Python (api.md) que o script aceita.",
+      "properties": {
+        "max_exclusive": {
+          "$ref": "#/$defs/apiVersion",
+          "description": "Primeira versão da API NÃO suportada. Omitir = sem teto conhecido (o host ainda recusa se faltar recurso obrigatório)."
+        },
+        "min": {
+          "$ref": "#/$defs/apiVersion"
+        }
+      },
+      "required": [
+        "min"
+      ],
+      "type": "object"
+    },
+    "author": {
+      "maxLength": 200,
+      "minLength": 1,
+      "type": "string"
+    },
+    "capabilities": {
+      "additionalProperties": false,
+      "description": "Comportamento que GUI e MCP precisam saber antes de rodar.",
+      "properties": {
+        "destructive": {
+          "default": false,
+          "description": "true = remove/substitui conteúdo de forma relevante (apagar clipes, sobrescrever arquivo). No MCP exige confirm_token; na GUI, confirmação com resumo.",
+          "type": "boolean"
+        },
+        "mcp_expose": {
+          "default": false,
+          "description": "true = aparece na tool MCP de scripts com os mesmos parâmetros. Padrão false: expor a agente é opt-in do autor (e do usuário, para script de terceiros).",
+          "type": "boolean"
+        },
+        "mutates_project": {
+          "description": "true = pode alterar projeto/timeline/bin. Tem de bater com as permissões *.edit declaradas; divergência é erro de validação do host.",
+          "type": "boolean"
+        },
+        "requires_project": {
+          "default": true,
+          "description": "false só para utilidade que não toca projeto nenhum.",
+          "type": "boolean"
+        },
+        "requires_selection": {
+          "default": false,
+          "description": "true = a GUI desabilita sem seleção na timeline/bin e o MCP exige os ids no parâmetro de escopo.",
+          "type": "boolean"
+        },
+        "supports_dry_run": {
+          "default": true,
+          "description": "true = aceita dry_run e devolve o plano sem aplicar. Script que muta deve suportar; false é exceção justificada na documentação.",
+          "type": "boolean"
+        },
+        "undoable": {
+          "default": true,
+          "description": "true = toda mutação entra numa única transação desfazível (api.md). false exige aviso explícito na GUI e confirm_token no MCP.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "mutates_project"
+      ],
+      "type": "object"
+    },
+    "category": {
+      "default": "utilidades",
+      "description": "Agrupamento no menu/painel de scripts. Valor fechado de propósito: categoria nova é mudança de schema, não texto livre.",
+      "enum": [
+        "edicao",
+        "audio",
+        "video",
+        "legendas",
+        "efeitos",
+        "organizacao",
+        "analise",
+        "exportacao",
+        "utilidades"
+      ],
+      "type": "string"
+    },
+    "dependencies": {
+      "additionalProperties": false,
+      "description": "O que precisa existir antes de rodar. Faltando algo, o host mostra o que falta e como instalar; nunca instala em silêncio.",
+      "properties": {
+        "models": {
+          "default": [],
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "description": "Id do modelo no catálogo da Fase 15, ex.: whisper-large-v3, face-detector. O script pede o modelo pelo id; baixar é decisão do usuário na UI de modelos.",
+                "maxLength": 128,
+                "pattern": "^[a-z0-9]+([._-][a-z0-9]+)*$",
+                "type": "string"
+              },
+              "optional": {
+                "default": false,
+                "type": "boolean"
+              },
+              "reason": {
+                "$ref": "#/$defs/localized"
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "type": "object"
+          },
+          "maxItems": 32,
+          "type": "array"
+        },
+        "python_packages": {
+          "default": [],
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "name": {
+                "description": "Nome do pacote no PyPI, ex.: numpy. Sem URL, sem caminho local, sem extras arbitrários.",
+                "pattern": "^[A-Za-z0-9]+([._-][A-Za-z0-9]+)*$",
+                "type": "string"
+              },
+              "optional": {
+                "default": false,
+                "description": "true = o script degrada sem ele (e diz isso no resultado).",
+                "type": "boolean"
+              },
+              "reason": {
+                "$ref": "#/$defs/localized"
+              },
+              "version": {
+                "description": "Restrição PEP 440, ex.: >=1.26,<3. Omitir = qualquer versão.",
+                "maxLength": 100,
+                "type": "string"
+              }
+            },
+            "required": [
+              "name"
+            ],
+            "type": "object"
+          },
+          "maxItems": 64,
+          "type": "array"
+        },
+        "system_tools": {
+          "default": [],
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "name": {
+                "description": "Executável procurado no PATH, ex.: ffmpeg. Sem caminho: quem resolve é o host.",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+                "type": "string"
+              },
+              "optional": {
+                "default": false,
+                "type": "boolean"
+              },
+              "reason": {
+                "$ref": "#/$defs/localized"
+              }
+            },
+            "required": [
+              "name"
+            ],
+            "type": "object"
+          },
+          "maxItems": 32,
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "description": {
+      "$ref": "#/$defs/localized",
+      "description": "Uma ou duas frases: o que faz e o que muda no projeto. É o texto da lista de scripts e da tool MCP."
+    },
+    "documentation": {
+      "description": "Arquivo Markdown dentro da pasta do script com a documentação longa (cada parâmetro, exemplos, limitações). Caminho relativo, sem sair da pasta. Recomendado para todo script da biblioteca.",
+      "pattern": "^(?!.*(?:^|/)\\.\\.(?:/|$))[^/\\\\][^\\\\]*\\.md$",
+      "type": "string"
+    },
+    "entrypoint": {
+      "additionalProperties": false,
+      "description": "Onde o host chama o script. Ver api.md: function(ctx, params) -> dict | None.",
+      "properties": {
+        "file": {
+          "description": "Arquivo .py relativo à pasta do script, ex.: main.py ou src/main.py. Sem .., sem caminho absoluto (o host confere de novo após resolver).",
+          "pattern": "^(?!.*(?:^|/)\\.\\.(?:/|$))[^/\\\\][^\\\\]*\\.py$",
+          "type": "string"
+        },
+        "function": {
+          "default": "run",
+          "description": "Função de nível de módulo chamada pelo host.",
+          "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "file",
+        "function"
+      ],
+      "type": "object"
+    },
+    "homepage": {
+      "format": "uri",
+      "pattern": "^https://",
+      "type": "string"
+    },
+    "icon": {
+      "description": "Ícone dentro da pasta do script (relativo). Sem ícone, a GUI usa o ícone genérico de script.",
+      "pattern": "^(?!.*(?:^|/)\\.\\.(?:/|$))[^/\\\\][^\\\\]*\\.(svg|png)$",
+      "type": "string"
+    },
+    "id": {
+      "description": "Identidade estável e única, estilo reverse-DNS em minúsculas, ex.: org.mcplive.cortar-silencio. Nunca reutilizar para outro script; renomear o script não muda o id (presets e histórico apontam para ele).",
+      "maxLength": 128,
+      "minLength": 3,
+      "pattern": "^[a-z0-9]+(\\.[a-z0-9]+(-[a-z0-9]+)*)+$",
+      "type": "string"
+    },
+    "license": {
+      "description": "Identificador SPDX, ex.: GPL-3.0-only, MIT. Obrigatório de fato para script distribuído; o schema não o exige para script pessoal do usuário.",
+      "maxLength": 200,
+      "minLength": 1,
+      "type": "string"
+    },
+    "name": {
+      "$ref": "#/$defs/localized"
+    },
+    "parameter_groups": {
+      "default": [],
+      "description": "Seções da janela de parâmetros. Parâmetro aponta para um grupo pelo campo group.",
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "description": {
+            "$ref": "#/$defs/localized"
+          },
+          "id": {
+            "$ref": "#/$defs/slug"
+          },
+          "label": {
+            "$ref": "#/$defs/localized"
+          }
+        },
+        "required": [
+          "id",
+          "label"
+        ],
+        "type": "object"
+      },
+      "maxItems": 32,
+      "type": "array"
+    },
+    "parameters": {
+      "description": "Parâmetros configuráveis, na ordem em que a GUI os mostra. Lista vazia é válida (script sem opções). Ids únicos — o host confere, JSON Schema não expressa unicidade por campo.",
+      "items": {
+        "$ref": "#/$defs/parameter"
+      },
+      "maxItems": 200,
+      "type": "array"
+    },
+    "permissions": {
+      "description": "Tudo que o script pode fazer, declarado antes de rodar. A API recusa operação sem a permissão correspondente. Isto é consentimento e portão de GUI/MCP, NÃO sandbox de Python (ver manifest.md §7).",
+      "items": {
+        "$ref": "#/$defs/permission"
+      },
+      "type": "array",
+      "uniqueItems": true
+    },
+    "runtime": {
+      "additionalProperties": false,
+      "description": "Exigências de execução. Omitir = padrões seguros.",
+      "properties": {
+        "cancellable": {
+          "default": true,
+          "description": "false só se cancelar no meio corromperia algo fora do projeto; a GUI avisa antes de rodar.",
+          "type": "boolean"
+        },
+        "python_min": {
+          "description": "Versão mínima do Python, ex.: 3.11. O host recusa antes de importar se não atender.",
+          "pattern": "^3\\.[0-9]+$",
+          "type": "string"
+        },
+        "timeout_seconds": {
+          "default": 600,
+          "description": "Teto de relógio para uma execução. Estourar cancela (ver api.md §3.4); não é garantia de tempo.",
+          "maximum": 86400,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "schema_version": {
+      "const": 1,
+      "description": "Versão deste formato de manifesto. Inteiro, sobe só com mudança incompatível."
+    },
+    "tags": {
+      "default": [],
+      "items": {
+        "maxLength": 40,
+        "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+        "type": "string"
+      },
+      "maxItems": 16,
+      "type": "array",
+      "uniqueItems": true
+    },
+    "version": {
+      "description": "Versão do script em SemVer, ex.: 1.2.0.",
+      "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?(\\+[0-9A-Za-z.-]+)?$",
+      "type": "string"
+    }
+  },
+  "required": [
+    "schema_version",
+    "id",
+    "version",
+    "api",
+    "name",
+    "description",
+    "entrypoint",
+    "parameters",
+    "permissions",
+    "capabilities"
+  ],
+  "title": "Manifesto de script Python do mcplive (Fase 18), schema_version 1",
+  "type": "object"
+}

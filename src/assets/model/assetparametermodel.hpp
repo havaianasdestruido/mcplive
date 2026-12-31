@@ -11,6 +11,7 @@
 #include <QAbstractListModel>
 #include <QDomElement>
 #include <QJsonDocument>
+#include <functional>
 #include <unordered_map>
 
 #include <memory>
@@ -58,6 +59,128 @@ enum class ParamType {
 };
 Q_DECLARE_METATYPE(ParamType)
 
+// Safe arithmetic evaluator for effect XML expressions such as
+// "%width-1" or "-%height" (after %symbol substitution). This replaces
+// QJSEngine::evaluate on attribute text coming from effect/template XML
+// files: a crafted file could otherwise run arbitrary JavaScript, e.g.
+// an infinite loop freezing the UI on import. Only numbers, + - * /,
+// parentheses and unary signs are accepted; anything else (or a
+// non-finite result) is rejected.
+static bool evaluateArithmetic(const QString &expression, double &result)
+{
+    const QString s = expression.trimmed();
+    int pos = 0;
+    const int len = s.size();
+    if (len == 0 || len > 256) {
+        return false;
+    }
+    std::function<bool(double &)> parseExpr, parseTerm, parseFactor;
+    auto skipSpaces = [&]() {
+        while (pos < len && s.at(pos).isSpace()) {
+            ++pos;
+        }
+    };
+    parseFactor = [&](double &out) -> bool {
+        skipSpaces();
+        if (pos >= len) {
+            return false;
+        }
+        if (s.at(pos) == QLatin1Char('+') || s.at(pos) == QLatin1Char('-')) {
+            const bool neg = s.at(pos) == QLatin1Char('-');
+            ++pos;
+            if (!parseFactor(out)) {
+                return false;
+            }
+            out = neg ? -out : out;
+            return true;
+        }
+        if (s.at(pos) == QLatin1Char('(')) {
+            ++pos;
+            if (!parseExpr(out)) {
+                return false;
+            }
+            skipSpaces();
+            if (pos >= len || s.at(pos) != QLatin1Char(')')) {
+                return false;
+            }
+            ++pos;
+            return true;
+        }
+        const int start = pos;
+        bool dotSeen = false;
+        bool digitSeen = false;
+        while (pos < len && (s.at(pos).isDigit() || s.at(pos) == QLatin1Char('.'))) {
+            if (s.at(pos) == QLatin1Char('.')) {
+                if (dotSeen) {
+                    return false;
+                }
+                dotSeen = true;
+            } else {
+                digitSeen = true;
+            }
+            ++pos;
+        }
+        if (!digitSeen) {
+            return false;
+        }
+        bool ok = false;
+        out = s.mid(start, pos - start).toDouble(&ok);
+        return ok && qIsFinite(out);
+    };
+    parseTerm = [&](double &out) -> bool {
+        if (!parseFactor(out)) {
+            return false;
+        }
+        while (true) {
+            skipSpaces();
+            if (pos >= len || (s.at(pos) != QLatin1Char('*') && s.at(pos) != QLatin1Char('/'))) {
+                return true;
+            }
+            const bool divide = s.at(pos) == QLatin1Char('/');
+            ++pos;
+            double rhs = 0;
+            if (!parseFactor(rhs) || (divide && rhs == 0)) {
+                return false;
+            }
+            out = divide ? out / rhs : out * rhs;
+            if (!qIsFinite(out)) {
+                return false;
+            }
+        }
+    };
+    parseExpr = [&](double &out) -> bool {
+        if (!parseTerm(out)) {
+            return false;
+        }
+        while (true) {
+            skipSpaces();
+            if (pos >= len || (s.at(pos) != QLatin1Char('+') && s.at(pos) != QLatin1Char('-'))) {
+                return true;
+            }
+            const bool subtract = s.at(pos) == QLatin1Char('-');
+            ++pos;
+            double rhs = 0;
+            if (!parseTerm(rhs)) {
+                return false;
+            }
+            out = subtract ? out - rhs : out + rhs;
+            if (!qIsFinite(out)) {
+                return false;
+            }
+        }
+    };
+    double value = 0;
+    if (!parseExpr(value)) {
+        return false;
+    }
+    skipSpaces();
+    if (pos != len || !qIsFinite(value)) {
+        return false;
+    }
+    result = value;
+    return true;
+}
+
 static double convertValue(const QString &value, const QSize profileSize, double defaultValue = 0.)
 {
     if (value.isEmpty()) {
@@ -66,16 +189,11 @@ static double convertValue(const QString &value, const QSize profileSize, double
         QString evaluated = value;
         evaluated.replace(QLatin1String("%width"), QString::number(profileSize.width()));
         evaluated.replace(QLatin1String("%height"), QString::number(profileSize.height()));
-        if (evaluated.contains(QLatin1Char('-')) || evaluated.contains(QLatin1Char('+')) || evaluated.contains(QLatin1Char('*')) ||
-            evaluated.contains(QLatin1Char('/'))) {
-            QJSEngine engine;
-            QJSValue result = engine.evaluate(evaluated);
-            if (result.isNumber()) {
-                return result.toNumber();
-            } else {
-                qWarning() << "!! Could not evaluate math expression: " << value;
-            }
+        double result = 0;
+        if (evaluateArithmetic(evaluated, result)) {
+            return result;
         }
+        qWarning() << "!! Could not evaluate math expression: " << value;
         return evaluated.toInt();
     }
     return value.toDouble();
@@ -97,7 +215,7 @@ struct AssetPointInfo
         const QSize profileSize = pCore->getCurrentFrameSize();
         // Default
         defaultValue.setX(convertValue(def.first, profileSize));
-        defaultValue.setX(convertValue(def.second, profileSize));
+        defaultValue.setY(convertValue(def.second, profileSize));
 
         // Min
         minimum.setX(convertValue(min.first, profileSize));

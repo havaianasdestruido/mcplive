@@ -51,6 +51,11 @@ void ClickableLabelParamWidget::slotShowComment(bool show)
 void ClickableLabelParamWidget::slotRefresh()
 {
     QString value = m_model->data(m_index, AssetParameterModel::ValueRole).toString();
+    if (m_cacheValid && value == m_cachedValue) {
+        return;
+    }
+    m_cachedValue = value;
+    m_cacheValid = true;
     m_label->setText(QStringLiteral("<a href=\"%1\">").arg(value) + m_displayName + QStringLiteral("</a>"));
     setVisible(!value.isEmpty());
     setMinimumHeight(value.isEmpty() ? 0 : m_tb->sizeHint().height());

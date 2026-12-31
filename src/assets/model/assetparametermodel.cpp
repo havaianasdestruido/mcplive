@@ -18,6 +18,8 @@
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QRegularExpression>
+#include <QSet>
+#include <QSaveFile>
 #include <QString>
 #define DEBUG_LOCALE false
 
@@ -292,7 +294,7 @@ QMap<QString, std::pair<ParamType, bool>> AssetParameterModel::getKeyframablePar
 const QString AssetParameterModel::getParam(const QString &paramName)
 {
     Q_ASSERT(m_asset->is_valid());
-    return qstrdup(m_asset->get(paramName.toUtf8().constData()));
+    return QString::fromUtf8(m_asset->get(paramName.toUtf8().constData()));
 }
 
 void AssetParameterModel::setParameter(const QString &name, int value, bool update)
@@ -789,54 +791,48 @@ AssetParameterModel::~AssetParameterModel() = default;
 
 QVariant AssetParameterModel::data(const QModelIndex &index, int role) const
 {
-    const QVector<int> bypassRoles = {AssetParameterModel::InRole,
-                                      AssetParameterModel::OutRole,
-                                      AssetParameterModel::ParentInRole,
-                                      AssetParameterModel::ParentDurationRole,
-                                      AssetParameterModel::ParentPositionRole,
-                                      AssetParameterModel::RequiresInOut,
-                                      AssetParameterModel::HideKeyframesFirstRole};
-
-    if (bypassRoles.contains(role)) {
-        switch (role) {
-        case InRole:
-            return m_asset->get_int("in");
-        case OutRole:
-            return m_asset->get_int("out");
-        case ParentInRole:
-            return pCore->getItemIn(m_ownerId);
-        case ParentDurationRole:
-            if (m_asset->get_int("kdenlive:force_in_out") == 1 && m_asset->get_int("out") > 0) {
-                // Zone effect, return effect length
-                return m_asset->get_int("out") - m_asset->get_int("in");
-            }
-            return pCore->getItemDuration(m_ownerId);
-        case ParentPositionRole:
-            return pCore->getItemPosition(m_ownerId);
-        case HideKeyframesFirstRole:
-            return m_hideKeyframesByDefault;
-        case RequiresInOut:
-            return m_requiresInOut;
-        default:
-            qDebug() << "WARNING; UNHANDLED DATA: " << role;
-            return QVariant();
+    // Bypass roles do not need a valid row. This runs on every playback frame
+    // for every effect in the stack (In/Out/Type/Name/Opacity...), so it must
+    // not allocate: the old code built a QVector<int> and linear-scanned it on
+    // every single data() call.
+    switch (role) {
+    case InRole:
+        return m_asset->get_int("in");
+    case OutRole:
+        return m_asset->get_int("out");
+    case ParentInRole:
+        return pCore->getItemIn(m_ownerId);
+    case ParentDurationRole:
+        if (m_asset->get_int("kdenlive:force_in_out") == 1 && m_asset->get_int("out") > 0) {
+            // Zone effect, return effect length
+            return m_asset->get_int("out") - m_asset->get_int("in");
         }
+        return pCore->getItemDuration(m_ownerId);
+    case ParentPositionRole:
+        return pCore->getItemPosition(m_ownerId);
+    case HideKeyframesFirstRole:
+        return m_hideKeyframesByDefault;
+    case RequiresInOut:
+        return m_requiresInOut;
+    default:
+        break;
     }
     if (index.row() < 0 || index.row() >= m_rows.size() || !index.isValid()) {
         qDebug() << ":::: QUERYING INVALID INDEX: " << index.row();
         return QVariant();
     }
-    QString paramName = m_rows[index.row()];
+    const QString &paramName = m_rows[index.row()];
     Q_ASSERT(m_params.count(paramName) > 0);
-    const QDomElement &element = m_params.at(paramName).xml;
+    const auto &param = m_params.at(paramName);
+    const QDomElement &element = param.xml;
     switch (role) {
     case Qt::DisplayRole:
     case Qt::EditRole:
-        return m_params.at(paramName).name;
+        return param.name;
     case NameRole:
         return paramName;
     case TypeRole:
-        return QVariant::fromValue<ParamType>(m_params.at(paramName).type);
+        return QVariant::fromValue<ParamType>(param.type);
     case CommentRole: {
         QDomElement commentElem = element.firstChildElement(QStringLiteral("comment"));
         QString comment;
@@ -862,7 +858,7 @@ QVariant AssetParameterModel::data(const QModelIndex &index, int role) const
     case VisualMaxRole:
         return parseAttribute(QStringLiteral("visualmax"), element);
     case DefaultRole:
-        if (m_params.at(paramName).type == ParamType::AnimatedFakePoint) {
+        if (param.type == ParamType::AnimatedFakePoint) {
             return AssetPointInfo::fetchDefaults(element);
         }
         return parseAttribute(QStringLiteral("default"), element);
@@ -881,7 +877,7 @@ QVariant AssetParameterModel::data(const QModelIndex &index, int role) const
         if (child.toElement().hasAttribute(QStringLiteral("conditional"))) {
             return child.toElement().attribute(QStringLiteral("conditional"));
         }
-        return m_params.at(paramName).name;
+        return param.name;
     }
     case SuffixRole:
         return element.attribute(QStringLiteral("suffix"));
@@ -914,7 +910,7 @@ QVariant AssetParameterModel::data(const QModelIndex &index, int role) const
         return mappedParams;
     }
     case ValueRole: {
-        if (m_params.at(paramName).type == ParamType::MultiSwitch) {
+        if (param.type == ParamType::MultiSwitch) {
             // Multi params concatenate param names with a '\n' and param values with a space
             const QStringList paramNames = paramName.split(QLatin1Char('\n'));
             QStringList values;
@@ -932,18 +928,18 @@ QVariant AssetParameterModel::data(const QModelIndex &index, int role) const
             }
             return values.join(QLatin1Char('\n'));
         }
-        if (m_params.at(paramName).type == ParamType::AvCurve) {
+        if (param.type == ParamType::AvCurve) {
             // return stored KisCubicCurve string directly (avfilter format lives in MLT only)
-            const QVariant stored = m_params.at(paramName).value;
+            const QVariant stored = param.value;
             if (!stored.isNull() && !stored.toString().isEmpty()) {
                 return stored;
             }
             return (element.attribute(QStringLiteral("value")).isNull() ? parseAttribute(QStringLiteral("default"), element)
                                                                         : element.attribute(QStringLiteral("value")));
         }
-        if (m_params.at(paramName).type == ParamType::GradientEditor) {
+        if (param.type == ParamType::GradientEditor) {
             // Read back from stored value in model (stop.N params are write-only to MLT)
-            const QVariant stored = m_params.at(paramName).value;
+            const QVariant stored = param.value;
             if (!stored.isNull() && !stored.toString().isEmpty()) {
                 return stored;
             }
@@ -1201,7 +1197,7 @@ QVariant AssetParameterModel::parseAttribute(const QString &attribute, const QDo
     if ((type == ParamType::AnimatedRect || type == ParamType::AnimatedFakeRect || type == ParamType::FakeRect) && content == "adjustcenter") {
         int contentHeight = profileSize.height();
         int contentWidth = profileSize.width();
-        double sourceDar = frameSize.width() / frameSize.height();
+        double sourceDar = double(frameSize.width()) / double(frameSize.height());
         if (sourceDar > pCore->getCurrentDar()) {
             // Fit to width
             double factor = double(profileSize.width()) / frameSize.width() * pCore->getCurrentSar();
@@ -1223,10 +1219,8 @@ QVariant AssetParameterModel::parseAttribute(const QString &attribute, const QDo
         if (m_ownerId.type == KdenliveObjectType::TimelineComposition && out == -1) {
             out = m_asset->get_int("out");
         }
-        int currentPos = 0;
-        if (content.contains(QLatin1String("%in"))) {
-            currentPos = itemIn;
-        } else if (content.contains(QLatin1String("%position"))) {
+        int currentPos = itemIn;
+        if (content.contains(QLatin1String("%position"))) {
             // Calculate playhead position relative to clip
             int playhead = pCore->getMonitorPosition(m_ownerId.type == KdenliveObjectType::BinClip ? Kdenlive::ClipMonitor : Kdenlive::ProjectMonitor);
             int itemPosition = pCore->getItemPosition(m_ownerId);
@@ -1241,7 +1235,7 @@ QVariant AssetParameterModel::parseAttribute(const QString &attribute, const QDo
             .replace(QLatin1String("%width"), QString::number(profileSize.width()))
             .replace(QLatin1String("%height"), QString::number(profileSize.height()))
             .replace(QLatin1String("%position"), QString::number(currentPos))
-            .replace(QLatin1String("%in"), QString::number(currentPos))
+            .replace(QLatin1String("%in"), QString::number(itemIn))
             .replace(QLatin1String("%contentWidth"), QString::number(frameSize.width()))
             .replace(QLatin1String("%contentHeight"), QString::number(frameSize.height()))
             .replace(QLatin1String("%fittedContentWidth"), QString::number(frameSize.width() * fitScale))
@@ -1274,20 +1268,18 @@ QVariant AssetParameterModel::parseAttribute(const QString &attribute, const QDo
                 content = content.trimmed();
             }
         } else if (type == ParamType::Double || type == ParamType::Hidden) {
-            // Use a Mlt::Properties to parse mathematical operators
             bool ok;
             double result = content.toDouble(&ok);
-            if (ok) {
+            if (ok && qIsFinite(result)) {
                 return result;
             }
-            QJSEngine engine;
-            QJSValue evaluation = engine.evaluate(content);
-            if (evaluation.isNumber()) {
-                return evaluation.toNumber();
-            } else {
-                qWarning() << "!! Could not evaluate math expression for asset: " << m_assetId << " = " << content;
-                return 0;
+            // Arithmetic only: attribute text from effect XML must never
+            // reach a JS engine (crafted template = UI freeze / code exec).
+            if (evaluateArithmetic(content, result)) {
+                return result;
             }
+            qWarning() << "!! Could not evaluate math expression for asset: " << m_assetId << " = " << content;
+            return 0;
         }
     } else if (type == ParamType::Double || type == ParamType::Hidden) {
         if (attribute == QLatin1String("default")) {
@@ -1394,55 +1386,94 @@ QVector<QPair<QString, QVariant>> AssetParameterModel::getAllParameters() const
 const QString AssetParameterModel::animationToPercentage(const QString &inputValue) const
 {
     // Convert values to percents
-    QStringList percentageResults;
-    const QStringList values = inputValue.split(QLatin1Char(';'), Qt::SkipEmptyParts);
+    // mcplive perf: parse the "frame=x y w h [opacity];..." animation (the
+    // qtblend/rect keyframe string) with QStringView fields instead of
+    // split()ing into QStringLists per keyframe. Output formatting is
+    // unchanged (same QString::arg(double) conversions, same separators);
+    // a malformed keyframe still aborts the whole conversion.
     const QSize profileSize = pCore->getCurrentFrameSize();
+    const QStringView input(inputValue);
+    QString result;
+    result.reserve(inputValue.size() + 16);
     bool conversionSuccess = false;
-    for (auto v : values) {
-        QString percentValue;
-        if (v.contains(QLatin1Char('='))) {
-            percentValue = v.section(QLatin1Char('='), 0, 0);
-            percentValue.append(QLatin1Char('='));
-            v = v.section(QLatin1Char('='), 1);
+    bool any = false;
+    qsizetype start = 0;
+    while (start <= input.size()) {
+        const qsizetype semi = input.indexOf(QLatin1Char(';'), start);
+        QStringView v = semi < 0 ? input.sliced(start) : input.sliced(start, semi - start);
+        start = semi < 0 ? input.size() + 1 : semi + 1;
+        if (v.isEmpty()) {
+            continue; // split(';', SkipEmptyParts)
         }
-        const QStringList params = v.split(QLatin1Char(' '), Qt::SkipEmptyParts);
+        QString percentValue;
+        const qsizetype eq = v.indexOf(QLatin1Char('='));
+        if (eq >= 0) {
+            percentValue = v.sliced(0, eq).toString();
+            percentValue.append(QLatin1Char('='));
+            v = v.sliced(eq + 1);
+        }
+        // split(' ', SkipEmptyParts) as views; only the first five fields matter
+        QStringView params[5];
+        int paramCount = 0;
+        qsizetype ps = 0;
+        while (paramCount < 5 && ps < v.size()) {
+            while (ps < v.size() && v.at(ps) == QLatin1Char(' ')) {
+                ++ps;
+            }
+            if (ps >= v.size()) {
+                break;
+            }
+            qsizetype pe = v.indexOf(QLatin1Char(' '), ps);
+            if (pe < 0) {
+                pe = v.size();
+            }
+            params[paramCount++] = v.sliced(ps, pe - ps);
+            ps = pe + 1;
+        }
         bool ok = false;
-        if (params.size() < 4) {
+        if (paramCount < 4) {
             // unexpected input, abort conversion
             conversionSuccess = false;
             break;
         }
-        int x = params.at(0).simplified().toInt(&ok);
+        const int x = params[0].trimmed().toInt(&ok);
         if (!ok) {
             conversionSuccess = false;
             break;
         }
-        int y = params.at(1).simplified().toInt(&ok);
+        const int y = params[1].trimmed().toInt(&ok);
         if (!ok) {
             conversionSuccess = false;
             break;
         }
-        int w = params.at(2).simplified().toInt(&ok);
+        const int w = params[2].trimmed().toInt(&ok);
         if (!ok) {
             conversionSuccess = false;
             break;
         }
-        int h = params.at(3).simplified().toInt(&ok);
+        const int h = params[3].trimmed().toInt(&ok);
         if (!ok) {
             conversionSuccess = false;
             break;
         }
         conversionSuccess = true;
-        QStringList percentParams = {QStringLiteral("%1%").arg(100. * x / profileSize.width()), QStringLiteral("%1%").arg(100. * y / profileSize.height()),
-                                     QStringLiteral("%1%").arg(100. * w / profileSize.width()), QStringLiteral("%1%").arg(100. * h / profileSize.height())};
-        if (params.size() > 4) {
-            percentParams << params.at(4);
+        any = true;
+        percentValue.append(QStringLiteral("%1% %2% %3% %4%")
+                                .arg(100. * x / profileSize.width())
+                                .arg(100. * y / profileSize.height())
+                                .arg(100. * w / profileSize.width())
+                                .arg(100. * h / profileSize.height()));
+        if (paramCount > 4) {
+            percentValue.append(QLatin1Char(' '));
+            percentValue.append(params[4]);
         }
-        percentValue.append(percentParams.join(QLatin1Char(' ')));
-        percentageResults << percentValue;
+        if (!result.isEmpty()) {
+            result.append(QLatin1Char(';'));
+        }
+        result.append(percentValue);
     }
-    if (!percentageResults.isEmpty() && conversionSuccess) {
-        return percentageResults.join(QLatin1Char(';'));
+    if (any && conversionSuccess) {
+        return result;
     }
     return QString();
 }
@@ -1453,6 +1484,9 @@ QJsonDocument AssetParameterModel::toJson(QVector<int> selection, bool includeFi
     if (selection == (QVector<int>() << -1)) {
         selection.clear();
     }
+    // mcplive perf: keyframe selection membership was QVector::contains
+    // (linear) inside per-keyframe loops below.
+    const QSet<int> selectionSet(selection.cbegin(), selection.cend());
     if (includeFixed) {
         for (const auto &fixed : m_fixedParams) {
             QJsonObject currentParam;
@@ -1546,7 +1580,7 @@ QJsonDocument AssetParameterModel::toJson(QVector<int> selection, bool includeFi
                         QJsonObject dataObject;
                         int ix = 0;
                         while (i != map.constEnd()) {
-                            if (selection.contains(ix)) {
+                            if (selectionSet.contains(ix)) {
                                 dataObject.insert(i.key(), i.value().toJsonValue());
                             }
                             ix++;
@@ -1559,7 +1593,7 @@ QJsonDocument AssetParameterModel::toJson(QVector<int> selection, bool includeFi
                     QStringList remainingValues;
                     int ix = 0;
                     for (auto &val : values) {
-                        if (selection.contains(ix)) {
+                        if (selectionSet.contains(ix)) {
                             remainingValues << val;
                         }
                         ix++;
@@ -1590,23 +1624,41 @@ QJsonDocument AssetParameterModel::toJson(QVector<int> selection, bool includeFi
     if (!x.isEmpty() && !y.isEmpty() && !w.isEmpty() && !h.isEmpty()) {
         QJsonObject currentParam;
         currentParam.insert(QLatin1String("name"), QStringLiteral("rect"));
-        int size = x.split(";").length();
+        const QStringList xs = x.split(QLatin1Char(';'), Qt::SkipEmptyParts);
+        const QStringList ys = y.split(QLatin1Char(';'), Qt::SkipEmptyParts);
+        const QStringList ws = w.split(QLatin1Char(';'), Qt::SkipEmptyParts);
+        const QStringList hs = h.split(QLatin1Char(';'), Qt::SkipEmptyParts);
+        const int size = qMin(qMin(xs.size(), ys.size()), qMin(ws.size(), hs.size()));
+        const QSize frameSize = pCore->getCurrentFrameSize();
         QString value;
+        value.reserve(size * 24);
         for (int i = 0; i < size; i++) {
-            if (!selection.isEmpty() && !selection.contains(i)) {
+            if (!selectionSet.isEmpty() && !selectionSet.contains(i)) {
                 continue;
             }
-            QSize frameSize = pCore->getCurrentFrameSize();
-            QString pos = x.split(";").at(i).split("=").at(0);
-            double xval = x.split(";").at(i).split("=").at(1).toDouble();
-            xval = xval * frameSize.width();
-            double yval = y.split(";").at(i).split("=").at(1).toDouble();
-            yval = yval * frameSize.height();
-            double wval = w.split(";").at(i).split("=").at(1).toDouble();
-            wval = wval * frameSize.width() * 2;
-            double hval = h.split(";").at(i).split("=").at(1).toDouble();
-            hval = hval * frameSize.height() * 2;
-            value.append(QStringLiteral("%1=%2 %3 %4 %5 1;").arg(pos).arg(int(xval - wval / 2)).arg(int(yval - hval / 2)).arg(int(wval)).arg(int(hval)));
+            // QStringView fields instead of split('=') allocations
+            // per component per keyframe (a21).
+            const QStringView xv(xs.at(i));
+            const QStringView yv(ys.at(i));
+            const QStringView wv(ws.at(i));
+            const QStringView hv(hs.at(i));
+            const qsizetype xEq = xv.indexOf(QLatin1Char('='));
+            const qsizetype yEq = yv.indexOf(QLatin1Char('='));
+            const qsizetype wEq = wv.indexOf(QLatin1Char('='));
+            const qsizetype hEq = hv.indexOf(QLatin1Char('='));
+            if (xEq < 0 || yEq < 0 || wEq < 0 || hEq < 0) {
+                continue; // malformed fake-rect animation from project XML
+            }
+            const double xval = xv.sliced(xEq + 1).toDouble() * frameSize.width();
+            const double yval = yv.sliced(yEq + 1).toDouble() * frameSize.height();
+            const double wval = wv.sliced(wEq + 1).toDouble() * frameSize.width() * 2;
+            const double hval = hv.sliced(hEq + 1).toDouble() * frameSize.height() * 2;
+            value.append(QStringLiteral("%1=%2 %3 %4 %5 1;")
+                             .arg(xv.sliced(0, xEq))
+                             .arg(int(xval - wval / 2))
+                             .arg(int(yval - hval / 2))
+                             .arg(int(wval))
+                             .arg(int(hval)));
         }
         currentParam.insert(QLatin1String("value"), value);
         currentParam.insert(QLatin1String("type"), QJsonValue(int(ParamType::AnimatedRect)));
@@ -1724,93 +1776,106 @@ QJsonDocument AssetParameterModel::valueAsJson(int pos, bool includeFixed) const
     return QJsonDocument(list);
 }
 
-void AssetParameterModel::deletePreset(const QString &presetFile, const QString &presetName)
+namespace {
+// Reads a preset file into the canonical array form. Returns false when
+// the file exists but is not parseable preset JSON: callers must then
+// leave it untouched instead of truncating every stored preset.
+bool readPresetArray(const QString &presetFile, QJsonArray &array)
 {
-    QJsonArray array;
     QFile loadFile(presetFile);
-    if (loadFile.exists()) {
-        if (loadFile.open(QIODevice::ReadOnly)) {
-            QByteArray saveData = loadFile.readAll();
-            QJsonDocument loadDoc(QJsonDocument::fromJson(saveData));
-            if (loadDoc.isArray()) {
-                array = loadDoc.array();
-                QList<int> toDelete;
-                for (int i = 0; i < array.size(); i++) {
-                    QJsonValue val = array.at(i);
-                    if (val.isObject() && val.toObject().keys().contains(presetName)) {
-                        toDelete << i;
-                    }
-                }
-                for (int i : std::as_const(toDelete)) {
-                    array.removeAt(i);
-                }
-            } else if (loadDoc.isObject()) {
-                QJsonObject obj = loadDoc.object();
-                qDebug() << " * * ** JSON IS AN OBJECT, DELETING: " << presetName;
-                if (obj.keys().contains(presetName)) {
-                    obj.remove(presetName);
-                } else {
-                    qDebug() << " * * ** JSON DOES NOT CONTAIN: " << obj.keys();
-                }
-                array.append(obj);
-            }
-            loadFile.close();
+    if (!loadFile.exists()) {
+        array = QJsonArray();
+        return true;
+    }
+    if (!loadFile.open(QIODevice::ReadOnly)) {
+        return false;
+    }
+    QJsonParseError parseError;
+    const QJsonDocument loadDoc = QJsonDocument::fromJson(loadFile.readAll(), &parseError);
+    if (parseError.error != QJsonParseError::NoError) {
+        return false;
+    }
+    if (loadDoc.isArray()) {
+        array = loadDoc.array();
+        return true;
+    }
+    if (loadDoc.isObject()) {
+        // Legacy object form: {"presetName": [...], ...}
+        array = QJsonArray();
+        const QJsonObject obj = loadDoc.object();
+        for (auto it = obj.constBegin(); it != obj.constEnd(); ++it) {
+            QJsonObject entry;
+            entry.insert(it.key(), it.value());
+            array.append(entry);
+        }
+        return true;
+    }
+    return false;
+}
+
+bool writePresetArray(const QString &presetFile, const QJsonArray &array)
+{
+    QSaveFile saveFile(presetFile);
+    if (!saveFile.open(QIODevice::WriteOnly)) {
+        return false;
+    }
+    const QByteArray data = QJsonDocument(array).toJson();
+    return saveFile.write(data) == data.size() && saveFile.commit();
+}
+
+void removePresetEntries(QJsonArray &array, const QString &presetName)
+{
+    // Descending order: ascending removeAt() shifts indices and either
+    // removes the wrong entry or goes out of range with duplicates.
+    for (int i = array.size() - 1; i >= 0; --i) {
+        const QJsonValue val = array.at(i);
+        if (val.isObject() && val.toObject().contains(presetName)) {
+            array.removeAt(i);
         }
     }
-    if (!loadFile.open(QIODevice::WriteOnly)) {
+}
+} // namespace
+
+void AssetParameterModel::deletePreset(const QString &presetFile, const QString &presetName)
+{
+    if (!QFile::exists(presetFile)) {
+        return;
+    }
+    QJsonArray array;
+    if (!readPresetArray(presetFile, array)) {
         pCore->displayMessage(i18n("Cannot open preset file %1", presetFile), ErrorMessage);
         return;
     }
+    removePresetEntries(array, presetName);
     if (array.isEmpty()) {
         QDir dir(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + QStringLiteral("/effects/presets/"));
         if (dir.exists(presetFile)) {
             // Ensure we don't delete an unwanted file
-            loadFile.remove();
+            QFile::remove(presetFile);
+            return;
         }
-    } else {
-        loadFile.write(QJsonDocument(array).toJson());
+    }
+    if (!writePresetArray(presetFile, array)) {
+        pCore->displayMessage(i18n("Cannot open preset file %1", presetFile), ErrorMessage);
     }
 }
 
 void AssetParameterModel::savePreset(const QString &presetFile, const QString &presetName)
 {
-    QJsonObject object;
     QJsonArray array;
-    QJsonDocument doc = toJson({}, true, true);
-    QFile loadFile(presetFile);
-    if (loadFile.exists()) {
-        if (loadFile.open(QIODevice::ReadOnly)) {
-            QByteArray saveData = loadFile.readAll();
-            QJsonDocument loadDoc(QJsonDocument::fromJson(saveData));
-            if (loadDoc.isArray()) {
-                array = loadDoc.array();
-                QList<int> toDelete;
-                for (int i = 0; i < array.size(); i++) {
-                    QJsonValue val = array.at(i);
-                    if (val.isObject() && val.toObject().keys().contains(presetName)) {
-                        toDelete << i;
-                    }
-                }
-                for (int i : std::as_const(toDelete)) {
-                    array.removeAt(i);
-                }
-            } else if (loadDoc.isObject()) {
-                QJsonObject obj = loadDoc.object();
-                if (obj.keys().contains(presetName)) {
-                    obj.remove(presetName);
-                }
-                array.append(obj);
-            }
-            loadFile.close();
-        }
-    }
-    if (!loadFile.open(QIODevice::WriteOnly)) {
+    if (!readPresetArray(presetFile, array)) {
+        // Malformed existing file: refuse rather than silently
+        // discarding every preset it held.
         pCore->displayMessage(i18n("Cannot open preset file %1", presetFile), ErrorMessage);
         return;
     }
-    object[presetName] = doc.array();
+    removePresetEntries(array, presetName);
+    QJsonObject object;
+    object[presetName] = toJson({}, true, true).array();
     array.append(object);
-    loadFile.write(QJsonDocument(array).toJson());
+    if (!writePresetArray(presetFile, array)) {
+        pCore->displayMessage(i18n("Cannot open preset file %1", presetFile), ErrorMessage);
+    }
 }
 
 const QStringList AssetParameterModel::getPresetList(const QString &presetFile) const
@@ -1885,7 +1950,9 @@ const QVector<QPair<QString, QVariant>> AssetParameterModel::loadPreset(const QS
                                         val = m_asset->get_int("out");
                                     }
                                 }
-                                params.append({name, val});
+                                if (!name.isEmpty()) {
+                                    params.append({name, val});
+                                }
                             }
                         }
                     }
@@ -1902,18 +1969,34 @@ const QVector<QPair<QString, QVariant>> AssetParameterModel::loadPreset(const QS
 
 void AssetParameterModel::setParametersFromTask(const paramVector &params)
 {
-    if (m_keyframes && isAnimated(m_params.at(params.first().first).type)) {
+    if (params.isEmpty()) {
+        return;
+    }
+    // Presets from older/other effect versions may name parameters that
+    // no longer exist; m_params.at() would throw and crash the app.
+    paramVector knownParams;
+    for (const auto &param : params) {
+        if (m_params.count(param.first) > 0 || m_fixedParams.count(param.first) > 0) {
+            knownParams.append(param);
+        } else {
+            qWarning() << "Ignoring unknown preset parameter" << param.first << "for" << m_assetId;
+        }
+    }
+    if (knownParams.isEmpty()) {
+        return;
+    }
+    if (m_keyframes && m_params.count(knownParams.first().first) > 0 && isAnimated(m_params.at(knownParams.first().first).type)) {
         // We have keyframable parameters. Ensure all of these share the same keyframes,
         // required by Kdenlive's current implementation
-        m_keyframes->setParametersFromTask(params);
+        m_keyframes->setParametersFromTask(knownParams);
     } else {
         // Setting no keyframable param
         paramVector previousParams;
-        for (auto p : params) {
+        for (auto p : knownParams) {
             previousParams.append({p.first, getParamFromName(p.first)});
         }
-        Fun redo = [this, params]() {
-            setParameters(params);
+        Fun redo = [this, knownParams]() {
+            setParameters(knownParams);
             return true;
         };
         Fun undo = [this, previousParams]() {
@@ -1934,11 +2017,15 @@ void AssetParameterModel::setParameters(const paramVector &params, bool update)
     }
     bool isDisabled = m_asset->get_int("disable") == 1;
     for (const auto &param : params) {
+        if (m_params.count(param.first) == 0 && m_fixedParams.count(param.first) == 0) {
+            qWarning() << "Ignoring unknown parameter" << param.first << "for" << m_assetId;
+            continue;
+        }
         QModelIndex ix = index(m_rows.indexOf(param.first), 0);
         setParameter(param.first, param.second.toString(), false, ix, true);
         if (m_keyframes) {
             KeyframeModel *km = m_keyframes->getKeyModel(ix);
-            if (km) {
+            if (km && m_params.count(param.first) > 0) {
                 km->refresh();
                 ParamRow currentRow = m_params.at(param.first);
                 if (currentRow.type == ParamType::Roto_spline) {

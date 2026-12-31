@@ -6,7 +6,6 @@
 #include "asseticonprovider.hpp"
 #include "assetlistwidget.hpp"
 
-#include <QDebug>
 #include <QFont>
 #include <QPainter>
 
@@ -16,14 +15,12 @@ AssetIconProvider::AssetIconProvider(bool effect, QObject *parent)
 {
 }
 
-QImage AssetIconProvider::makeIcon(const QString &effectName)
-{
-    QPixmap pix = makePixmap(effectName);
-    return pix.toImage();
-}
-
 const QPixmap AssetIconProvider::makePixmap(const QString &effectName)
 {
+    const auto cached = m_cache.constFind(effectName);
+    if (cached != m_cache.constEnd()) {
+        return cached.value();
+    }
     QPixmap pix(30, 30);
     if (effectName.isEmpty()) {
         pix.fill(Qt::red);
@@ -68,7 +65,13 @@ const QPixmap AssetIconProvider::makePixmap(const QString &effectName)
         p.begin(&pix);
     }
     p.setFont(ft);
-    p.drawText(pix.rect(), Qt::AlignCenter, effectName.at(effectName.length() - 1));
+    if (!effectName.isEmpty()) {
+        p.drawText(pix.rect(), Qt::AlignCenter, effectName.at(effectName.length() - 1));
+    }
     p.end();
+    if (m_cache.size() > 1024) {
+        m_cache.clear();
+    }
+    m_cache.insert(effectName, pix);
     return pix;
 }

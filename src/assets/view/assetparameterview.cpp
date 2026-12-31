@@ -23,6 +23,7 @@
 #include <QMenu>
 #include <QStandardPaths>
 #include <QVBoxLayout>
+#include <algorithm>
 #include <utility>
 
 AssetParameterView::AssetParameterView(QWidget *parent)
@@ -38,6 +39,9 @@ AssetParameterView::AssetParameterView(QWidget *parent)
 void AssetParameterView::setModel(const std::shared_ptr<AssetParameterModel> &model, QSize frameSize, bool addSpacer)
 {
     unsetModel();
+    if (!model) {
+        return;
+    }
     QMutexLocker lock(&m_lock);
     m_model = model;
     setSizePolicy(QSizePolicy::Preferred, addSpacer ? QSizePolicy::Preferred : QSizePolicy::Fixed);
@@ -110,6 +114,10 @@ void AssetParameterView::setModel(const std::shared_ptr<AssetParameterModel> &mo
             if (type != ParamType::ColorWheel) {
                 m_mainKeyframeWidget->addParameter(index);
             }
+            // Keep m_widgets aligned with model rows (as AvCurve placeholders
+            // already do); without this, refresh(row) hit the wrong widget
+            // whenever an animated param preceded a plain one.
+            m_widgets.push_back(nullptr);
         } else if (type == ParamType::AvCurve) {
             if (!m_mainCurveWidget) {
                 // First AvCurve param: create the widget
@@ -169,6 +177,9 @@ void AssetParameterView::setModel(const std::shared_ptr<AssetParameterModel> &mo
 QVector<QPair<QString, QVariant>> AssetParameterView::getDefaultValues() const
 {
     QVector<QPair<QString, QVariant>> values;
+    if (!m_model) {
+        return values;
+    }
     for (int i = 0; i < m_model->rowCount(); ++i) {
         QModelIndex index = m_model->index(i, 0);
         QString name = m_model->data(index, AssetParameterModel::NameRole).toString();
@@ -189,6 +200,9 @@ QVector<QPair<QString, QVariant>> AssetParameterView::getDefaultValues() const
 
 void AssetParameterView::resetValues()
 {
+    if (!m_model) {
+        return;
+    }
     const QVector<QPair<QString, QVariant>> values = getDefaultValues();
     auto *command = new AssetUpdateCommand(m_model, values);
     if (m_model->getOwnerId().itemId != -1) {
@@ -198,7 +212,7 @@ void AssetParameterView::resetValues()
         delete command;
     }
     // Unselect preset if any
-    QAction *ac = m_presetGroup->checkedAction();
+    QAction *ac = m_presetGroup ? m_presetGroup->checkedAction() : nullptr;
     if (ac) {
         ac->setChecked(false);
     }
@@ -206,15 +220,19 @@ void AssetParameterView::resetValues()
 
 void AssetParameterView::disableCurrentFilter(bool disable)
 {
-    m_model->setParameter(QStringLiteral("disable"), disable ? 1 : 0, true);
+    if (m_model) {
+        m_model->setParameter(QStringLiteral("disable"), disable ? 1 : 0, true);
+    }
 }
 
 void AssetParameterView::commitChanges(const QModelIndex &index, const QString &value, bool storeUndo)
 {
+    if (!m_model) {
+        return;
+    }
     // Warning: please note that some widgets (for example keyframes) do NOT send the valueChanged signal and do modifications on their own
     const QString previousValue = m_model->data(index, AssetParameterModel::ValueRole).toString();
     auto *command = new AssetCommand(m_model, index, value);
-    qDebug() << "::: COMMIT CHANGES: " << index.data(AssetParameterModel::NameRole).toString() << value;
     if (storeUndo && m_model->getOwnerId().itemId != -1) {
         if (m_model->getOwnerId().type == KdenliveObjectType::TimelineClip || m_model->getOwnerId().type == KdenliveObjectType::BinClip) {
             pCore->groupAssetCommand(m_model->getOwnerId(), m_model->getAssetId(), index, previousValue, value, command);
@@ -228,6 +246,9 @@ void AssetParameterView::commitChanges(const QModelIndex &index, const QString &
 
 void AssetParameterView::commitMultipleChanges(const QList<QModelIndex> &indexes, const QStringList &values, bool storeUndo)
 {
+    if (!m_model) {
+        return;
+    }
     // Warning: please note that some widgets (for example keyframes) do NOT send the valueChanged signal and do modifications on their own
     auto *command = new AssetMultiCommand(m_model, indexes, values);
     if (storeUndo) {
@@ -259,6 +280,14 @@ void AssetParameterView::unsetModel()
         // if a model is already there, we have to disconnect signals first
         disconnect(m_model.get(), &AssetParameterModel::dataChanged, this, &AssetParameterView::refresh);
     }
+    // setModel() connects a fresh updatePresets lambda (capturing that
+    // model's preset file) on every call; without this, reusing the view
+    // (transition/mix widgets) rebuilt the preset menu once per past model,
+    // rescanning the presets folder each time. The stale menu actions also
+    // stayed callable with m_model == nullptr.
+    disconnect(this, &AssetParameterView::updatePresets, this, nullptr);
+    m_presetMenu->clear();
+    m_presetGroup.reset();
     delete m_mainKeyframeWidget;
     m_mainKeyframeWidget = nullptr;
     m_mainCurveWidget = nullptr; // owned by m_widgets or the layout, not separately
@@ -276,13 +305,21 @@ void AssetParameterView::unsetModel()
 void AssetParameterView::refresh(const QModelIndex &topLeft, const QModelIndex &bottomRight, const QVector<int> &roles)
 {
     QMutexLocker lock(&m_lock);
+    if (!m_model) {
+        return;
+    }
     if (m_widgets.size() == 0 && !m_mainKeyframeWidget) {
         // no visible param for this asset, abort
         return;
     }
-    Q_UNUSED(roles);
+    // Progress ticks (filter jobs) only affect the job button; refreshing every
+    // widget plus the keyframe container on each tick stalls the stack.
+    const bool progressOnly = !roles.isEmpty() && std::all_of(roles.cbegin(), roles.cend(), [](int role) { return role == AssetParameterModel::FilterProgressRole; });
     // We are expecting indexes that are children of the root index, which is "invalid"
     Q_ASSERT(!topLeft.parent().isValid());
+    if (!topLeft.isValid() || m_model->rowCount() == 0) {
+        return;
+    }
     // We make sure the range is valid
     auto type = m_model->data(m_model->index(topLeft.row(), 0), AssetParameterModel::TypeRole).value<ParamType>();
     if (type == ParamType::ColorWheel) {
@@ -295,26 +332,38 @@ void AssetParameterView::refresh(const QModelIndex &topLeft, const QModelIndex &
         }
         return;
     }
-    if (!m_widgets.empty()) {
-        size_t max = m_widgets.size() - 1;
+    bool animatedChanged = false;
+    bool avCurveChanged = false;
+    if (!m_widgets.empty() || m_mainKeyframeWidget) {
+        size_t max = m_widgets.empty() ? size_t(m_model->rowCount() - 1) : m_widgets.size() - 1;
         if (bottomRight.isValid()) {
             max = qMin(max, size_t(bottomRight.row()));
         }
         bool curveWidgetRefreshed = false;
         for (auto i = size_t(topLeft.row()); i <= max; ++i) {
-            if (m_widgets.at(i)) {
+            const auto rowType = m_model->data(m_model->index(int(i), 0), AssetParameterModel::TypeRole).value<ParamType>();
+            animatedChanged = animatedChanged || AssetParameterModel::isAnimated(rowType);
+            avCurveChanged = avCurveChanged || rowType == ParamType::AvCurve;
+            if (progressOnly && rowType != ParamType::Filterjob) {
+                continue;
+            }
+            if (i < m_widgets.size() && m_widgets.at(i)) {
                 m_widgets.at(i)->slotRefresh();
                 if (m_widgets.at(i) == m_mainCurveWidget) {
                     curveWidgetRefreshed = true;
                 }
             }
         }
-        // If a secondary AvCurve param changed, refresh the shared curve widget too
-        if (m_mainCurveWidget && !curveWidgetRefreshed) {
+        // Only an AvCurve change can affect the shared curve widget; it used to
+        // be refreshed for every parameter change in the effect.
+        if (m_mainCurveWidget && avCurveChanged && !curveWidgetRefreshed && !progressOnly) {
             m_mainCurveWidget->slotRefresh();
         }
     }
-    if (m_mainKeyframeWidget) {
+    // Likewise the keyframe container (duration, position, interpolated values
+    // of every animated param) only needs a refresh when an animated param
+    // changed, not on every slider/checkbox edit in the stack.
+    if (m_mainKeyframeWidget && animatedChanged && !progressOnly) {
         m_mainKeyframeWidget->slotRefresh();
     }
 }
@@ -330,7 +379,7 @@ SceneType::MonitorSceneType AssetParameterView::needsMonitorEffectScene() const
     if (m_mainKeyframeWidget) {
         requestedType = m_mainKeyframeWidget->requiredScene();
     }
-    if (requestedType != SceneType::MonitorSceneDefault) {
+    if (requestedType != SceneType::MonitorSceneDefault || !m_model) {
         return requestedType;
     }
     for (int i = 0; i < m_model->rowCount(); ++i) {
@@ -345,6 +394,9 @@ SceneType::MonitorSceneType AssetParameterView::needsMonitorEffectScene() const
 
 void AssetParameterView::slotRefresh()
 {
+    if (!m_model || m_model->rowCount() == 0) {
+        return;
+    }
     refresh(m_model->index(0, 0), m_model->index(m_model->rowCount() - 1, 0), {});
 }
 
@@ -355,7 +407,7 @@ bool AssetParameterView::keyframesAllowed() const
 
 bool AssetParameterView::hasMultipleKeyframes() const
 {
-    if (m_model->getKeyframeModel()) {
+    if (m_model && m_model->getKeyframeModel()) {
         return !m_model->getKeyframeModel()->singleKeyframe();
     }
     return false;
@@ -377,7 +429,7 @@ void AssetParameterView::toggleKeyframes(bool enable)
 
 void AssetParameterView::slotDeleteCurrentPreset()
 {
-    QAction *ac = m_presetGroup->checkedAction();
+    QAction *ac = m_presetGroup ? m_presetGroup->checkedAction() : nullptr;
     if (!ac) {
         return;
     }
@@ -386,7 +438,7 @@ void AssetParameterView::slotDeleteCurrentPreset()
 
 void AssetParameterView::slotDeletePreset(const QString &presetName)
 {
-    if (presetName.isEmpty()) {
+    if (!m_model || presetName.isEmpty()) {
         return;
     }
     QDir dir(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + QStringLiteral("/effects/presets/"));
@@ -399,7 +451,7 @@ void AssetParameterView::slotDeletePreset(const QString &presetName)
 
 void AssetParameterView::slotUpdatePreset()
 {
-    QAction *ac = m_presetGroup->checkedAction();
+    QAction *ac = m_presetGroup ? m_presetGroup->checkedAction() : nullptr;
     if (!ac) {
         return;
     }
@@ -408,6 +460,9 @@ void AssetParameterView::slotUpdatePreset()
 
 void AssetParameterView::slotSavePreset(QString presetName)
 {
+    if (!m_model) {
+        return;
+    }
     if (presetName.isEmpty()) {
         bool ok;
         presetName =
@@ -426,7 +481,7 @@ void AssetParameterView::slotSavePreset(QString presetName)
 void AssetParameterView::slotLoadPreset()
 {
     auto *action = qobject_cast<QAction *>(sender());
-    if (!action) {
+    if (!action || !m_model) {
         return;
     }
     const QString presetName = action->data().toString();

@@ -65,8 +65,10 @@ KeyframeView::~KeyframeView()
 
 void KeyframeView::slotOnFocus()
 {
-    connect(m_model.get(), &KeyframeModelList::modelChanged, this, &KeyframeView::slotModelChanged);
-    connect(m_model.get(), &KeyframeModelList::modelDisplayChanged, this, &KeyframeView::slotModelDisplayChanged);
+    // UniqueConnection: toggling curve/keyframe view re-enters here and used
+    // to stack duplicate connections, multiplying modelChanged handling.
+    connect(m_model.get(), &KeyframeModelList::modelChanged, this, &KeyframeView::slotModelChanged, Qt::UniqueConnection);
+    connect(m_model.get(), &KeyframeModelList::modelDisplayChanged, this, &KeyframeView::slotModelDisplayChanged, Qt::UniqueConnection);
     update();
 }
 
@@ -106,25 +108,50 @@ void KeyframeView::slotModelDisplayChanged()
 void KeyframeView::slotSetPosition(int pos, bool isInRange)
 {
     if (!isInRange) {
-        m_position = -1;
-        update();
+        if (m_position != -1) {
+            m_position = -1;
+            update();
+        }
         return;
     }
     if (pos != m_position) {
+        const int oldPosition = m_position;
         m_position = pos;
         double zoomPos = double(m_position) / m_duration;
+        bool zoomChanged = false;
         if (zoomPos < m_zoomHandle.x()) {
             double interval = m_zoomHandle.y() - m_zoomHandle.x();
             zoomPos = qBound(0.0, zoomPos - interval / 5, 1.0);
             m_zoomHandle.setX(zoomPos);
             m_zoomHandle.setY(zoomPos + interval);
+            zoomChanged = true;
         } else if (zoomPos > m_zoomHandle.y()) {
             double interval = m_zoomHandle.y() - m_zoomHandle.x();
             zoomPos = qBound(0.0, zoomPos + interval / 5, 1.0);
             m_zoomHandle.setX(zoomPos - interval);
             m_zoomHandle.setY(zoomPos);
+            zoomChanged = true;
         }
-        update();
+        if (zoomChanged || m_clickEnd >= 0 || !isVisible()) {
+            update();
+        } else {
+            // Playback: only the cursor polygon moved. Repaint just the old
+            // and new cursor columns instead of ticks + every keyframe
+            // diamond + zoom bar on every frame. Geometry mirrors
+            // paintEvent(); pad covers the polygon half-width + antialiasing.
+            const int maxWidth = width() - 2 * m_offset;
+            const double scale = m_duration > 1 ? maxWidth / double(m_duration - 1) : maxWidth;
+            const double zoomStart = m_zoomHandle.x() * maxWidth;
+            const double zoomFactor = maxWidth / ((m_zoomHandle.y() - m_zoomHandle.x()) * maxWidth);
+            const int pad = int((m_zoomHeight - m_lineHeight) / 1.8) + 3;
+            for (int p : {oldPosition, m_position}) {
+                if (p < 0 || p >= m_duration) {
+                    continue;
+                }
+                const double scaledPos = (p * scale - zoomStart) * zoomFactor + m_offset;
+                update(QRect(int(scaledPos) - pad, 0, 2 * pad + 1, height()));
+            }
+        }
     }
 }
 
@@ -178,6 +205,9 @@ void KeyframeView::slotEditFramesType(QList<int> frames, int type, const QPersis
 
 void KeyframeView::setDuration(int duration)
 {
+    if (m_duration == duration) {
+        return;
+    }
     m_duration = duration;
     update();
 }
@@ -439,41 +469,43 @@ void KeyframeView::mouseMoveEvent(QMouseEvent *event)
         auto keyframe = m_model->getClosestKeyframe(position, &ok);
         if (ok && qAbs(((position.frames(pCore->getCurrentFps()) - keyframe.first.frames(pCore->getCurrentFps())) * m_scale) * m_zoomFactor) <
                       QApplication::startDragDistance()) {
-            m_hoverKeyframe = keyframe.first.frames(pCore->getCurrentFps()) - offset;
-            setCursor(Qt::PointingHandCursor);
-            setToolTip(KeyframeModel::getKeyframeTypes().value(keyframe.second));
-            m_hoverZoomIn = false;
-            m_hoverZoomOut = false;
-            m_hoverZoom = false;
-            update();
+            const int hover = keyframe.first.frames(pCore->getCurrentFps()) - offset;
+            if (hover != m_hoverKeyframe || m_hoverZoomIn || m_hoverZoomOut || m_hoverZoom) {
+                m_hoverKeyframe = hover;
+                setCursor(Qt::PointingHandCursor);
+                setToolTip(KeyframeModel::getKeyframeTypes().value(keyframe.second));
+                m_hoverZoomIn = false;
+                m_hoverZoomOut = false;
+                m_hoverZoom = false;
+                update();
+            }
             return;
         }
     }
     if (event->position().y() > m_zoomHeight + 2) {
         // Moving in zoom area
+        // Hover flags only repaint on transition, not per mouse-move event.
+        auto setZoomHover = [this](bool in, bool out, bool zoom, Qt::CursorShape cursor) {
+            if (m_hoverZoomIn != in || m_hoverZoomOut != out || m_hoverZoom != zoom || m_hoverKeyframe != -1) {
+                m_hoverKeyframe = -1;
+                m_hoverZoomIn = in;
+                m_hoverZoomOut = out;
+                m_hoverZoom = zoom;
+                setCursor(cursor);
+                update();
+            }
+        };
         if (qAbs(event->position().x() - m_offset - (m_zoomHandle.x() * (width() - 2 * m_offset))) < QApplication::startDragDistance()) {
-            setCursor(Qt::SizeHorCursor);
-            m_hoverZoomIn = true;
-            m_hoverZoomOut = false;
-            m_hoverZoom = false;
-            update();
+            setZoomHover(true, false, false, Qt::SizeHorCursor);
             return;
         }
         if (qAbs(event->position().x() - m_offset - (m_zoomHandle.y() * (width() - 2 * m_offset))) < QApplication::startDragDistance()) {
-            setCursor(Qt::SizeHorCursor);
-            m_hoverZoomOut = true;
-            m_hoverZoomIn = false;
-            m_hoverZoom = false;
-            update();
+            setZoomHover(false, true, false, Qt::SizeHorCursor);
             return;
         }
         if (m_zoomHandle != QPointF(0, 1) && event->position().x() > m_offset + (m_zoomHandle.x() * (width() - 2 * m_offset)) &&
             event->position().x() < m_offset + (m_zoomHandle.y() * (width() - 2 * m_offset))) {
-            setCursor(Qt::PointingHandCursor);
-            m_hoverZoom = true;
-            m_hoverZoomIn = false;
-            m_hoverZoomOut = false;
-            update();
+            setZoomHover(false, false, true, Qt::PointingHandCursor);
             return;
         }
     }
@@ -684,16 +716,28 @@ void KeyframeView::paintEvent(QPaintEvent *event)
      * keyframes
      */
     int kfrIx = 0;
-    QVector<int> selecteds = m_model->selectedKeyframes();
+    const QVector<int> selecteds = m_model->selectedKeyframes();
+    const int activeKf = m_model->activeKeyframe();
+    const QPolygonF diamond = QPolygonF() << QPointF(-headOffset / 2.0, headOffset / 2.0) << QPointF(0, 0) << QPointF(headOffset / 2.0, headOffset / 2.0)
+                                          << QPointF(0, headOffset);
+    // Keyframes are stored in a std::map sorted by position, so painting can
+    // stop at the right edge of the zoom window instead of scanning all of
+    // them on every playback frame.
     for (const auto &keyframe : *m_model.get()) {
         int pos = keyframe.first.frames(fps) - offset;
-        if (pos < 0) continue;
-        double scaledPos = pos * m_scale;
-        if (scaledPos < m_zoomStart || qFloor(scaledPos) > zoomEnd) {
+        if (pos < 0) {
             kfrIx++;
             continue;
         }
-        if (kfrIx == m_model->activeKeyframe()) {
+        double scaledPos = pos * m_scale;
+        if (qFloor(scaledPos) > zoomEnd) {
+            break;
+        }
+        if (scaledPos < m_zoomStart) {
+            kfrIx++;
+            continue;
+        }
+        if (kfrIx == activeKf) {
             p.setBrush(Qt::red);
         } else if (selecteds.contains(kfrIx)) {
             p.setBrush(Qt::darkRed);
@@ -708,10 +752,10 @@ void KeyframeView::paintEvent(QPaintEvent *event)
         p.drawLine(QPointF(scaledPos, headOffset), QPointF(scaledPos, m_lineHeight - 1));
         switch (keyframe.second.first) {
         case KeyframeType::Linear: {
-            QPolygonF position = QPolygonF() << QPointF(-headOffset / 2.0, headOffset / 2.0) << QPointF(0, 0) << QPointF(headOffset / 2.0, headOffset / 2.0)
-                                             << QPointF(0, headOffset);
-            position.translate(scaledPos, 0);
-            p.drawPolygon(position);
+            p.save();
+            p.translate(scaledPos, 0);
+            p.drawPolygon(diamond);
+            p.restore();
             break;
         }
         case KeyframeType::Discrete:

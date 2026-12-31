@@ -187,13 +187,52 @@ def enum_values(segment):
 def prop_description(segment, enum_vals):
     """Longest descriptive literals in a property definition segment."""
     lits = [l for l in literals(segment)
-            if l not in enum_vals and l not in ("string", "integer",
-                                                "boolean", "number",
-                                                "object", "array", "enum",
-                                                "type", "description",
-                                                "minimum", "maximum")]
+            if l not in enum_vals and not l.startswith("^")
+            and l not in ("string", "integer",
+                          "boolean", "number",
+                          "object", "array", "enum",
+                          "type", "description",
+                          "minimum", "maximum",
+                          "pattern", "maxLength", "minLength")]
     desc = [l for l in lits if (" " in l or len(l) > 24) and "QStringLiteral(" not in l and ".insert(" not in l]
     return "".join(desc).strip()
+
+
+def var_segment(chunk, var):
+    """Definition + .insert(...) statements of a QJsonObject local.
+
+    The definition scan respects string literals, so a ';' inside a
+    description does not truncate it (the old index(';') cut)."""
+    parts = []
+    dm = re.search(r"QJsonObject\s+" + re.escape(var) + r"\s*=\s*", chunk)
+    if dm:
+        i = dm.end()
+        depth = 0
+        in_str = False
+        esc = False
+        while i < len(chunk):
+            c = chunk[i]
+            if in_str:
+                if esc:
+                    esc = False
+                elif c == "\\":
+                    esc = True
+                elif c == '"':
+                    in_str = False
+            elif c == '"':
+                in_str = True
+            elif c in "([{":
+                depth += 1
+            elif c in ")]}":
+                depth -= 1
+            elif c == ";" and depth == 0:
+                break
+            i += 1
+        parts.append(chunk[dm.start():i + 1])
+    for vm in re.finditer(r"\b" + re.escape(var) + r"\.insert\(", chunk):
+        _, vend = balanced(chunk, chunk.index("(", vm.start()))
+        parts.append(chunk[vm.start():vend + 1])
+    return "\n".join(parts)
 
 
 def extract_properties(chunk):
@@ -224,22 +263,15 @@ def extract_properties(chunk):
         segment = chunk[m.start():end + 1]
         var = re.search(r",\s*(\w+)\s*\)$", segment)
         if var:  # QJsonObject var built earlier: var.insert("type"/"enum"/"description", ...)
-            dm = re.search(r"QJsonObject\s+" + var.group(1) + r"\s*=\s*", chunk)
-            if dm:
-                segment += "\n" + chunk[dm.start():chunk.index(";", dm.start())]
-            for vm in re.finditer(r"\b" + var.group(1) + r"\.insert\(", chunk):
-                _, vend = balanced(chunk, chunk.index("(", vm.start()))
-                segment += "\n" + chunk[vm.start():vend + 1]
+            segment += "\n" + var_segment(chunk, var.group(1))
         add(m.group(1), segment)
     # inline schema entries {QStringLiteral("x"), helperProp(...)}
     for m in re.finditer(r"\{QStringLiteral\(\"(\w+)\"\)\s*,\s*(\w+Prop|prop)\s*\(", chunk):
         _, end = balanced(chunk, chunk.index("(", m.start() + len(m.group(0)) - 1))
         add(m.group(1), chunk[m.start():end + 1])
     # action enum built as a separate QJsonObject (action.insert("enum",...))
-    if "action" not in seen:
-        m = re.search(r"\baction\.insert\(QStringLiteral\(\"enum\"\)", chunk)
-        if m:
-            add("action", chunk[max(0, m.start() - 200):m.start() + 400])
+    if "action" not in seen and re.search(r"\baction\.insert\(QStringLiteral\(\"enum\"\)", chunk):
+        add("action", var_segment(chunk, "action"))
     return props
 
 

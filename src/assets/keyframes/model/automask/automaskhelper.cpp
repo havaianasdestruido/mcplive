@@ -235,6 +235,9 @@ void AutomaskHelper::launchSam(const QDir &previewFolder, int offset, const Obje
                 .arg(KdenliveSettings::maskColor().blue())
                 .arg(KdenliveSettings::maskColor().alpha());
 
+    // launchSam can run again on the same process object: drop the
+    // previous connections or every handler fires once per launch.
+    disconnect(&m_samProcess, nullptr, this, nullptr);
     connect(&m_samProcess, &QProcess::stateChanged, this, [this](QProcess::ProcessState state) {
         if (state == QProcess::NotRunning) {
             qDebug() << "===== SAM SCRIPT TERMINATED ========";
@@ -265,7 +268,9 @@ void AutomaskHelper::launchSam(const QDir &previewFolder, int offset, const Obje
         } else if (command == QLatin1String("mask ok")) {
             m_jobStatus = QProcess::NotRunning;
             auto binClip = pCore->projectItemModel()->getClipByBinID(m_binId);
-            Q_ASSERT(binClip);
+            if (!binClip) {
+                return;
+            }
             MaskTask::start(ObjectId(KdenliveObjectType::BinClip, m_binId.toInt(), QUuid()), m_ownerForFilter, m_maskParams, binClip.get(), autoAdd);
             // Ensure we hide the progress bar on completion
             Q_EMIT updateProgress(100);
@@ -285,8 +290,9 @@ void AutomaskHelper::launchSam(const QDir &previewFolder, int offset, const Obje
             if (ok) {
                 Q_EMIT updateProgress(progress);
             }
-        } else {
-            m_errorLog.append(output);
+        } else if (m_errorLog.size() < 65536) {
+            // Cap the log: a spewing process must not grow it without limit.
+            m_errorLog.append(output.left(65536 - m_errorLog.size()));
         }
     });
     m_samProcess.setProcessChannelMode(QProcess::SeparateChannels);

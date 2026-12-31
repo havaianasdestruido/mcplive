@@ -60,6 +60,7 @@ add_subdirectory(pythoninterfaces)
 add_subdirectory(render)
 add_subdirectory(renderpresets)
 add_subdirectory(scopes)
+add_subdirectory(scripts)
 add_subdirectory(timeline2)
 add_subdirectory(titler)
 add_subdirectory(transitions)
@@ -82,6 +83,13 @@ list(APPEND kdenlive_SRCS
     statusbarmessagelabel.cpp
     undohelper.cpp
     glaxnimatelauncher.cpp
+    # ArtCraft GUI wiring (A18): ArtCraftLauncher is Q_OBJECT and
+    # header-only, so its header must be a target source for AUTOMOC;
+    # merely including it from bin/timeline/settings fails to link.
+    artcraft/artcraftcatalog.h
+    artcraft/artcraftdiscovery.h
+    artcraft/artcraftlauncher.h
+    artcraft/artcraftgui.h
     filefilter.cpp
     powermanagementinterface.cpp
 )
@@ -109,16 +117,43 @@ ki18n_wrap_ui(kdenlive_UIS ${kdenlive_UIS})
 
 add_library(kdenliveLib STATIC ${kdenlive_SRCS} ${kdenlive_UIS} definitions.h lib/localeHandling.cpp lib/localeHandling.h)
 
-# Precompile some stdlib/Qt headers for faster build time
+# Precompile some stdlib/Qt headers for faster build time.
+# Selection rule (measured on this tree, 395 .cpp under src/): only
+# stable system/Qt headers included by >= ~40 files. The QJson family
+# alone is included by 55-106 files (the MCP tools are JSON-heavy:
+# QJsonObject in 73 of 148 src/mcp files), QDir by 93, QStringList by
+# 68, QStandardPaths by 67, QProcess by 63, QUuid by 60. Internal
+# headers (core.h, definitions.h, ...) deliberately stay OUT: putting
+# one in the PCH would make every TU depend on it, so editing it would
+# rebuild all of kdenliveLib instead of only its current includers.
 target_precompile_headers(kdenliveLib PRIVATE
     "$<$<COMPILE_LANGUAGE:CXX>:<memory$<ANGLE-R>>"
     "$<$<COMPILE_LANGUAGE:CXX>:<utility$<ANGLE-R>>"
+    "$<$<COMPILE_LANGUAGE:CXX>:<vector$<ANGLE-R>>"
+    "$<$<COMPILE_LANGUAGE:CXX>:<algorithm$<ANGLE-R>>"
+    "$<$<COMPILE_LANGUAGE:CXX>:<cmath$<ANGLE-R>>"
+    "$<$<COMPILE_LANGUAGE:CXX>:<functional$<ANGLE-R>>"
+    "$<$<COMPILE_LANGUAGE:CXX>:<optional$<ANGLE-R>>"
+    "$<$<COMPILE_LANGUAGE:CXX>:<unordered_map$<ANGLE-R>>"
     "$<$<COMPILE_LANGUAGE:CXX>:<QObject$<ANGLE-R>>"
     "$<$<COMPILE_LANGUAGE:CXX>:<QString$<ANGLE-R>>"
+    "$<$<COMPILE_LANGUAGE:CXX>:<QStringList$<ANGLE-R>>"
     "$<$<COMPILE_LANGUAGE:CXX>:<QDebug$<ANGLE-R>>"
     "$<$<COMPILE_LANGUAGE:CXX>:<QMutex$<ANGLE-R>>"
     "$<$<COMPILE_LANGUAGE:CXX>:<QTimer$<ANGLE-R>>"
     "$<$<COMPILE_LANGUAGE:CXX>:<QWidget$<ANGLE-R>>"
+    "$<$<COMPILE_LANGUAGE:CXX>:<QJsonObject$<ANGLE-R>>"
+    "$<$<COMPILE_LANGUAGE:CXX>:<QJsonArray$<ANGLE-R>>"
+    "$<$<COMPILE_LANGUAGE:CXX>:<QJsonValue$<ANGLE-R>>"
+    "$<$<COMPILE_LANGUAGE:CXX>:<QJsonDocument$<ANGLE-R>>"
+    "$<$<COMPILE_LANGUAGE:CXX>:<QDir$<ANGLE-R>>"
+    "$<$<COMPILE_LANGUAGE:CXX>:<QFile$<ANGLE-R>>"
+    "$<$<COMPILE_LANGUAGE:CXX>:<QFileInfo$<ANGLE-R>>"
+    "$<$<COMPILE_LANGUAGE:CXX>:<QStandardPaths$<ANGLE-R>>"
+    "$<$<COMPILE_LANGUAGE:CXX>:<QUuid$<ANGLE-R>>"
+    "$<$<COMPILE_LANGUAGE:CXX>:<QDateTime$<ANGLE-R>>"
+    "$<$<COMPILE_LANGUAGE:CXX>:<QUrl$<ANGLE-R>>"
+    "$<$<COMPILE_LANGUAGE:CXX>:<QProcess$<ANGLE-R>>"
 )
 if(APPLE)
     # CMake classifies .mm as CXX unless OBJCXX is enabled.
@@ -182,6 +217,8 @@ ecm_target_qml_sources(kdenliveLib
     monitor/view/RotationHandle.qml
     monitor/view/Utils.js
     timeline2/view/qml/Timeline.qml
+    timeline2/view/qml/GhostCursor.qml
+    timeline2/view/qml/AgentOverlay.qml
     timeline2/view/qml/TimelineLogic.js
     timeline2/view/qml/TrackHead.qml
     timeline2/view/qml/SubtitleTrackHead.qml
@@ -212,43 +249,43 @@ qt_add_resources(kdenlive_extra_SRCS icons.qrc uiresources.qrc)
 set(ICONS_FOLDER ${CMAKE_CURRENT_SOURCE_DIR}/../data/icons)
 set(ICON_FILES
   ${ICONS_FOLDER}/sc-apps-kdenlive.svg
-  ${ICONS_FOLDER}/16-apps-kdenlive.png
-  ${ICONS_FOLDER}/22-apps-kdenlive.png
-  ${ICONS_FOLDER}/32-apps-kdenlive.png
-  ${ICONS_FOLDER}/48-apps-kdenlive.png
-  ${ICONS_FOLDER}/64-apps-kdenlive.png
-  ${ICONS_FOLDER}/128-apps-kdenlive.png
-  ${ICONS_FOLDER}/256-apps-kdenlive.png
-  ${ICONS_FOLDER}/512-apps-kdenlive.png
-  ${ICONS_FOLDER}/1024-apps-kdenlive.png
+  ${ICONS_FOLDER}/16-apps-mcplive.png
+  ${ICONS_FOLDER}/22-apps-mcplive.png
+  ${ICONS_FOLDER}/32-apps-mcplive.png
+  ${ICONS_FOLDER}/48-apps-mcplive.png
+  ${ICONS_FOLDER}/64-apps-mcplive.png
+  ${ICONS_FOLDER}/128-apps-mcplive.png
+  ${ICONS_FOLDER}/256-apps-mcplive.png
+  ${ICONS_FOLDER}/512-apps-mcplive.png
+  ${ICONS_FOLDER}/1024-apps-mcplive.png
 )
-ecm_add_app_icon(kdenlive ICONS ${ICON_FILES})
+ecm_add_app_icon(mcplive ICONS ${ICON_FILES})
 
 ## Kdenlive Executable
-qt_add_executable(kdenlive MACOSX_BUNDLE main.cpp ${kdenlive_extra_SRCS} ${kdenlive})
+qt_add_executable(mcplive MACOSX_BUNDLE main.cpp ${kdenlive_extra_SRCS} ${kdenlive})
 if(BUILD_MCP)
-    target_compile_definitions(kdenlive PRIVATE BUILD_MCP)
+    target_compile_definitions(mcplive PRIVATE BUILD_MCP)
 endif()
-target_include_directories(kdenlive
+target_include_directories(mcplive
     PRIVATE ${CMAKE_BINARY_DIR}
     )
 
 if (APPLE)
 # Apple app package
-set_target_properties(kdenlive PROPERTIES MACOSX_BUNDLE_INFO_PLIST ${CMAKE_CURRENT_SOURCE_DIR}/../data/Info.plist)
-set_target_properties(kdenlive PROPERTIES
-    MACOSX_BUNDLE_DISPLAY_NAME "Kdenlive"
-    MACOSX_BUNDLE_BUNDLE_NAME "Kdenlive"
+set_target_properties(mcplive PROPERTIES MACOSX_BUNDLE_INFO_PLIST ${CMAKE_CURRENT_SOURCE_DIR}/../data/Info.plist)
+set_target_properties(mcplive PROPERTIES
+    MACOSX_BUNDLE_DISPLAY_NAME "MCPLive"
+    MACOSX_BUNDLE_BUNDLE_NAME "MCPLive"
     MACOSX_BUNDLE_LONG_VERSION_STRING "Kdenlive ${KDENLIVE_VERSION}"
     MACOSX_BUNDLE_SHORT_VERSION_STRING "${RELEASE_SERVICE_VERSION_MAJOR}.${RELEASE_SERVICE_VERSION_MINOR}"
     MACOSX_BUNDLE_BUNDLE_VERSION "${KDENLIVE_VERSION}"
-    MACOSX_BUNDLE_GUI_IDENTIFIER "org.kde.Kdenlive"
+    MACOSX_BUNDLE_GUI_IDENTIFIER "ultimate.quack.mcplive"
     MACOSX_BUNDLE_COPYRIGHT "2000-2022 The Kdenlive Authors")
-#set_target_properties(kdenlive PROPERTIES MACOSX_BUNDLE ON)
+#set_target_properties(mcplive PROPERTIES MACOSX_BUNDLE ON)
 endif()
 
-target_link_libraries(kdenlive PUBLIC kdenliveLib kdenliveLibplugin)
-install(TARGETS kdenlive DESTINATION ${KDE_INSTALL_BINDIR})
+target_link_libraries(mcplive PUBLIC kdenliveLib kdenliveLibplugin)
+install(TARGETS mcplive DESTINATION ${KDE_INSTALL_BINDIR})
 
 ## Kdenlive Lib
 target_include_directories(kdenliveLib PRIVATE
@@ -327,6 +364,12 @@ endif()
 if(USE_DBUS)
   target_link_libraries(kdenliveLib PUBLIC KF${KF_MAJOR}::DBusAddons)
 endif()
+# Fase 17 (a13): BYOK keys in KWallet when KF Wallet is available;
+# ProviderKeys falls back to env/legacy config without it.
+if(TARGET KF${KF_MAJOR}::Wallet)
+  target_link_libraries(kdenliveLib PUBLIC KF${KF_MAJOR}::Wallet)
+  target_compile_definitions(kdenliveLib PRIVATE MCPLIVE_HAVE_KWALLET)
+endif()
 if(BUILD_MCP)
   # PUBLIC so consumers of kdenliveLib (executable, tests) see the same
   # BUILD_MCP state as the library itself.
@@ -350,12 +393,12 @@ if(CRASH_AUTO_TEST)
 endif()
 
 if(DRMINGW_FOUND)
-    target_compile_definitions(kdenlive PRIVATE -DUSE_DRMINGW)
-    target_include_directories(kdenlive SYSTEM PRIVATE ${DRMINGW_INCLUDE_DIR})
-    target_link_libraries(kdenlive PUBLIC ${DRMINGW_LIBRARY})
+    target_compile_definitions(mcplive PRIVATE -DUSE_DRMINGW)
+    target_include_directories(mcplive SYSTEM PRIVATE ${DRMINGW_INCLUDE_DIR})
+    target_link_libraries(mcplive PUBLIC ${DRMINGW_LIBRARY})
 elseif(KF${KF_MAJOR}Crash_FOUND)
-    target_compile_definitions(kdenlive PRIVATE -DKF5_USE_CRASH)
-    target_link_libraries(kdenlive PUBLIC KF${KF_MAJOR}::Crash)
+    target_compile_definitions(mcplive PRIVATE -DKF5_USE_CRASH)
+    target_link_libraries(mcplive PUBLIC KF${KF_MAJOR}::Crash)
 endif()
 
 if(Q_WS_X11)
@@ -376,7 +419,7 @@ endif()
 
 if(NOT USE_DBUS)
     target_compile_definitions(kdenliveLib PRIVATE -DNODBUS)
-    target_compile_definitions(kdenlive PRIVATE -DNODBUS)
+    target_compile_definitions(mcplive PRIVATE -DNODBUS)
 endif()
 
 if (BUILD_QCH)
@@ -394,7 +437,7 @@ if (BUILD_QCH)
     )
 endif()
 
-add_dependencies(kdenlive all_qmllint)
+add_dependencies(mcplive all_qmllint)
 
 ecm_finalize_qml_module(kdenliveLib
     DESTINATION ${KDE_INSTALL_QMLDIR})

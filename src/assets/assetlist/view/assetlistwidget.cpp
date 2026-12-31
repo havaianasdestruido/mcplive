@@ -258,7 +258,7 @@ AssetListWidget::AssetListWidget(bool isEffect, QAction *includeList, QAction *t
     });
 
     if (m_isEffect) {
-        KNSWidgets::Action *downloadAction = new KNSWidgets::Action(i18n("Download New Effects..."), QStringLiteral(":data/kdenlive_effects.knsrc"), this);
+        KNSWidgets::Action *downloadAction = new KNSWidgets::Action(i18n("Download New Effects..."), QStringLiteral(":data/mcplive_effects.knsrc"), this);
         m_toolbar->addAction(downloadAction);
         connect(downloadAction, &KNSWidgets::Action::dialogFinished, this, [&](const QList<KNSCore::Entry> &changedEntries) {
             if (changedEntries.count() > 0) {
@@ -278,7 +278,7 @@ AssetListWidget::AssetListWidget(bool isEffect, QAction *includeList, QAction *t
             }
         });
     } else {
-        KNSWidgets::Action *downloadAction = new KNSWidgets::Action(i18n("Download New Wipes..."), QStringLiteral(":data/kdenlive_wipes.knsrc"), this);
+        KNSWidgets::Action *downloadAction = new KNSWidgets::Action(i18n("Download New Wipes..."), QStringLiteral(":data/mcplive_wipes.knsrc"), this);
         m_toolbar->addAction(downloadAction);
         connect(downloadAction, &KNSWidgets::Action::dialogFinished, this, [&](const QList<KNSCore::Entry> &changedEntries) {
             if (changedEntries.count() > 0) {
@@ -322,6 +322,10 @@ AssetListWidget::AssetListWidget(bool isEffect, QAction *includeList, QAction *t
     m_effectsTree = new QTreeView(this);
     m_effectsTree->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Preferred);
     m_effectsTree->setHeaderHidden(true);
+    // All rows are single-line; without this the view measures every row
+    // (delegate sizeHint + decoration) on each layout, which is exactly
+    // what search-as-you-type triggers with all categories expanded.
+    m_effectsTree->setUniformRowHeights(true);
     m_effectsTree->setAlternatingRowColors(true);
     m_effectsTree->setRootIsDecorated(true);
     m_effectsTree->setDragEnabled(true);
@@ -507,13 +511,30 @@ void AssetListWidget::setFilterName(const QString &pattern)
             m_filterActive = true;
         }
         m_proxyModel->setFilterName(true, pattern);
-        QVariantList mapped = m_proxyModel->getCategories();
-        for (auto &ix : mapped) {
-            m_effectsTree->setExpanded(ix.toModelIndex(), true);
+        // Expand matching categories (a category can first appear as the
+        // pattern shrinks, so this cannot be activation-only), but skip
+        // already-expanded ones and batch the repaint: setExpanded() on
+        // every category on every keystroke forced repeated relayouts.
+        const bool updatesEnabled = m_effectsTree->updatesEnabled();
+        m_effectsTree->setUpdatesEnabled(false);
+        const QVariantList mapped = m_proxyModel->getCategories();
+        for (const auto &cat : mapped) {
+            const QModelIndex idx = cat.toModelIndex();
+            if (!m_effectsTree->isExpanded(idx)) {
+                m_effectsTree->setExpanded(idx, true);
+            }
         }
+        m_effectsTree->setUpdatesEnabled(updatesEnabled);
         QModelIndex ix = m_proxyModel->firstVisibleItem(m_proxyModel->mapFromSource(current));
-        sel->setCurrentIndex(ix, QItemSelectionModel::ClearAndSelect);
-        m_effectsTree->scrollTo(ix);
+        if (ix.isValid()) {
+            if (ix != sel->currentIndex()) {
+                sel->setCurrentIndex(ix, QItemSelectionModel::ClearAndSelect);
+            }
+            m_effectsTree->scrollTo(ix);
+        } else if (sel->currentIndex().isValid()) {
+            // No matches: keep the previous behavior of clearing selection.
+            sel->setCurrentIndex(ix, QItemSelectionModel::ClearAndSelect);
+        }
     } else {
         m_proxyModel->setFilterName(false, pattern);
         if (m_filterActive) {
@@ -526,12 +547,17 @@ void AssetListWidget::setFilterName(const QString &pattern)
             m_expandedCategories.clear();
             m_filterActive = false;
             QModelIndex currentProxy = sel->currentIndex();
-            if (currentProxy.isValid() && currentProxy.parent().isValid()) {
-                m_effectsTree->setExpanded(currentProxy.parent(), true);
+            if (currentProxy.isValid()) {
+                if (currentProxy.parent().isValid() && !m_effectsTree->isExpanded(currentProxy.parent())) {
+                    m_effectsTree->setExpanded(currentProxy.parent(), true);
+                }
+                m_effectsTree->scrollTo(currentProxy);
             }
-            m_effectsTree->scrollTo(currentProxy);
         } else {
-            m_effectsTree->scrollTo(m_proxyModel->mapFromSource(current));
+            const QModelIndex proxyCurrent = m_proxyModel->mapFromSource(current);
+            if (proxyCurrent.isValid()) {
+                m_effectsTree->scrollTo(proxyCurrent);
+            }
         }
     }
 }
@@ -615,13 +641,24 @@ void AssetListWidget::onCustomContextMenu(const QPoint &pos)
 void AssetListWidget::updateAssetInfo(const QModelIndex &current, const QModelIndex &)
 {
     if (current.isValid()) {
-        QString description = getDescription(current);
-        const QString id = m_model->data(m_proxyModel->mapToSource(current), AssetTreeModel::IdRole).toString();
-        if (id.isEmpty() || id == QStringLiteral("root")) {
-            m_infoDocument->clear();
+        const QModelIndex sourceIndex = m_proxyModel->mapToSource(current);
+        const QString id = m_model->data(sourceIndex, AssetTreeModel::IdRole).toString();
+        if (id.isEmpty() || id == QLatin1String("root")) {
+            if (!m_lastInfoId.isEmpty()) {
+                m_lastInfoId.clear();
+                m_infoDocument->clear();
+            }
             return;
         }
-        auto type = m_model->data(m_proxyModel->mapToSource(current), AssetTreeModel::TypeRole).value<AssetListType::AssetType>();
+        if (id == m_lastInfoId) {
+            // Same asset re-notified (e.g. selection churn while typing in
+            // the search line): the panel already shows it, skip the
+            // repository lookup and HTML re-parse/layout.
+            return;
+        }
+        m_lastInfoId = id;
+        QString description = getDescription(current);
+        auto type = m_model->data(sourceIndex, AssetTreeModel::TypeRole).value<AssetListType::AssetType>();
         if (!isCustomType(type)) {
             // Add link to our documentation
             const QString link = buildLink(id, type);
@@ -632,7 +669,8 @@ void AssetListWidget::updateAssetInfo(const QModelIndex &current, const QModelIn
             }
         }
         m_infoDocument->setHtml(description);
-    } else {
+    } else if (!m_lastInfoId.isEmpty()) {
+        m_lastInfoId.clear();
         m_infoDocument->clear();
     }
 }

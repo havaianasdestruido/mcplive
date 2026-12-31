@@ -97,6 +97,8 @@ public:
     /** @brief Returns the number of keyframes
      */
     int count() const;
+    /** @brief All keyframe positions in ascending order, one pass. */
+    QList<GenTime> getKeyframePositions() const;
 
     /** @brief Returns the keyframe located after given position.
        If there is a keyframe at given position it is ignored.
@@ -131,6 +133,10 @@ public:
        @param pos is the position where we interpolate
        @param index is the index of the queried parameter. */
     QVariant getInterpolatedValue(const GenTime &pos, const QPersistentModelIndex &index) const;
+    /** @brief Typed, allocation-light variants for per-frame refresh; see KeyframeModel. */
+    bool getInterpolatedRect(int pos, const QPersistentModelIndex &index, QRect &rect, double &opacity) const;
+    bool getInterpolatedPoint(int pos, const QPersistentModelIndex &index, QPointF &point) const;
+    bool getInterpolatedColor(int pos, const QPersistentModelIndex &index, QColor &color) const;
 
     /** @brief Load keyframes from the current parameter value. */
     void refresh();

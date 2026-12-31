@@ -1,0 +1,16 @@
+{
+  "schema": "mcplive/upstream-readiness/1",
+  "note": "Gates before proposing upstream (Fase 7 §4 + Fase 20 delta). Status is honest as of 2026-12-30: blockers are expected to fail this check until closed. Update status only with evidence links.",
+  "gates": [
+    {"id": "A1", "section": "A-preconditions", "title": "mcp_id carry audit closed (pass_list paths tested)", "status": "open", "evidence": null},
+    {"id": "A2", "section": "A-preconditions", "title": "Official MCP conformance green on both eras, baseline only shrinking", "status": "open", "evidence": null},
+    {"id": "A3", "section": "A-preconditions", "title": "JSON-RPC/argument fuzzing running in CI", "status": "open", "evidence": null},
+    {"id": "A4", "section": "A-preconditions", "title": "Real-client matrix re-run for this release", "status": "open", "evidence": null},
+    {"id": "B1", "section": "B-slices", "title": "MR1 headless save ready with round-trip tests", "status": "open", "evidence": null},
+    {"id": "B2", "section": "B-slices", "title": "MR2 stable IDs with neutral property name agreed internally", "status": "open", "evidence": null},
+    {"id": "B3", "section": "B-slices", "title": "OTIO friend declarations removed behind public accessors", "status": "open", "evidence": null},
+    {"id": "C1", "section": "C-hygiene", "title": "SPDX/REUSE clean on src/mcp", "status": "open", "evidence": null},
+    {"id": "C2", "section": "C-hygiene", "title": "New UI strings through i18n or marked untranslatable with reason", "status": "open", "evidence": null},
+    {"id": "C3", "section": "C-hygiene", "title": "Module owner named for post-merge bug duty", "status": "open", "evidence": null}
+  ]
+}

@@ -2,7 +2,7 @@
 
 # MCP tools reference
 
-43 tools, in registration order (a later registration with the same name replaces the earlier definition). Generated from the ToolDef sources; `tools/list` on a running server is the ground truth. Times are integer frames at the project fps; ids are stable prefixed strings (`clip:`, `track:`, `bin:`, `sequence:`, `effect:`, `composition:`).
+61 tools, in registration order (a later registration with the same name replaces the earlier definition). Generated from the ToolDef sources; `tools/list` on a running server is the ground truth. Times are integer frames at the project fps; ids are stable prefixed strings (`clip:`, `track:`, `bin:`, `sequence:`, `effect:`, `composition:`).
 
 | Tool | Title | Actions | Read-only |
 |---|---|---|---|
@@ -15,7 +15,7 @@
 | [`timeline_find`](#timeline_find) | Find in timeline | — | yes |
 | [`media_probe`](#media_probe) | Probe media file | — | yes |
 | [`effects_catalog`](#effects_catalog) | Effects catalog | `list`, `get` | yes |
-| [`render`](#render) | Render timeline | `presets`, `start`, `status`, `list`, `cancel` | no |
+| [`render`](#render) | Render timeline | `presets`, `preset_get`, `preset_save`, `preset_delete`, `start`, `status`, `list`, `cancel` | no |
 | [`history`](#history) | Undo history | `list`, `undo`, `redo` | no |
 | [`snapshot`](#snapshot) | Project snapshots | `create`, `list`, `restore`, `delete` | no |
 | [`bin_import`](#bin_import) | Import media into the project bin | — | no |
@@ -47,8 +47,26 @@
 | [`jobs`](#jobs) | Async jobs | `list`, `status`, `cancel` | no |
 | [`interchange`](#interchange) | Interchange (OTIO export) | `export_otio`, `import_otio` | no |
 | [`transcribe`](#transcribe) | Transcribe speech | `start`, `status`, `result`, `cancel`, `backends` | yes |
+| [`models`](#models) | AI models and Python dependencies | `list`, `status`, `download`, `install_deps`, `cancel`, `remove`, `verify`, `cache` | no |
 | [`render_validate`](#render_validate) | Validate rendered file | — | no |
 | [`render_presets`](#render_presets) | Render presets | `list`, `get` | no |
+| [`scripts`](#scripts) | Editor Python scripts | `list`, `describe`, `run` | no |
+| [`media_search`](#media_search) | Search stock/open media online | — | no |
+| [`media_download`](#media_download) | Download a searched media asset into the bin | — | no |
+| [`ai_models`](#ai_models) | AI model catalog | `catalog`, `list`, `status`, `download`, `remove` | no |
+| [`ai_translate`](#ai_translate) | AI translate subtitles | `backends`, `start`, `status`, `result`, `apply`, `cancel` | no |
+| [`ai_voice`](#ai_voice) | AI voice (TTS / dubbing) | `backends`, `voices`, `start`, `status`, `result`, `cancel` | no |
+| [`ai_matting`](#ai_matting) | AI background removal | `start`, `status`, `result`, `cancel`, `backends` | no |
+| [`ai_upscale`](#ai_upscale) | AI upscale clip | `backends`, `start`, `status`, `result`, `cancel` | no |
+| [`ai_stabilize`](#ai_stabilize) | Stabilize video | `start`, `status`, `result`, `cancel`, `backends` | no |
+| [`ai_detect`](#ai_detect) | Detect scenes, objects and faces | `backends`, `start`, `status`, `result`, `cancel` | yes |
+| [`ai_silence`](#ai_silence) | AI silence detection (VAD) | `backends`, `start`, `status`, `result`, `apply`, `cancel` | no |
+| [`ai_separate`](#ai_separate) | Separate audio stems (AI) | `backends`, `start`, `status`, `result`, `cancel` | no |
+| [`ai_denoise`](#ai_denoise) | AI denoise audio | `start`, `status`, `result`, `cancel`, `backends` | no |
+| [`ai_colorize`](#ai_colorize) | AI colorize clip | `start`, `status`, `result`, `cancel`, `backends` | no |
+| [`ai_interpolate`](#ai_interpolate) | AI frame interpolation | `backends`, `start`, `status`, `result`, `cancel` | no |
+| [`ai_generate`](#ai_generate) | Generate image/video with AI | `start`, `status`, `result`, `cancel`, `backends` | no |
+| [`ai_search`](#ai_search) | AI semantic bin search | `backends`, `index`, `status`, `query`, `cancel` | no |
 
 ## app_status
 
@@ -78,6 +96,7 @@ Actions: `info`, `settings`, `new`, `open`, `save`, `save_as`, `close`
 | `video_tracks` | integer |  | Video tracks for a new project. |
 | `audio_tracks` | integer |  | Audio tracks for a new project. |
 | `save` | boolean |  | For close: save before closing instead of discarding. |
+| `force` | boolean |  | For save: rewrite the file even when nothing changed since the last save (a repeat save otherwise returns unchanged:true without re-serializing). |
 
 _also accepts the shared mutation args (dry_run, expected_revision, confirm_token)._
 
@@ -207,21 +226,42 @@ Async render of the open timeline: presets list, start (immutable snapshot, sepa
 
 source: `src/mcp/tools/render_tools.cpp` · supersedes an earlier same-name registration · annotations: readOnlyHint=false, destructiveHint=true, idempotentHint=false, openWorldHint=false
 
-Actions: `presets`, `start`, `status`, `list`, `cancel`
+Actions: `presets`, `preset_get`, `preset_save`, `preset_delete`, `start`, `status`, `list`, `cancel`
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
-| `action` | string (`presets`, `start`, `status`, `list`, `cancel`) | yes | presets: list render presets (optional query). start: snapshot + async render, returns job_id. status/list: job progress. cancel: abort job. |
+| `action` | string (`presets`, `preset_get`, `preset_save`, `preset_delete`, `start`, `status`, `list`, `cancel`) | yes | presets: list render presets (optional query). start: snapshot + async render, returns job_id. status/list: job progress. cancel: abort job. preset_get/preset_save/preset_delete: manage custom (user) presets. |
 | `query` | string |  | Substring filter for presets. |
+| `name` | string |  | Preset name (preset_get/preset_save/preset_delete). |
+| `from_preset` | string |  | Clone this preset as the base for preset_save, then apply params/export. |
+| `extension` | string |  | File extension for preset_save, e.g. mp4/mkv/webm (default: from f/from_preset). |
+| `group` | string |  | Preset group for preset_save (default custom; valid groups taught on error). |
+| `replace` | boolean |  | preset_save: overwrite an existing custom preset (default false; needs confirmation). |
 | `preset` | string |  | Exact preset name from action "presets". Mutually exclusive with format. |
 | `format` | string (`mp4`, `mkv`, `webm`, `mov`, `mp3`, `wav`) |  | Built-in format instead of a preset (default mp4). |
-| `params` | object |  |  |
+| `params` | object |  | Encoder param overrides (whitelisted keys like crf/vcodec/ab; target= and paths are refused). |
+| `export` | object |  | Phase 13 GUI-parity export options: platform (youtube\|youtube-4k\|reels\|tiktok\|shorts\|square), width, height, fps, video_codec, audio_codec, crf, video_bitrate, audio_bitrate, sample_rate, channels, channel_layout (mono\|stereo\|2.1\|5.1\|7.1), audio_quality (aq, excludes audio_bitrate), audio_enabled, video_enabled, audio_only, encoder_preset, gop, pix_fmt, alpha (true keeps transparency: WebM VP9 / ProRes 4444), two_pass, metadata{title,author,copyright,year,comment,genre,album,custom{}}, include_project_metadata, strip_metadata, include_timecode, hwaccel (none\|auto\|nvenc\|vaapi\|qsv\|amf\|videotoolbox), hw_decode (vaapi\|nvdec\|qsv\|videotoolbox\|d3d11va\|none\|true\|false), gpu_effects, subtitles (burn\|embed\|none; embed is mkv-only). Overrides preset/format defaults. |
+| `two_pass` | boolean |  | Two-pass encoding (GUI checkbox): needs libx264/libx265/libvpx-vp9 + export.video_bitrate, no crf. Progress spans both passes; validation runs after pass 2. Same as export.two_pass. |
 | `output_path` | string |  | Output file inside write allowed-roots (start). |
 | `from_frame` | integer |  | First frame to render (default 0). |
 | `to_frame` | integer |  | Last frame to render, inclusive (default last). |
+| `from_seconds` | number |  | Range start in seconds (alternative to from_frame/from_timecode/from_guide). |
+| `to_seconds` | number |  | Range end in seconds, exclusive: renders [from,to). |
+| `from_timecode` | string |  | Range start timecode SS\|MM:SS\|HH:MM:SS\|HH:MM:SS:FF. |
+| `to_timecode` | string |  | Range end timecode, inclusive frame. |
+| `from_guide` | string |  | Guide comment or guide:<frame> bounding the range start. |
+| `to_guide` | string |  | Guide bounding the range end (ranged guide renders through its end). |
+| `guide_range` | string |  | Ranged guide whose span is the whole trecho. |
+| `chapters_format` | string (`youtube`, `ffmpeg`, `json`, `none`) |  | Write chapters from guides in range as a sidecar after validation: youtube\|ffmpeg\|json\|none. |
+| `chapters_path` | string |  | Chapters sidecar path (default next to output). |
+| `chapters_category` | integer |  | Guide category/type filter for chapters (-1 = all). |
+| `proxy_render` | boolean |  | Render with low-quality proxy clips for a fast preview (default false = originals; true needs project proxy mode + generated proxies). Also accepted as export.proxy_render. |
 | `overwrite` | boolean |  | Overwrite existing output (default false; true needs confirmation). |
 | `job_id` | string |  | job:<uuid> from start (status/cancel). |
 | `dry_run` | boolean |  | Plan start without rendering. |
+| `priority` | integer |  | Queue priority -100..100 (default 0, higher first, FIFO within priority). Renders queue instead of all launching at once (MCPLIVE_MCP_RENDER_MAX_CONCURRENT, default 1). |
+| `limit` | integer |  | list only: max jobs to return (default 50, max 200; use offset to page). |
+| `offset` | integer |  | list only: page offset (default 0). |
 | `confirm_token` | string |  | Single-use token from a confirmation_required response. |
 | `expected_revision` | integer |  | Accepted for consistency; render snapshots current state. |
 
@@ -313,7 +353,7 @@ Actions: `add`, `remove`, `rename`, `set_locked`, `set_muted`, `set_hidden`, `mo
 | `sequence_id` | string |  | sequence:<uuid>; omit for the active sequence. |
 | `track_id` | string |  | track:<uuid> or track:<session id> from timeline_get. Required except for add. |
 | `kind` | enum (`video`, `audio`) |  | Track kind for add. |
-| `position` | integer |  |  |
+| `position` | integer |  | Insert position 0..track count for add; omit to append at the end. |
 | `name` | string |  | Track name for add/rename (empty clears). |
 | `locked` | boolean |  | For set_locked. |
 | `muted` | boolean |  | For set_muted (audio). |
@@ -340,7 +380,7 @@ Actions: `list`, `add`, `remove`, `move`
 | `from_frame` | integer |  | Current guide frame for move. |
 | `to_frame` | integer |  | New guide frame for move. |
 | `comment` | string |  | Guide comment text. |
-| `duration_frames` | integer |  |  |
+| `duration_frames` | integer |  | Range-guide length in frames; 0 or omit for a point guide. |
 | `limit` | integer |  | Page size for list (1..1000, default 200). |
 | `cursor` | string |  | next_cursor from the previous list response. |
 
@@ -446,7 +486,7 @@ source: `src/mcp/tools/writetools_clips.cpp`
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
-| `operations` | array | yes |  |
+| `operations` | array | yes | Operations to run atomically (max 100). All-or-nothing: any failure rolls the whole batch back; success is ONE undo step. |
 
 ## effect_edit
 
@@ -515,23 +555,25 @@ _also accepts the shared mutation args (dry_run, expected_revision, confirm_toke
 
 **Keyframes**
 
-Set/list/remove/move keyframes on an effect parameter of a timeline clip. Frames are integers relative to clip start; interpolation linear/smooth/hold; values validated against the parameter range. One undo step per mutation; dry_run previews.
+Set/list/remove/move keyframes on an effect parameter of a timeline clip. Frames are integers relative to clip start; interpolation linear/smooth/smooth_natural/hold/easing variants; values validated against the parameter range. One undo step per mutation; dry_run previews.
 
-source: `src/mcp/tools/writetools_keyframes.cpp` · annotations: readOnlyHint=false, destructiveHint=false
+source: `src/mcp/tools/writetools_keyframes.cpp` · annotations: readOnlyHint=false, destructiveHint=true
 
 Actions: `set`, `list`, `remove`, `move`
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
-| `action` | enum (`set`, `list`, `remove`, `move`) |  | set: create/update keyframe at frame with value+interpolation. list: read keyframes. remove: delete at frame. move: frame -> to_frame. |
+| `action` | enum (`set`, `list`, `remove`, `move`) |  | set: create/update keyframe at frame with value+interpolation. list: read keyframes (paginated with limit/offset; responses cap the echoed keyframes and report keyframes_total/keyframes_truncated). remove: delete at frame (needs confirm_token; dry_run does not). move: frame -> to_frame (to_frame must be free). |
 | `sequence_id` | string |  | sequence:<uuid>; omit for the active sequence. |
 | `clip_id` | string |  | clip:<uuid> from timeline_get. Required. |
 | `effect_id` | string |  | Effect on the clip: catalog id (e.g. "brightness"), stack row ("0"), or effect:<uuid>. Omit only when the clip has exactly one effect. |
-| `parameter` | string |  | Keyframable parameter name (see list result keyframable_parameters). Omit only when the effect has exactly one. |
-| `frame` | integer |  | Keyframe frame relative to clip start (0 = first frame). For set/remove/move source. |
-| `to_frame` | integer |  | Destination frame for move, relative to clip start. |
-| `value` | number |  | Keyframe value for set, in the parameter's own units; out-of-range errors teach the valid range and default. |
-| `interpolation` | enum (`linear`, `smooth`, `hold`) |  | Interpolation from this keyframe to the next (default linear). |
+| `parameter` | string |  | Keyframable parameter name (see list result keyframable_parameters). Omit only when the effect has exactly one. Color parameters take "#RRGGBB"/"#AARRGGBB" values; roto spline parameters are not supported via MCP. |
+| `frame` | integer |  | Keyframe frame relative to clip start, 0..clip duration-1 (0 = first frame). Required for set/remove/move source. |
+| `to_frame` | integer |  | Destination frame for move, relative to clip start, 0..clip duration-1; must not already hold a keyframe (moving onto itself is a no-op). |
+| `value` | ? |  | Keyframe value for set. Numeric parameters: a finite number in raw MLT units (not display units) - a string never bypasses the range check. Rect parameters: "x y width height opacity" (4-5 whitespace-separated numbers, width/height > 0, opacity 0..1, components within +/-1000000 px); point parameters: "x y"; color parameters: "#RRGGBB" or "#AARRGGBB". Out-of-range errors teach the valid range and default. |
+| `offset` | integer |  | list: skip this many keyframes (pagination). |
+| `limit` | integer |  | list: max keyframes returned (default 1000, max 10000); keyframes_total/keyframes_truncated report the full count. |
+| `interpolation` | enum (`linear`, `smooth`, `smooth_natural`, `hold`, `bounce_in`, `bounce_out`, `cubic_in`, `cubic_out`, `exponential_in`, `exponential_out`, `circular_in`, `circular_out`, `elastic_in`, `elastic_out`) |  | Interpolation from this keyframe to the next (default linear). |
 
 _also accepts the shared mutation args (dry_run, expected_revision, confirm_token)._
 
@@ -539,7 +581,7 @@ _also accepts the shared mutation args (dry_run, expected_revision, confirm_toke
 
 **Create and edit title clips**
 
-Editable title clips (never rasterized images). action create (text, template simple|lower-third, subtitle_text?, name?, duration_frames?, folder_id?, font_family?, font_size?, bold?, italic?, color?, outline_color?, outline_width?, background_color?, position center|top|bottom|lower-left, position_x/position_y 0..1) makes a bin title clip to insert with clip_insert; update (id + any style fields) rewrites the text/style in place, preserving other title items; get (id) reads the current text/style. Colors are "#RRGGBB" or "#RRGGBBAA". Mutations accept dry_run and expected_revision and are one undo step.
+Editable title clips (never rasterized images). action create (text, template simple|lower-third, subtitle_text?, name?, duration_frames?, folder_id?, font_family?, font_size?, bold?, italic?, color?, outline_color?, outline_width?, background_color? lower-third only, position center|top|bottom|lower-left, position_x/position_y 0..1) makes a bin title clip to insert with clip_insert; update (id + only the fields to change) rewrites those fields in place, preserving other title items and unmodeled attributes (subtitle_text "" clears the second line; a no-op update reports changed:false and pushes no undo; changing text/style of a titler-authored title drops its rich-text formatting, reported as rich_text_formatting_removed); get (id) reads the current text/style (texts capped at 100, see text_item_count/texts_truncated). Fields that do not apply to the action (id on create, template/folder_id on update, edit fields on get) are errors, not ignored. Colors are "#RGB", "#RRGGBB" or "#RRGGBBAA" (alpha last). Mutations accept dry_run and expected_revision and are one undo step.
 
 source: `src/mcp/tools/writetools_titles.cpp` · annotations: readOnlyHint=false, destructiveHint=false, idempotentHint=false, openWorldHint=false
 
@@ -548,22 +590,22 @@ Actions: `create`, `update`, `get`
 | Argument | Type | Required | Description |
 |---|---|---|---|
 | `action` | enum (`create`, `update`, `get`) |  | What to do. |
-| `id` | string |  | Title bin clip id "bin:<uuid>" (update/get). |
-| `text` | string |  | Main title text, up to 2000 characters (required for create). |
-| `subtitle_text` | string |  | Smaller second line (lower-third template, or under the main text). |
-| `template` | enum (`simple`, `lower-third`) |  | Create template (default simple). |
-| `name` | string |  | Bin clip name (default: start of the text). |
+| `id` | string |  | Title bin clip id "bin:<uuid>": required for update/get, an error on create. |
+| `text` | string |  | Main title text: non-empty, up to 2000 characters, no XML-invalid control characters (required for create; cannot be emptied on update). |
+| `subtitle_text` | string |  | Smaller second line, up to 2000 characters (lower-third template, or under the main text); "" on update clears it. |
+| `template` | enum (`simple`, `lower-third`) |  | Create template (default simple; create only, an error on update). |
+| `name` | string |  | Bin clip name, up to 200 characters (create default: start of the text; update renames). |
 | `duration_frames` | integer |  | Clip duration in frames, 1-360000 (default: title duration setting). |
-| `folder_id` | string |  | Target bin folder "folder:<id>" from bin_list; omit for bin root (create). |
-| `font_family` | string |  | Font family name (default "Sans Serif"). |
+| `folder_id` | string |  | Target bin folder "folder:<id>" from bin_list; omit for bin root (create only, an error on update). |
+| `font_family` | string |  | Font family name, non-empty, up to 100 characters (default "Sans Serif"; a missing font is accepted and falls back at render). |
 | `font_size` | number |  | Font size in pixels, 8-400 (default ~7% of frame height). |
 | `bold` | boolean |  | Bold text (default true). |
 | `italic` | boolean |  | Italic text (default false). |
-| `color` | string |  | Text color "#RRGGBB" or "#RRGGBBAA" (default "#FFFFFF"). |
-| `outline_color` | string |  | Outline color hex (default "#000000"). |
+| `color` | ? |  | Text color "#RGB", "#RRGGBB" or "#RRGGBBAA" (alpha last; default "#FFFFFF"). |
+| `outline_color` | ? |  | Outline color "#RGB", "#RRGGBB" or "#RRGGBBAA" (alpha last; default "#000000"). |
 | `outline_width` | number |  | Outline width in pixels, 0-20 (default 2, 0 disables). |
-| `background_color` | string |  | Lower-third bar color hex with alpha (default "#000000A0"). |
-| `position` | enum (`center`, `top`, `bottom`, `lower-left`) |  | Placement preset (default center; lower-third ignores it). |
+| `background_color` | ? |  | Lower-third bar color "#RGB", "#RRGGBB" or "#RRGGBBAA" (alpha last; default "#000000A0"). Only for template lower-third / a title with a bar item; otherwise an error, not a no-op. |
+| `position` | enum (`center`, `top`, `bottom`, `lower-left`) |  | Placement preset (default center; lower-third ignores the preset, position_x/position_y still apply). |
 | `position_x` | number |  | Exact text left edge, 0.0-1.0 of frame width (overrides preset). |
 | `position_y` | number |  | Exact text top edge, 0.0-1.0 of frame height (overrides preset). |
 
@@ -573,7 +615,7 @@ _also accepts the shared mutation args (dry_run, expected_revision, confirm_toke
 
 **Subtitles**
 
-List/import/export SRT+WebVTT subtitles, add/update/remove cues by frame, and edit basic style (font, size, colors, alignment). Mutations are one undo step; dry_run previews; remove needs confirm_token from a first call.
+List subtitles, import SRT/WebVTT/ASS/SBV, export SRT/WebVTT (chronological, escaped), add/update/remove cues by frame, and edit basic style (font, size, #RRGGBB colors, alignment). Mutations are one undo step; dry_run validates and previews without applying or consuming a confirm_token; remove and export-overwrite need confirm_token from a first call.
 
 source: `src/mcp/tools/writetools_subtitles.cpp` · annotations: readOnlyHint=false, destructiveHint=true
 
@@ -581,23 +623,23 @@ Actions: `list`, `add`, `update`, `remove`, `import`, `export`, `style`, `from_t
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
-| `action` | enum (`list`, `add`, `update`, `remove`, `import`, `export`, `style`, `from_transcription`) |  | list: cues + styles (paginated). add: start_frame/end_frame/text. update/remove: subtitle_id. import/export: path (.srt/.vtt). style: style_name + style fields. from_transcription: Phase 6, errors clearly. |
+| `action` | enum (`list`, `add`, `update`, `remove`, `import`, `export`, `style`, `from_transcription`) |  | list: cues (paginated) + styles (capped at 500, see styles_count/styles_truncated). add: start_frame/end_frame/text; a cue already starting at the same layer+start_frame is rejected. update/remove: subtitle_id (remove needs confirm_token). import: path (.srt/.vtt/.ass/.sbv). export: path (.srt/.vtt, chronological; overwriting needs overwrite:true + confirm_token). style: style_name + style fields. from_transcription: Phase 6, errors clearly. |
 | `sequence_id` | string |  | sequence:<uuid>; omit for the active sequence. |
 | `subtitle_id` | string |  | subtitle:<id> from list/add. Required for update/remove. |
 | `start_frame` | integer |  | Cue start in frames (>= 0) for add/update. |
 | `end_frame` | integer |  | Cue end in frames (> start_frame) for add/update. |
-| `text` | string |  | Cue text for add/update;   for a second line. |
+| `text` | string |  | Cue text for add/update: non-empty, up to 4000 characters, no control characters;   for a second line (blank lines are collapsed on export). |
 | `layer` | integer |  | Subtitle layer 0..16 (0 = main) for add/update. |
-| `path` | string |  | File path for import (.srt/.vtt/.ass/.sbv) or export (.srt/.vtt), inside allowed roots. |
+| `path` | string |  | File path for import (.srt/.vtt/.ass/.sbv, extension case-insensitive) or export (.srt/.vtt only), inside allowed roots. |
 | `format` | enum (`srt`, `vtt`) |  | Export format; omit to infer from path extension. |
-| `overwrite` | boolean |  | Export: replace existing file (default false). |
-| `offset_frames` | integer |  | Import: shift all cues by this many frames (may be negative). |
-| `style_name` | string |  | Style name for add/update/style (default "Default"). |
-| `font_name` | string |  | Style: font family, e.g. "Arial". |
+| `overwrite` | boolean |  | Export: must be true to replace an existing file (default false = error if it exists); replacing also needs confirm_token from a first call. dry_run reports would_overwrite without consuming a token. |
+| `offset_frames` | integer |  | Import: shift all cues by this many frames, -1000000..1000000 (may be negative). |
+| `style_name` | string |  | Style name for add/update/style (default "Default"): non-empty, no commas, % or line breaks (written verbatim into the ASS file). |
+| `font_name` | string |  | Style: font family, e.g. "Arial": 1-100 characters, no commas or line breaks. |
 | `font_size` | number |  | Style: font size 4..200 (default 60, typical 40-70 at 1080p). |
-| `primary_color` | string |  | Style: text color hex, e.g. "#FFFFFF". |
-| `outline_color` | string |  | Style: outline color hex, e.g. "#000000". |
-| `back_color` | string |  | Style: background/shadow color hex. |
+| `primary_color` | ? |  | Style: text color, exactly "#RRGGBB" (no #RGB shorthand, no alpha), e.g. "#FFFFFF". |
+| `outline_color` | ? |  | Style: outline color, exactly "#RRGGBB" (no #RGB shorthand, no alpha), e.g. "#000000". |
+| `back_color` | ? |  | Style: background/shadow color, exactly "#RRGGBB" (no #RGB shorthand, no alpha). |
 | `bold` | boolean |  | Style: bold text. |
 | `italic` | boolean |  | Style: italic text. |
 | `alignment` | integer |  | Style: ASS alignment 1..9 (2 bottom-center default, 8 top-center, 5 center). |
@@ -612,30 +654,30 @@ _also accepts the shared mutation args (dry_run, expected_revision, confirm_toke
 
 **Edit audio**
 
-Volume (dB) and pan per clip/track, audio fades, track mute/solo, loudness measure/adjust (LUFS via ffmpeg), simplified static ducking under a voice track, and audio extraction to file. One undo step per call (except extract_audio file write); dry_run previews, loudness dry_run shows measured LUFS and the gain that would apply.
+Volume (dB) and pan per clip/track, audio fades, track mute/solo, loudness measure/adjust (LUFS via ffmpeg), simplified static ducking under a voice track, and audio extraction to file. get and loudness_measure are read-only and honor expected_revision. One undo step per mutation (except extract_audio file write, whose overwrite needs confirm_token); dry_run previews without applying or consuming a confirm_token, loudness dry_run shows measured LUFS and the gain that would apply.
 
-source: `src/mcp/tools/writetools_audio.cpp` · annotations: readOnlyHint=false, destructiveHint=false
+source: `src/mcp/tools/writetools_audio.cpp` · annotations: readOnlyHint=false, destructiveHint=true
 
 Actions: `get`, `set_volume`, `set_pan`, `set_fade`, `set_mute`, `set_solo`, `loudness_measure`, `loudness_adjust`, `ducking`, `extract_audio`
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
-| `action` | string (`get`, `set_volume`, `set_pan`, `set_fade`, `set_mute`, `set_solo`, `loudness_measure`, `loudness_adjust`, `ducking`, `extract_audio`) |  | get: read volume/pan/fades. set_volume: db on clip_id or track_id. set_pan: pan -1..1. set_fade: clip fades in frames. set_mute/set_solo: track_id. loudness_measure: integrated LUFS of clip source (ffmpeg). loudness_adjust: gain clip to target_lufs (dry_run shows LUFS + would_apply_db). ducking: dip track_id volume under voice_track_id clips. extract_audio: write clip audio to path (wav/mp3/flac, not undoable). |
+| `action` | string (`get`, `set_volume`, `set_pan`, `set_fade`, `set_mute`, `set_solo`, `loudness_measure`, `loudness_adjust`, `ducking`, `extract_audio`) |  | get: read volume/pan/fades of clip_id or track_id (read-only). set_volume/set_pan: db/pan on clip_id or track_id, replacing any keyframed envelope. set_fade: clip fades in frames. set_mute/set_solo: audio track_id plus muted/solo. loudness_measure: integrated LUFS + true peak of the whole clip source file (ffmpeg, read-only). loudness_adjust: gain clip to target_lufs (dry_run shows LUFS + would_apply_db). ducking: dip music track_id volume under voice_track_id clips (both audio tracks). extract_audio: write clip audio to path (wav/mp3/flac, not undoable; overwriting needs confirm_token). |
 | `sequence_id` | string |  | sequence:<uuid>; omit for the active sequence. |
-| `clip_id` | string |  | clip:<uuid> from timeline_get. |
-| `track_id` | string |  | track:<uuid> (audio track; music track for ducking). |
-| `voice_track_id` | string |  | Dialogue track for ducking. |
-| `db` | number |  | Volume in dB for set_volume (0 = unity, negative = quieter). |
-| `pan` | number |  | Pan for set_pan: -1 left, 0 center, 1 right. |
-| `fade_in_frames` | integer |  | Audio fade-in length in frames for set_fade (0 removes). |
-| `fade_out_frames` | integer |  | Audio fade-out length in frames for set_fade (0 removes). |
-| `muted` | boolean |  | For set_mute. |
-| `solo` | boolean |  | For set_solo (emulated: mutes other audio tracks; false unmutes all). |
-| `target_lufs` | number |  | Target integrated loudness for loudness_adjust (default -23, broadcast; -14 streaming). |
-| `amount_db` | number |  | Ducking dip in dB (default -12). |
-| `attack_frames` | integer |  | Ducking attack in frames (default 6). |
-| `release_frames` | integer |  | Ducking release in frames (default 12). |
-| `path` | string |  | Output file for extract_audio (.wav/.mp3/.flac, allowed roots). |
+| `clip_id` | string |  | clip:<uuid> from timeline_get: get/set_volume/set_pan target, or the clip for set_fade/loudness_measure/loudness_adjust/extract_audio. |
+| `track_id` | string |  | track:<uuid>, an audio track: get/set_volume/set_pan target, set_mute/set_solo track, or the music track for ducking. |
+| `voice_track_id` | string |  | Dialogue audio track for ducking (must differ from track_id; its clips define the dip spans). |
+| `db` | number |  | Volume in dB for set_volume, -100..50 (0 = unity, negative = quieter). Replaces any keyframed volume envelope on the target; the result reports replaced_keyframes. |
+| `pan` | number |  | Pan for set_pan, -1 left, 0 center, 1 right, on clip_id or track_id. Replaces any keyframed pan envelope; the result reports replaced_keyframes. |
+| `fade_in_frames` | integer |  | Audio fade-in length in frames for set_fade, 0..clip duration (0 removes; omit to leave unchanged; longer than the clip is an error). |
+| `fade_out_frames` | integer |  | Audio fade-out length in frames for set_fade, 0..clip duration (0 removes; omit to leave unchanged; longer than the clip is an error). |
+| `muted` | boolean |  | Required for set_mute: true mutes the audio track, false unmutes it. |
+| `solo` | boolean |  | Required for set_solo. true solos the track (unmutes it and mutes every other audio track); false unmutes all audio tracks. |
+| `target_lufs` | number |  | Target integrated loudness for loudness_adjust, -50..-10 (default -23 broadcast, -14 streaming). Measured on the whole clip source file; the gain replaces the clip volume and can clip, so check true_peak_dbtp + would_apply_db in the result (dry_run first). |
+| `amount_db` | number |  | Ducking dip in dB, -30..0 (default -12). Replaces the music track volume envelope with static keyframes (0 dB outside voice spans, amount_db inside). |
+| `attack_frames` | integer |  | Ducking attack in frames, 0..250 (default 6; out of range is an error, not clamped). |
+| `release_frames` | integer |  | Ducking release in frames, 0..250 (default 12; out of range is an error, not clamped). |
+| `path` | string |  | Output file for extract_audio (.wav/.mp3/.flac by extension, inside allowed roots). extract_audio is destructive: the permission gate requires confirm_token/elicitation (dry_run previews without one and reports overwrites_existing). |
 
 _also accepts the shared mutation args (dry_run, expected_revision, confirm_token)._
 
@@ -677,7 +719,7 @@ _also accepts the shared mutation args (dry_run, expected_revision, confirm_toke
 
 **Preview frame**
 
-Render one frame of a sequence through MLT and return it as an image (MCP image content; base64 also in structuredContent.image_base64 until the image channel lands). frame is an integer timeline frame (omit for the playhead); sequence_id omit for the active sequence. Size via scale (0,1] and/or max_width/max_height (aspect preserved, never upscaled past native). format png (default, lossless) or jpeg with quality 1..100. Read-only: works in read-only mode, restores the playhead, never modifies the project. Out-of-range frames are refused with the valid 0..duration-1 range.
+Render one frame of a sequence through MLT and return it as an image (MCP image content; base64 also in structuredContent.image_base64 until the image channel lands). frame is an integer timeline frame (omit for the playhead); sequence_id omit for the active sequence. Size via scale (0,1] and/or max_width/max_height (aspect preserved, never upscaled past native). format png (default, lossless) or jpeg with quality 1..100. Read-only: works in read-only mode, restores the playhead, never modifies the project. Out-of-range frames are refused with the valid 0..duration-1 range. Identical requests at the same document revision are served from a small cache (cache_hit=true).
 
 source: `src/mcp/tools/perception_preview.cpp` · annotations: readOnlyHint=true, destructiveHint=false, idempotentHint=true, openWorldHint=false
 
@@ -695,7 +737,7 @@ source: `src/mcp/tools/perception_preview.cpp` · annotations: readOnlyHint=true
 
 **Contact sheet**
 
-Sample N frames evenly from a sequence range (or one clip's span) and compose them into one grid PNG image (base64 in structuredContent.image), with the sampled frame numbers in structuredContent.frames. Read-only; use it to see a whole scene/sequence at a glance instead of previewing frame by frame.
+Sample N frames evenly from a sequence range (or one clip's span) and compose them into one grid image (PNG by default, format=jpeg for much smaller base64; image in structuredContent.image), with the sampled frame numbers in structuredContent.frames. Read-only; use it to see a whole scene/sequence at a glance instead of previewing frame by frame.
 
 source: `src/mcp/tools/perception_contact.cpp` · annotations: readOnlyHint=true, destructiveHint=false
 
@@ -704,6 +746,8 @@ source: `src/mcp/tools/perception_contact.cpp` · annotations: readOnlyHint=true
 | `count` | integer |  | Frames to sample, 1..64 (default 12). |
 | `cols` | integer |  | Grid columns, 1..16 (default 4). |
 | `thumb_width` | integer |  | Thumbnail width in pixels, 64..960 (default 320). |
+| `format` | string (`png`, `jpeg`) |  | Image format: png (default, lossless) or jpeg (much smaller base64 for photographic sheets). |
+| `quality` | integer |  | JPEG quality 1..100 (default 82; ignored for png). |
 
 ## waveform
 
@@ -730,6 +774,8 @@ source: `src/mcp/tools/perception_qc.cpp` · annotations: readOnlyHint=true, des
 |---|---|---|---|
 | `sequence_id` | string |  | sequence:<uuid> to check; omit for the active sequence (see the sequences tool). |
 | `target_frames` | integer |  | Intended sequence length in frames (e.g. 750 = 30 s at 25 fps). When given, a duration_mismatch issue is reported if the sequence differs. |
+| `limit` | integer |  | Max issues returned (default 200); issue_count/summary stay exact, page with offset. |
+| `offset` | integer |  | Issues page offset (default 0); see next_offset. |
 | `checks` | array |  | Subset of checks to run: gaps, overlaps, flash_frames, missing_media, subtitles, title_safe_area, duration, audio. Omit to run all. |
 
 ## monitor
@@ -768,7 +814,7 @@ Actions: `scenes`, `silence`, `beats`, `transcription`
 | `noise_db` | number |  | Silence noise floor in dB for silence (higher, e.g. -35, = more silence). |
 | `min_duration` | number |  | Minimum silence length in seconds for silence. |
 | `sensitivity` | number |  | Onset energy-jump factor for beats (lower = more beats). |
-| `limit` | integer |  |  |
+| `limit` | integer |  | Maximum items to return (default 500); count/truncated report the rest. |
 
 ## edit_workflow
 
@@ -802,7 +848,7 @@ _also accepts the shared mutation args (dry_run, expected_revision, confirm_toke
 
 **Async jobs**
 
-Inspect and cancel asynchronous jobs (render, proxy, transcode, analysis, transcription) that run outside the editing thread. action "list" returns {jobs[{id, kind, state, progress 0..1, message, result?}], count, active_count} newest first; "status" {job_id} returns one job including its result/error; "cancel" {job_id} stops queued/running work (not destructive: no project data is lost and the record stays queryable, but read-only permission mode refuses it). Poll status instead of blocking on long work.
+Inspect and cancel asynchronous jobs (render, proxy, transcode, analysis, transcription, model downloads, python-deps installs) that run outside the editing thread. action "list" returns {jobs[{id, kind, state, progress 0..1, message, elapsed_ms, bytes_done?/bytes_total?/eta_seconds?, result?}], count, matched_count, active_count} newest first; "status" {job_id} returns one job including its result/error; "cancel" {job_id} stops queued/running work (not destructive: no project data is lost and the record stays queryable, but read-only permission mode refuses it). Poll status instead of blocking on long work.
 
 source: `src/mcp/tools/jobs_tools.cpp` · annotations: readOnlyHint=false, destructiveHint=false, idempotentHint=false, openWorldHint=false
 
@@ -812,7 +858,8 @@ Actions: `list`, `status`, `cancel`
 |---|---|---|---|
 | `action` | enum (`list`, `status`, `cancel`) | yes | list: all jobs newest first (optional kind/state filters). status: one job by job_id. cancel: stop a queued/running job. |
 | `job_id` | string |  | "job:<uuid>" from render start or jobs list; required for status/cancel. |
-| `kind` | string |  | list filter: only jobs of this kind (render, proxy, transcode, analyze, transcription). |
+| `kind` | string |  | list filter: only jobs of this kind (render, proxy, transcode, analyze, transcription, model-download, python-deps, model-verify). |
+| `limit` | integer |  | list: max jobs returned, newest first (default 50). matched_count reports the full match count. |
 | `state` | enum (`queued`, `running`, `done`, `failed`, `cancelled`) |  | list filter: only jobs in this state. |
 
 ## interchange
@@ -852,8 +899,30 @@ Actions: `start`, `status`, `result`, `cancel`, `backends`
 | `path` | string |  | Media file to transcribe (inside allowed roots). Mutually exclusive with bin_id. |
 | `language` | string |  | Language code/name ("pt", "en", "Portuguese"); omit to autodetect / use Kdenlive setting. |
 | `model` | string |  | Model name (Kdenlive Whisper/Vosk installed model, OpenAI whisper name) or ggml model file path for whisper-cpp. Omit for the configured default. |
-| `backend` | string (`kdenlive-whisper`, `kdenlive-vosk`, `whisper-cpp`, `openai-whisper`) |  |  |
+| `backend` | string (`kdenlive-whisper`, `kdenlive-vosk`, `whisper-cpp`, `openai-whisper`) |  | Force a backend; omit to autodetect (Kdenlive setting first). |
 | `job_id` | string |  | job:<uuid> from transcribe start (status/result/cancel). |
+
+## models
+
+**AI models and Python dependencies**
+
+List, download, verify and remove AI models (Whisper, SeamlessM4T, SAM2, installed Vosk) and install their Python dependencies, as async jobs (poll status {job_id} / jobs list). Downloads are resumable (.part + Range), SHA-256 verified when the catalog knows the hash, and land in the app model folders; model_id is a catalog key, never a URL/path. list/status/verify are read-only; download/install_deps need Edit+ and network; remove is destructive (confirm_token). Works headless: no Settings dialog needed before transcribe.
+
+source: `src/mcp/tools/models_tools.cpp` · annotations: readOnlyHint=false, destructiveHint=true, idempotentHint=true, openWorldHint=true
+
+Actions: `list`, `status`, `download`, `install_deps`, `cancel`, `remove`, `verify`, `cache`
+
+| Argument | Type | Required | Description |
+|---|---|---|---|
+| `action` | string (`list`, `status`, `download`, `install_deps`, `cancel`, `remove`, `verify`, `cache`) | yes | list: catalog + state (optional feature filter). status: {model_id\|job_id}. download: {model_id, include_deps?} -> job. install_deps: {feature} -> job. cancel: {job_id}. remove: {model_id} (destructive, confirm_token). verify: {model_id} -> job. cache: {} read-only disk report; cache {cleanup, older_than_days?, dry_run?} frees stale .part/.bad-* (destructive). |
+| `model_id` | string |  | Catalog id from models list, e.g. "whisper:turbo", "sam2:sam2.1_hiera_tiny". Never a URL or path. |
+| `job_id` | string |  | "job:<uuid>" from models download/install_deps/verify or jobs list. |
+| `feature` | string |  | whisper \| vosk \| seamless \| sam2 (list filter / install_deps). |
+| `include_deps` | boolean |  | download only: install Python deps first as stages of the same job (default true). |
+| `confirm_token` | string |  | Confirmation token for remove/cache cleanup, from the confirmation_required error. |
+| `cleanup` | string (`partials`, `quarantine`, `all`) |  | cache only: delete stale .part partials and/or .bad-* quarantined files (never installed models, never the shared HF cache). |
+| `older_than_days` | integer |  | cache cleanup only: only files untouched for at least this many days (default 30; 0 = all). |
+| `dry_run` | boolean |  | cache cleanup only: preview would_remove without deleting (no confirmation needed). |
 
 ## render_validate
 
@@ -884,3 +953,475 @@ Actions: `list`, `get`
 | `name` | string |  | Exact preset name for get (from list). |
 | `filter` | string |  | Case-insensitive substring filter for list. |
 | `limit` | integer |  | Max presets to return for list (default 200, max 2000). |
+
+## scripts
+
+**Editor Python scripts**
+
+The editor's Python script library (Phase 18), same scripts and parameters as the UI. action "list" returns {scripts[{id, name, description, category, version, source, has_manifest, parameter_count, destructive}], count} (optional query/category filters); "describe" {script_id} returns full documentation with parameter_schema (JSON Schema), parameters with defaults/ranges and examples — call it before running; "run" {script_id, params?, dry_run?, timeout_seconds?, confirm_token?} validates params (unknown rejected, defaults applied), dry_run returns effective_params without executing, a real run starts an async job (kind "script") and returns {job_id, effective_params} — poll jobs status for {exit_code, output, stdout_tail, stderr_tail}. Only discovered script ids run (no arbitrary paths or inline code); destructive scripts need the confirm_token flow and read-only permission mode refuses run.
+
+source: `src/mcp/tools/scripttools.cpp` · annotations: readOnlyHint=false, destructiveHint=false, idempotentHint=false, openWorldHint=true
+
+Actions: `list`, `describe`, `run`
+
+| Argument | Type | Required | Description |
+|---|---|---|---|
+| `action` | enum (`list`, `describe`, `run`) | yes | list: discovered editor/user Python scripts (optional query/category filters). describe: documentation + parameter schema for one script_id. run: execute one script_id with params as an async job. |
+| `script_id` | string |  | Script id from action "list"; required for describe/run. Only discovered ids run — there is no arbitrary path or inline code. |
+| `query` | string |  | list filter: case-insensitive substring over id/name/description/category. |
+| `category` | string |  | list filter: exact category (case-insensitive). |
+| `params` | object |  | run parameters keyed by name, per the script's parameter_schema from "describe". Unknown parameters are rejected for manifested scripts; defaults are applied and echoed as effective_params. |
+| `dry_run` | boolean |  | run only: validate params and return effective_params + plan without executing anything. |
+| `timeout_seconds` | integer |  | run only: seconds before the script is killed. May only shorten the manifest timeout (default 300, cap 3600). |
+| `confirm_token` | string |  | run only: token from a confirmation_required response for a destructive script; repeat the identical call with it added. |
+
+## media_search
+
+**Search stock/open media online**
+
+Search one official provider API with the user's own BYOK key: pexels (image|video), pixabay (image|video), openverse (image|audio, per-item CC license, no video), shutterstock (image|video, watermarked previews until licensed). Returns thumbnail, source page, author and the license assessment per item, plus an opaque result_id for media_download; downloadable URLs are never returned. google/bing/yahoo are refused (no official stock API; a search result licenses nothing), yahoo returns a manual browser URL. Missing BYOK key fails with setup instructions; keys are never tool arguments.
+
+source: `src/mcp/tools/media_online_tools.cpp`
+
+| Argument | Type | Required | Description |
+|---|---|---|---|
+| `provider` | enum (`pexels`, `pixabay`, `openverse`, `shutterstock`, `google`, `bing`, `yahoo`) | yes | Provider to search. |
+| `kind` | enum (`image`, `video`, `audio`) |  | Media kind; required when the provider offers several. |
+| `query` | string | yes | Search text, as the user would type it. |
+| `page` | integer |  | Result page, 1-based (default 1). |
+
+## media_download
+
+**Download a searched media asset into the bin**
+
+Download one media_search result (result_id, expires in 30 min) into dest_dir inside the write allowed roots, as a jobs job with progress/cancel, then import it into the bin stamping the kdenlive:credit record. License policy: deny is refused, unknown/non-commercial needs the confirm_token flow showing the confirmation text verbatim, shutterstock licenses against your own subscription first (always confirmed, needs shutterstock_subscription_id + shutterstock_size). variant_index picks among the variants media_search listed. dry_run validates and plans without downloading or licensing. Arbitrary URLs are not accepted; the file URL comes from the stored search result.
+
+source: `src/mcp/tools/media_online_tools.cpp`
+
+| Argument | Type | Required | Description |
+|---|---|---|---|
+| `result_id` | string |  | Opaque id from media_search ("media:<uuid>"). |
+| `dest_dir` | string |  | Existing directory inside the write allowed roots (MCPLIVE_MCP_ROOTS) to download into. |
+| `variant_index` | integer |  | Variant index from media_search (default 0). |
+| `file_name` | string |  | Optional file name; sanitized, extension must fit the kind, never overwrites. |
+| `shutterstock_subscription_id` | string |  | shutterstock_subscription_idShutterstock only: your API subscription id to license against. |
+| `shutterstock_size` | string |  | Shutterstock only: API size token to license (e.g. "huge", "hd"). |
+| `license_type` | enum (`standard`, `editorial`) |  | Shutterstock only: license type you are buying, recorded in the credit. |
+
+_also accepts the shared mutation args (dry_run, expected_revision, confirm_token)._
+
+## ai_models
+
+**AI model catalog**
+
+Catalog core for Phase 15 AI capabilities (translate, voice, matting, upscale, stabilize, detect, silence, separate, denoise, colorize, interpolate, generate, semantic-search, transcribe). action "catalog" lists models with approximate size, license, minimum hardware, local/cloud and backend, local first; cloud entries are opt-in only, paid, and name their API-key env var. "list"/"status" report what is actually installed (including legacy Kdenlive Whisper/Vosk/SAM2 folders). "download" {model_id} starts an async ai-model-download job (poll/cancel via jobs); models without a verified direct URL fail honestly with manual install steps instead of pretending. "remove" {model_id} deletes a downloaded model (destructive, confirm_token flow; legacy installs untouched). Running a capability is the matching ai_* tool (transcribe for transcription).
+
+source: `src/mcp/tools/ai_models_tools.cpp` · annotations: readOnlyHint=false, destructiveHint=true, idempotentHint=false, openWorldHint=true
+
+Actions: `catalog`, `list`, `status`, `download`, `remove`
+
+| Argument | Type | Required | Description |
+|---|---|---|---|
+| `action` | enum (`catalog`, `list`, `status`, `download`, `remove`) | yes | catalog: all known models (capability/local_only filters) with size/license/hardware/local-or-cloud/backend and installed state. list: installed only. status: one model_id or a summary. download: async job via JobRegistry (poll jobs status). remove: delete a downloaded model (destructive, confirm_token flow). |
+| `capability` | enum |  | catalog/list filter: only models for this capability. |
+| `model_id` | string |  | Catalog id, e.g. "whisper-cpp-base" (status/download/remove). Discover ids via action "catalog". |
+| `local_only` | boolean |  | catalog only: hide cloud entries. Local is always preferred; cloud is opt-in and paid. |
+| `allow_cloud` | boolean |  | download only: explicit user opt-in for a cloud entry. Without it cloud entries are refused; with it there is still nothing to download (set the api_key_env instead). |
+| `force` | boolean |  | download only: re-download even when already installed (replaces current files). |
+| `confirm_token` | string |  | Confirmation token from a previous confirmation_required error (remove). Repeat the identical call with it. |
+
+## ai_translate
+
+**AI translate subtitles**
+
+Translate subtitle cues or text segments to another language as an async job: start {target_language, source_language?, segments|text|existing subtitle layer} -> job_id, poll status, fetch result segments[{start_frame,end_frame,source_text,text}], then apply writes them as a new subtitle layer in one undo step (dry_run/expected_revision supported). Local backends only by default (Argos Translate, NLLB local model, local LibreTranslate); a cloud endpoint needs backend:"cloud" plus allow_cloud:true and is never autodetected. With no backend installed it errors honestly with install steps.
+
+source: `src/mcp/tools/ai_translate_tools.cpp` · annotations: readOnlyHint=false, destructiveHint=false, idempotentHint=false, openWorldHint=true
+
+Actions: `backends`, `start`, `status`, `result`, `apply`, `cancel`
+
+| Argument | Type | Required | Description |
+|---|---|---|---|
+| `action` | enum (`backends`, `start`, `status`, `result`, `apply`, `cancel`) |  | backends: detected translation backends. start: begin async translation -> job_id. status/result/cancel: by job_id. apply: write a done job as a new subtitle layer (one undo step; dry_run/expected_revision supported). |
+| `target_language` | string |  | Start: target language code, e.g. "en", "pt-BR" (FLORES-200 "por_Latn" also accepted for NLLB). Required for start. |
+| `source_language` | string |  | Start: source language code, e.g. "pt". Required for argos/nllb; omit only for LibreTranslate autodetect. |
+| `backend` | enum (`argos`, `nllb`, `libretranslate-local`, `cloud`, `whisper-translate`) |  | Start: force a backend; omit to autodetect a local one (argos, then nllb, then libretranslate-local). cloud additionally requires allow_cloud:true and is never autodetected. |
+| `allow_cloud` | boolean |  | Start: explicit opt-in to send subtitle text to a cloud/non-local endpoint (default false). Required with backend:"cloud". |
+| `model` | string |  | Start (nllb only): path to a local NLLB model directory inside the allowed roots; omit to use MCPLIVE_NLLB_MODEL. Never downloaded. |
+| `segments` | array |  | Start source: segments[{start_frame,end_frame,text,style_name?}] to translate (e.g. from transcribe result). Mutually exclusive with text; omit both to translate an existing subtitle layer. |
+| `text` | string | yes | Start source: a single text to translate (with start_frame/end_frame for apply; end defaults to start+75 frames). Mutually exclusive with segments. |
+| `start_frame` | integer | yes | Start (text source): cue start frame (default 0). |
+| `end_frame` | integer | yes | Start (text source): cue end frame (default start_frame+75). |
+| `source_layer` | integer |  | Start source: existing subtitle layer to translate when segments/text are omitted (default 0). |
+| `sequence_id` | string |  | sequence:<uuid> for the subtitle-layer source and for apply; omit for the active sequence (apply defaults to the job's sequence). |
+| `job_id` | string |  | job:<uuid> from ai_translate start (status/result/apply/cancel). |
+| `layer` | integer |  | Apply: target subtitle layer 0..16; omit to apply above the source layer (or layer 0 for segments/text). Colliding cues are skipped, never overwritten. |
+| `style_name` | string |  | Apply: override the subtitle style for all applied cues (default: keep each cue's style). |
+
+_also accepts the shared mutation args (dry_run, expected_revision, confirm_token)._
+
+## ai_voice
+
+**AI voice (TTS / dubbing)**
+
+Text-to-speech and dubbing as an async job: backends/voices report what is really installed; start {text|segments[{text,start_frame?}], backend?, voice?, language?, speed?, destination?} -> job_id, poll status, fetch result {output_path, duration_frames, bin_id?, clip_id?, start_frame?}. Local Piper/espeak-ng/Coqui autodetect (never cloud automatically); cloud only with backend=cloud + allow_cloud=true + user-configured endpoint/key. Voice cloning (reference_audio_path) is local XTTS only and requires voice_cloning_consent=true + consent_statement. destination bin/clip applies on completion as one undo step; dry_run returns the resolved plan without synthesizing. With no backend installed it errors honestly with install steps.
+
+source: `src/mcp/tools/ai_voice_tools.cpp` · annotations: readOnlyHint=false, destructiveHint=false, idempotentHint=false, openWorldHint=true
+
+Actions: `backends`, `voices`, `start`, `status`, `result`, `cancel`
+
+| Argument | Type | Required | Description |
+|---|---|---|---|
+| `action` | string (`backends`, `voices`, `start`, `status`, `result`, `cancel`) |  | backends: detected TTS backends. voices: installed voices/models (backend/language filter). start: begin async synthesis of text\|segments -> job_id. status/result/cancel: by job_id. |
+| `text` | string | yes | start: text to speak (plain text, no SSML). Mutually exclusive with segments. Long text is split into back-to-back chunks automatically. |
+| `segments` | array |  | start: dubbing lines [{text, start_frame?}] in start_frame order. Mutually exclusive with text. |
+| `backend` | string (`piper`, `coqui`, `espeak-ng`, `cloud`) |  | Force a backend; omit to autodetect locally (piper -> coqui -> espeak-ng). "cloud" additionally needs allow_cloud=true and a user-configured endpoint/key; autodetect never uses cloud. |
+| `voice` | string |  | Piper voice id (pt_BR-faber-medium) or .onnx path; espeak-ng voice/language (pt-BR, pt-BR+f2); Coqui speaker name/id; cloud voice name. See action "voices". |
+| `language` | string |  | BCP-47-ish code ("pt-BR", "pt", "en"). Picks a Piper/espeak voice by language; required for XTTS. |
+| `speed` | number |  | Speaking speed multiplier, 1 = normal (0.25..4). |
+| `speaker_id` | integer |  | Piper multi-speaker voice speaker index (0-based). |
+| `model` | string |  | Coqui model name (tts_models/en/ljspeech/tacotron2-DDC) or cloud model name. Needs explicit backend (except cloning, which defaults to XTTS). |
+| `reference_audio_path` | string |  | Voice cloning sample (wav/mp3/flac/ogg/m4a, inside allowed roots). Local Coqui XTTS only; requires voice_cloning_consent=true + consent_statement. Never uploaded. |
+| `voice_cloning_consent` | boolean |  | Explicit consent to clone the reference voice. Required true with reference_audio_path. |
+| `consent_statement` | string |  | Rights basis for cloning, e.g. "I am the speaker and consent to cloning my voice for this video". Required with reference_audio_path. |
+| `allow_cloud` | boolean |  | Per-call opt-in to send the text to the user-configured cloud endpoint. Only with backend="cloud". Default false. |
+| `allow_model_download` | boolean |  | Allow Coqui to download the model on first use (network + model license). Default false: downloaded models only. |
+| `output_path` | string |  | .wav output path inside allowed write roots. Omit for <project>/ai-voice/voice-<timestamp>.wav (destination bin/clip); required for destination=file. |
+| `overwrite` | boolean |  | Replace an existing output_path. Default false (error if it exists); true is destructive and goes through the confirmation flow. |
+| `destination` | string (`bin`, `clip`, `file`) |  | bin (default): import .wav into project bin. clip: bin + insert on audio track. file: only write the .wav. |
+| `folder_id` | string |  | Bin folder for the imported clip (folder:<id> from bin_list); omit for bin root. |
+| `sequence_id` | string |  | destination=clip: sequence:<uuid>; omit for the active sequence. |
+| `track_id` | string |  | destination=clip: audio track track:<id> from timeline_get; omit for first unlocked audio track. |
+| `frame` | integer |  | destination=clip: start frame on the timeline; omit to append at the end. |
+| `insert_mode` | string (`overwrite`, `insert`) |  | destination=clip: overwrite (default) or insert (ripple existing clips right). |
+| `job_id` | string |  | job:<uuid> from ai_voice start (status/result/cancel). |
+
+_also accepts the shared mutation args (dry_run, expected_revision, confirm_token)._
+
+## ai_matting
+
+**AI background removal**
+
+Remove the background (alpha matting) of an image or video clip as an async job: start {bin_id|path, output_path?, backend?, model?, edge_mode?, alpha_threshold?, feather_px?, start_frame?, end_frame?, output_format?, keep_audio?, add_to_bin?} -> job_id, poll status, fetch result {output_path, new_bin_id, frames_processed}. Backends: rembg CLI (always explicit -m, default u2net -- rembg's bria-rmbg default is not commercial-use free), RobustVideoMatting ONNX (recurrent, stable video), MODNet ONNX (portraits); with none installed it errors honestly with install steps. Output is png (still), mov ProRes-4444-alpha (default video), mkv FFV1-alpha or webm VP9-alpha, imported into the bin as one undo step.
+
+source: `src/mcp/tools/ai_matting_tools.cpp` · annotations: readOnlyHint=false, destructiveHint=false, idempotentHint=false, openWorldHint=false
+
+Actions: `start`, `status`, `result`, `cancel`, `backends`
+
+| Argument | Type | Required | Description |
+|---|---|---|---|
+| `action` | enum (`start`, `status`, `result`, `cancel`, `backends`) | yes | start: begin async background removal of bin_id\|path -> job_id. status/result/cancel: by job_id. backends: report detected matting backends and model licences. |
+| `bin_id` | string |  | bin:<uuid> from bin_list. Mutually exclusive with path. |
+| `path` | string |  | Image/video file to matte (inside allowed roots). Mutually exclusive with bin_id. |
+| `output_path` | string |  | Where the alpha result lands (inside allowed write roots; extension must match output_format). Omit for "<source>-nobg.<ext>" next to the source. The file appears only on success. |
+| `backend` | enum (`rembg`, `rvm`, `modnet`) |  | Force a backend; omit to autodetect (rembg, then rvm for video / modnet for stills). rvm = RobustVideoMatting (recurrent, temporally stable, people); modnet = portrait matting. |
+| `model` | string |  | rembg model name (default u2net; birefnet-general for quality, u2net_human_seg for people, bria-rmbg only explicitly -- it needs a paid BRIA licence for commercial use), or ONNX model file path for rvm/modnet (else MCPLIVE_RVM_ONNX / MCPLIVE_MODNET_ONNX). |
+| `edge_mode` | enum (`none`, `decontaminate`, `alpha_matting`, `vitmatte`) |  | rembg edge refinement: decontaminate (-dc, colour halo), alpha_matting (-a, hair/fur shape, slow), vitmatte (-vm, neural, extra download). Default none. |
+| `alpha_threshold` | number |  | Alpha threshold 0..0.95: alpha at/below it becomes fully transparent, the rest is rescaled. Cleans faint background residue. Default 0. Needs Python Pillow+numpy. |
+| `feather_px` | number |  | Feather radius in px, 0..50: Gaussian blur of the alpha edge. Default 0. Needs Python Pillow+numpy. |
+| `start_frame` | integer |  | First source frame to matte (inclusive, integer frames). Default 0. Video only. |
+| `end_frame` | integer |  | End source frame (exclusive, integer frames). Omit for the end of the source. Range cap 36000 frames. Video only. |
+| `output_format` | enum (`auto`, `png`, `mov`, `mkv`, `webm`) |  | auto (default): png for stills, mov for video. mov = ProRes 4444 alpha (large, edit-friendly, alpha decodes everywhere); mkv = FFV1 lossless alpha; webm = VP9 alpha (small, but some decoders ignore VP9 alpha and show it opaque). |
+| `keep_audio` | boolean |  | Carry the source audio (trimmed to the frame range) into the output video. Default true. |
+| `add_to_bin` | boolean |  | Import the result into the project bin as one undo step. Default true; false only writes the file. |
+| `overwrite` | boolean |  | Replace an existing explicit output_path (only once matting succeeds). Default false. |
+| `job_id` | string |  | job:<uuid> from ai_matting start (status/result/cancel). |
+
+## ai_upscale
+
+**AI upscale clip**
+
+AI-upscale a bin clip or media file (video or still image) 2x/4x as an async job: backends reports detected Real-ESRGAN / waifu2x ncnn-Vulkan installs, start {bin_id|path, scale} -> job_id with a GPU-time estimate and warnings (dry_run plans without running), poll status (frames_done/frame_count), fetch result. The output is a new file imported as a new bin clip in one undo step; the source is never modified and cancel/failure writes no output. With no backend installed it errors honestly (no_backend) with install steps instead of faking an ffmpeg scale.
+
+source: `src/mcp/tools/ai_upscale_tools.cpp` · annotations: readOnlyHint=false, destructiveHint=true, idempotentHint=false, openWorldHint=false
+
+Actions: `backends`, `start`, `status`, `result`, `cancel`
+
+| Argument | Type | Required | Description |
+|---|---|---|---|
+| `action` | string (`backends`, `start`, `status`, `result`, `cancel`) | yes | backends: report detected Real-ESRGAN/waifu2x ncnn backends. start: begin async AI upscale of bin_id\|path (scale 2\|4) -> job_id + estimate/warnings. status/result/cancel: by job_id. |
+| `bin_id` | string |  | bin:<uuid> from bin_list. Mutually exclusive with path. |
+| `path` | string |  | Video or image file to upscale (inside allowed roots). Mutually exclusive with bin_id. |
+| `scale` | integer |  | Upscale factor: 2 or 4 (default 2). 4x costs much more GPU time than 2x. |
+| `backend` | string (`realesrgan-ncnn`, `waifu2x-ncnn`) |  | Force a backend; omit to autodetect (Real-ESRGAN first, then waifu2x). |
+| `model` | string |  | Installed model name (see action "backends"; e.g. realesrgan-x4plus, realesrgan-x4plus-anime, models-cunet). Omit for the backend default. |
+| `output_path` | string |  | Output file inside write allowed-roots (.mp4/.mov/.mkv/.webm video, .png/.jpg/.webp image). Default: <source>-upscale<scale>x next to the source. Never the source path itself. |
+| `denoise` | integer |  | waifu2x only: denoise level -1 (none, default) to 3 (models-cunet; upconv models -1..1). |
+| `tile` | integer |  | ncnn tile size; 0 = auto (default). Smaller (e.g. 256) uses less VRAM, slower. |
+| `gpu_id` | integer |  | Vulkan GPU id; omit for auto, -1 forces CPU (extremely slow for video). |
+| `max_frames` | integer |  | Only upscale the first N frames (0 = whole clip, default). Use e.g. 30 to gauge speed/quality first; output is then a short preview. |
+| `add_to_bin` | boolean |  | Import the finished output as a new bin clip, one undo step (default true when a project is open). |
+| `overwrite` | boolean |  | Overwrite existing output (default false; true needs confirmation). |
+| `dry_run` | boolean |  | Plan start (probe + estimate + warnings) without upscaling or starting a job. |
+| `confirm_token` | string |  | Single-use token from a confirmation_required response. |
+| `expected_revision` | integer |  | Accepted for consistency; the job snapshots the source file path. |
+| `job_id` | string |  | job:<uuid> from ai_upscale start (status/result/cancel). |
+
+## ai_stabilize
+
+**Stabilize video**
+
+Video stabilization as an async job: start {clip_id|bin_id|path, backend?, output_mode? (new_clip|effect|file), smoothness? 0..100, crop_mode? (zoom|black|keep), rolling_shutter?, in_frame?/out_frame?} -> job_id, poll status, fetch result. Uses the existing MLT vidstab (GUI Stabilize job), ffmpeg vidstab/deshake, or frei0r bigsh0t for 360 footage; no AI model is bundled and with no backend installed it errors honestly (no_backend) with install steps. output_mode=effect applies one undoable effect to the clip; new_clip adds a bin clip without replacing the source.
+
+source: `src/mcp/tools/ai_stabilize_tools.cpp` · annotations: readOnlyHint=false, destructiveHint=false, idempotentHint=false, openWorldHint=false
+
+Actions: `start`, `status`, `result`, `cancel`, `backends`
+
+| Argument | Type | Required | Description |
+|---|---|---|---|
+| `action` | enum (`start`, `status`, `result`, `cancel`, `backends`) |  | start: begin async stabilization of clip_id\|bin_id\|path -> job_id. status/result/cancel: by job_id. backends: report detected stabilization backends. |
+| `clip_id` | string |  | Timeline clip:<uuid> from timeline_get. Defaults the range to the clip in/out; required for output_mode=effect. |
+| `bin_id` | string |  | bin:<uuid> from bin_list. Mutually exclusive with clip_id/path. |
+| `path` | string |  | Media file to stabilize (inside allowed roots). Mutually exclusive with clip_id/bin_id. |
+| `sequence_id` | string |  | sequence:<uuid> for clip_id; omit for the active sequence. |
+| `backend` | enum (`auto`, `mlt-vidstab`, `ffmpeg-vidstab`, `ffmpeg-deshake`, `frei0r-bigsh0t-360`, `gyroflow`) |  | Force a backend; omit/auto picks mlt-vidstab, then ffmpeg-vidstab, then ffmpeg-deshake (effect output: mlt-vidstab; rolling_shutter: ffmpeg-deshake; .mp4 output_path: ffmpeg-vidstab). frei0r-bigsh0t-360 is 360-only and never auto. |
+| `output_mode` | enum (`new_clip`, `effect`, `file`) |  | new_clip (default): stabilized clip added to the bin, source never replaced. effect: apply vidstab/bigsh0t effect to clip_id as one undo step. file: write the file only, no project mutation. |
+| `smoothness` | integer |  | Smoothness 0..100 (default 50). Maps to vidstab smoothing frames 0..30 (50 -> 15), deshake search radius, and bigsh0t smoothing frames. |
+| `crop_mode` | enum (`zoom`, `black`, `keep`) |  | Border handling: zoom (default, optimal zoom hides borders), black (black borders), keep (keep border area). |
+| `rolling_shutter` | boolean |  | Mitigate rolling-shutter/jello via ffmpeg-deshake block-motion compensation (output_mode=new_clip/file). Vidstab backends cannot do this and will error instead of pretending. |
+| `shakiness` | integer |  | vidstab detection: how shaky the video is, 1..10 (default 4, the GUI Stabilize default). |
+| `accuracy` | integer |  | vidstab detection accuracy 1..10 (default 8, the GUI Stabilize default). |
+| `in_frame` | integer |  | Range start, integer frame inclusive. With out_frame; defaults to the clip in-point for clip_id, whole file otherwise. |
+| `out_frame` | integer |  | Range end, integer frame inclusive. With in_frame; defaults to the clip out-point for clip_id, whole file otherwise. |
+| `output_path` | string |  | Output file (inside allowed write roots, never overwritten). .mlt for mlt-vidstab, .mp4/.mkv/.mov for ffmpeg backends. Omit for a uniquified <source>-stabilized.* next to the source. Not for output_mode=effect. |
+| `analysis_path` | string |  | Analysis file (.trf for vidstab, .bigsh0t360motion for bigsh0t; inside allowed write roots, never overwritten). Omit for the default next to the output/source. |
+| `job_id` | string |  | job:<uuid> from ai_stabilize start (status/result/cancel). |
+
+_also accepts the shared mutation args (dry_run, expected_revision, confirm_token)._
+
+## ai_detect
+
+**Detect scenes, objects and faces**
+
+Scene/object/face detection as an async job: start {kind: scenes|objects|faces, bin_id|path, backend?, model?, classes?, confidence?, sample_fps?} -> job_id, poll status, fetch result (scene_cuts or detections[{frame,label,confidence,box}] plus positional tracks; integer frames at the project fps, boxes normalized 0..1). scenes uses ffmpeg scene score (honest base, hard cuts only); objects uses YOLO ONNX via ONNX Runtime (YOLOX Apache-2.0 preferred, Ultralytics YOLO AGPL-3.0) or MediaPipe; faces uses MediaPipe, position only -- never identification. With no backend installed it errors honestly (no_backend) with install steps. Read-only: nothing in the project is mutated.
+
+source: `src/mcp/tools/ai_detect_tools.cpp` · annotations: readOnlyHint=true, destructiveHint=false, idempotentHint=false, openWorldHint=false
+
+Actions: `backends`, `start`, `status`, `result`, `cancel`
+
+| Argument | Type | Required | Description |
+|---|---|---|---|
+| `action` | string (`backends`, `start`, `status`, `result`, `cancel`) | yes | backends: report probed detection backends (ffmpeg-scene, yolo-onnx, mediapipe) with licenses/install steps. start: begin async detection {kind, bin_id\|path} -> job_id. status/result/cancel: by job_id. |
+| `kind` | string (`scenes`, `objects`, `faces`) |  | What to detect (start): scenes = ffmpeg scene-score cuts; objects = labeled boxes (YOLO ONNX / MediaPipe); faces = face boxes, position only, never identification. |
+| `backend` | string (`ffmpeg-scene`, `yolo-onnx`, `mediapipe`) |  | Force a backend; omit to autodetect for the kind. |
+| `bin_id` | string |  | bin:<uuid> from bin_list. Mutually exclusive with path. |
+| `path` | string |  | Media file to detect in (inside allowed roots). Mutually exclusive with bin_id. |
+| `model` | string |  | Model file path: .onnx for yolo-onnx (YOLOX Apache-2.0 preferred; Ultralytics YOLO is AGPL-3.0), .tflite for mediapipe tasks. Omit to use MCPLIVE_YOLO_ONNX_MODEL / MCPLIVE_MEDIAPIPE_MODEL or a single file in the ai-models folder. Also accepted by backends to check a specific model. |
+| `classes` | ? |  | Objects only: keep only these labels, e.g. ["person", "car"]. Omit for all labels. |
+| `class_names` | ? |  | yolo-onnx only: class names in model output order for custom models. Omit for COCO-80. |
+| `confidence` | number |  | Minimum detection confidence 0..1 (default: yolo-onnx 0.25, mediapipe faces 0.5, mediapipe objects 0.3). |
+| `sample_fps` | number |  | Frames sampled per second for objects/faces (default 2, max 30; capped at 20000 sampled frames). |
+| `scene_threshold` | number |  | Scene-cut score threshold for kind scenes (default 0.4; lower = more cuts). |
+| `max_width` | integer |  | Sampled frames are downscaled to at most this width for objects/faces (default 1280). |
+| `max_detections` | integer |  | Maximum detections/cuts in result (default 2000); count/truncated report the rest. |
+| `track` | boolean |  | Group detections into positional IoU tracks (default true). Tracks are continuity, not identity. |
+| `track_iou` | number |  | Minimum box IoU to continue a track between samples (default 0.3). |
+| `job_id` | string |  | job:<uuid> from ai_detect start (status/result/cancel). |
+
+## ai_silence
+
+**AI silence detection (VAD)**
+
+Voice-activity silence detection as an async job: start {clip_id|bin_id|path, backend?, threshold?, min_silence_frames?, padding_frames?} -> job_id, poll status, fetch result speech/silence/cut ranges in integer frames at the project fps, then apply to cut them on the timeline in ONE undo step (dry_run plan first). Backends: Silero VAD, WebRTC VAD, and -- only when no VAD is installed or explicitly requested -- ffmpeg silencedetect as a declared fallback (energy threshold, not VAD; results say fallback:true). Nothing is downloaded; backends action reports what is installed.
+
+source: `src/mcp/tools/ai_silence_tools.cpp` · annotations: readOnlyHint=false, destructiveHint=true, idempotentHint=false, openWorldHint=false
+
+Actions: `backends`, `start`, `status`, `result`, `apply`, `cancel`
+
+| Argument | Type | Required | Description |
+|---|---|---|---|
+| `action` | string (`backends`, `start`, `status`, `result`, `apply`, `cancel`) |  | backends: report detected Silero/WebRTC VAD and the declared ffmpeg silencedetect fallback. start: begin async detection on clip_id\|bin_id\|path -> job_id. status/result/cancel: by job_id. apply: cut the detected silences on the timeline via edit_workflow remove_silences (one undo step, dry_run plan, confirm_token flow). |
+| `clip_id` | string |  | start: timeline clip to detect on (clip:<uuid> from timeline_get; ranges come back as timeline frames). apply: clip to cut (required when the job started from bin_id/path; must be the same source). |
+| `sequence_id` | string |  | Sequence holding clip_id (sequence:<uuid>); omit for the active sequence. |
+| `bin_id` | string |  | start: bin:<uuid> from bin_list. Mutually exclusive with clip_id/path. |
+| `path` | string |  | start: media file to detect on (inside allowed roots). Mutually exclusive with clip_id/bin_id. |
+| `backend` | string (`auto`, `silero`, `webrtc`, `ffmpeg`) |  | Force a backend; omit/auto = Silero VAD, then WebRTC VAD, then the declared ffmpeg silencedetect fallback (energy threshold, NOT VAD). |
+| `threshold` | ? |  | VAD speech-probability limiar in [0,1], default 0.5. Higher = stricter speech gate (more counted as silence). Ignored by the ffmpeg fallback (use noise_db). |
+| `noise_db` | ? |  | ffmpeg fallback silence limiar in dB, [-90,0], default -40. Ignored by VAD backends (use threshold). |
+| `min_silence_frames` | ? |  | Shortest silence worth reporting/cutting, in project frames. Default 12. |
+| `min_speech_frames` | ? |  | Speech blips shorter than this many frames are dropped (merged into silence). Default 6. |
+| `padding_frames` | ? |  | Respiro: frames of silence kept on each side of every cut. Default 3 at start; apply may override. |
+| `vad_aggressiveness` | ? |  | WebRTC VAD aggressiveness 0..3. Omit to derive it from threshold (0.5 -> 2). |
+| `model_path` | string |  | Silero .onnx model file (inside allowed roots) for the onnxruntime variant; or set MCPLIVE_SILERO_MODEL. Omit to use the silero_vad Python package. |
+| `job_id` | string |  | job:<uuid> from ai_silence start (status/result/apply/cancel). |
+| `ripple_all_tracks` | boolean |  | apply: extract each cut on every unlocked track (keeps A/V in sync). Default true; false cuts only the clip's track. |
+| `refresh` | boolean |  | backends: re-probe Python interpreters instead of using the cached detection. |
+
+_also accepts the shared mutation args (dry_run, expected_revision, confirm_token)._
+
+## ai_separate
+
+**Separate audio stems (AI)**
+
+AI source separation (vocals/music/stems) as an async job: backends reports detected Demucs/Spleeter/UVR (audio-separator) CLIs; start {bin_id|path, backend?, model?, stems?, format?, output_dir?, in_frame?/out_frame?} -> job_id, poll status, fetch result stems[{stem,path,bin_id,duration_frames,timeline_clip_id?}]. Stems are written as <source-base>-<stem>.<format>, imported to the bin by default (undoable) and optionally placed on successive audio tracks at an integer frame (undoable). With no backend installed it errors honestly (no_backend) with install steps; first run may download the model. dry_run on start validates and plans without running.
+
+source: `src/mcp/tools/ai_separate_tools.cpp` · annotations: readOnlyHint=false, destructiveHint=false, idempotentHint=false, openWorldHint=true
+
+Actions: `backends`, `start`, `status`, `result`, `cancel`
+
+| Argument | Type | Required | Description |
+|---|---|---|---|
+| `action` | string (`backends`, `start`, `status`, `result`, `cancel`) |  | backends: report detected Demucs/Spleeter/UVR (audio-separator) CLIs. start: begin async separation of bin_id\|path -> job_id (dry_run validates and plans only). status/result/cancel: by job_id. |
+| `bin_id` | string |  | bin:<uuid> from bin_list. Mutually exclusive with path. |
+| `path` | string |  | Media file to separate (inside allowed roots). Mutually exclusive with bin_id. |
+| `backend` | string (`auto`, `demucs`, `spleeter`, `uvr`) |  | Force a backend; omit or "auto" to autodetect (demucs > spleeter > uvr, skipping backends that cannot produce the requested stems). |
+| `model` | string |  | Model: Demucs name (htdemucs, htdemucs_ft, htdemucs_6s for guitar/piano, mdx_extra...), Spleeter 2stems/4stems/5stems (optionally -16kHz), or UVR model filename (UVR-MDX-NET-Inst_HQ_3.onnx...). Omit to derive from stems/backend default. First use may download the model. |
+| `stems` | array |  | Stems to keep: vocals, drums, bass, other, piano, guitar, instrumental (aliases accompaniment/no_vocals). instrumental only pairs with vocals. Omit for the backend/model default set. |
+| `format` | string (`wav`, `flac`, `mp3`) |  | Stem file format (default wav). |
+| `device` | string |  | Demucs only: cpu, cuda, cuda:<n> or mps. Omit to let Demucs choose. |
+| `output_dir` | string |  | Directory for stem files (<source-base>-<stem>.<format>), inside allowed roots. Default: <source dir>/<source base>-stems. Overwriting existing stem files needs confirm_token. |
+| `in_frame` | integer |  | Source range start, integer frame at project fps (with out_frame, inclusive). Omit for the whole file. |
+| `out_frame` | integer |  | Source range end frame, inclusive (with in_frame). |
+| `add_to_bin` | boolean |  | Import stems into the project bin when done (default true, one undo step; existing bin clips for the same file are reused). false writes files only and needs no project. |
+| `folder_id` | string |  | Bin folder for imported stems (folder:<id> from bin_list); omit for the bin root. |
+| `place_on_timeline` | boolean |  | Also place stems on successive unlocked audio tracks at frame (default false, one undo step, normal edit mode: occupied spans fail per stem with a warning). Implies add_to_bin. |
+| `sequence_id` | string |  | sequence:<uuid> for placement; omit for the active sequence. |
+| `track_id` | string |  | First audio track for placement (track:<id> from timeline_get); stems go on successive unlocked audio tracks from there. Omit for the first unlocked audio tracks. |
+| `frame` | integer |  | Timeline placement start frame (default 0). |
+| `timeout_seconds` | integer |  | Separator timeout in seconds, 60..86400 (default 7200). |
+| `job_id` | string |  | job:<uuid> from ai_separate start (status/result/cancel). |
+
+_also accepts the shared mutation args (dry_run, expected_revision, confirm_token)._
+
+## ai_denoise
+
+**AI denoise audio**
+
+Speech noise suppression as an async job: start {bin_id|path, backend?, strength 0..1, mix 0..1, model?, output_path?, add_to_bin?} -> job_id, poll status, fetch result (new_bin_id, integer duration_frames at project fps). AI backends: DeepFilterNet (deep-filter/deepFilter CLI) and RNNoise (rnnoise_demo / ffmpeg arnndn + .rnnn model); ffmpeg afftdn is a declared non-AI fallback (is_ai=false, fallback_used=true), never a silent substitute. Writes a new 48 kHz WAV (never overwrites, source untouched) and adds it to the bin as a new clip in one undo step. With no backend available it errors honestly with install steps.
+
+source: `src/mcp/tools/ai_denoise_tools.cpp` · annotations: readOnlyHint=false, destructiveHint=false, idempotentHint=false, openWorldHint=false
+
+Actions: `start`, `status`, `result`, `cancel`, `backends`
+
+| Argument | Type | Required | Description |
+|---|---|---|---|
+| `action` | string (`start`, `status`, `result`, `cancel`, `backends`) | yes | backends: report detected denoise backends. start: begin async denoise of bin_id\|path -> job_id. status/result/cancel: by job_id. |
+| `bin_id` | string |  | bin:<uuid> from bin_list. Mutually exclusive with path. |
+| `path` | string |  | Media file to denoise (inside allowed roots). Mutually exclusive with bin_id. |
+| `backend` | string (`auto`, `deepfilternet`, `rnnoise`, `ffmpeg-afftdn`) |  | auto (default): DeepFilterNet, else RNNoise, else the declared non-AI ffmpeg afftdn fallback. Forcing an unavailable backend errors with no_backend instead of substituting. |
+| `strength` | ? |  | Suppression strength 0..1 (default 0.7). DeepFilterNet: attenuation limit 4..36 dB (1 = unlimited). afftdn: nr 3..30 dB, nf -50..-35 dB. arnndn: native mix. rnnoise_demo has no knob: strength scales the wet mix. |
+| `mix` | ? |  | Wet proportion 0..1 in the final dry/wet blend (default 1 = fully denoised; 0.7 keeps some room tone). |
+| `model` | string |  | Explicit backend only. DeepFilterNet: model tar.gz path (deep-filter) or model name/dir (deepFilter). RNNoise: .rnnn model path for ffmpeg arnndn. Env defaults: MCPLIVE_DEEPFILTER_MODEL / |
+| `output_path` | string |  | Output .wav path inside the allowed roots; must not exist (never overwrites). Default: <source>-denoised-<backend>.wav beside the source, uniquified. |
+| `add_to_bin` | boolean |  | Add the result to the bin as a new clip in one undo step (default true; needs an open project). false only writes the WAV file. |
+| `dry_run` | boolean |  | Validate and report the plan (backend, output_path) without starting a job. |
+| `job_id` | string |  | job:<uuid> from ai_denoise start (status/result/cancel). |
+
+## ai_colorize
+
+**AI colorize clip**
+
+Colorize a black-and-white clip with a local AI model (DDColor or DeOldify, whichever is installed) as an async job: start {bin_id|path, backend?, model?, output_path?, start_frame?, end_frame?} -> job_id, poll status, fetch result. Frames are colorized one by one, chroma is smoothed across neighbours against flicker, original audio is muxed back, and the result lands in the bin as a new clip (one undo step); the source is never modified and existing outputs are never overwritten. With no backend installed it errors honestly with install steps (action "backends" shows detection).
+
+source: `src/mcp/tools/ai_colorize_tools.cpp` · annotations: readOnlyHint=false, destructiveHint=false, idempotentHint=false, openWorldHint=true
+
+Actions: `start`, `status`, `result`, `cancel`, `backends`
+
+| Argument | Type | Required | Description |
+|---|---|---|---|
+| `action` | string (`start`, `status`, `result`, `cancel`, `backends`) | yes | start: begin async colorization of bin_id\|path -> job_id. status/result/cancel: by job_id. backends: report detected DDColor/DeOldify installs. |
+| `bin_id` | string |  | bin:<uuid> from bin_list. Mutually exclusive with path. |
+| `path` | string |  | Video file to colorize (inside allowed roots). Mutually exclusive with bin_id. |
+| `backend` | string (`ddcolor`, `deoldify`) |  | Force a backend; omit to autodetect (ddcolor first, then deoldify). |
+| `model` | string |  | DDColor: ddcolor_modelscope\|ddcolor_paper\|ddcolor_artistic\|ddcolor_paper_tiny or a local checkpoint path. DeOldify: artistic\|stable. Omit for the backend default. |
+| `output_path` | string |  | Where to write the colorized MP4 (inside allowed roots, must not exist; never overwritten). Default: <source-stem>-colorized.mp4 next to the source. |
+| `start_frame` | integer |  | First frame to colorize, integer frames at the project fps from the file start. Default 0. |
+| `end_frame` | integer |  | End frame (exclusive), integer frames at the project fps. Omit for the whole clip. |
+| `render_factor` | integer |  | DeOldify only: color render resolution factor 5..44, default 21 (higher = steadier, more VRAM). |
+| `input_size` | integer |  | DDColor only: model input size, default 512 (256/384/512/768/1024 typical; lower = faster). |
+| `temporal` | string (`chroma_smooth`, `none`) |  | Temporal consistency: chroma_smooth (default) blends U/V chroma across 3 frames against per-frame color flicker, luma untouched; none disables it. |
+| `temporal_strength` | number |  | chroma_smooth strength 0..0.9, default 0.35 (share of chroma taken from neighbouring frames). |
+| `crf` | integer |  | H.264 CRF 0..51, default 18 (lower = better quality, bigger file). |
+| `include_audio` | boolean |  | Mux the original audio (same range) into the result. Default true. |
+| `add_to_bin` | boolean |  | Import the result as a new bin clip in one undoable step. Default true; false only writes the file. |
+| `folder_id` | string |  | Bin folder for the new clip (folder:<id> from bin_list). Default: bin root. |
+| `job_id` | string |  | job:<uuid> from ai_colorize start (status/result/cancel). |
+
+## ai_interpolate
+
+**AI frame interpolation**
+
+Frame interpolation / fps upconversion as an async job: start {bin_id|path, factor 2|4, backend?, model?, output_path?, add_to_bin?} -> job_id, poll status, fetch result {output_path, new_bin_id, source/target fps as exact rationals, integer frame counts, ffprobe validation}. Neural backends: RIFE ncnn (rife-ncnn-vulkan + model) and DAIN ncnn (dain-ncnn-vulkan), detected honestly; ffmpeg minterpolate is only a declared non-AI fallback (is_ai:false, refusable via allow_fallback:false). With no usable backend it errors no_backend with install steps and fabricates nothing. The result is imported as a new bin clip in one undo step; the original is never modified.
+
+source: `src/mcp/tools/ai_interpolate_tools.cpp` · annotations: readOnlyHint=false, destructiveHint=false, idempotentHint=false, openWorldHint=false
+
+Actions: `backends`, `start`, `status`, `result`, `cancel`
+
+| Argument | Type | Required | Description |
+|---|---|---|---|
+| `action` | string (`backends`, `start`, `status`, `result`, `cancel`) |  | backends: report detected interpolation backends. start: begin async interpolation of bin_id\|path at factor 2\|4 -> job_id. status/result/cancel: by job_id. |
+| `bin_id` | string |  | bin:<uuid> from bin_list. Mutually exclusive with path. |
+| `path` | string |  | Video file to interpolate (inside allowed roots). Mutually exclusive with bin_id. |
+| `factor` | integer |  | Frame-rate multiplier: 2 or 4 (default 2). Target fps is the exact rational source fps times this factor; duration and audio are preserved. |
+| `backend` | string (`auto`, `rife-ncnn`, `dain-ncnn`, `ffmpeg-minterpolate`) |  | Force a backend; omit/auto prefers rife-ncnn, then dain-ncnn, then the declared non-AI ffmpeg-minterpolate |
+| `model` | string |  | RIFE model name (e.g. rife-v4.6) or model directory path; DAIN model directory path. Omit for the detected default. |
+| `output_path` | string |  | Output .mp4/.mkv/.mov inside the write roots. Omit to derive <source>-interp<factor>x-<backend>.mp4 next to the source. |
+| `overwrite` | boolean |  | Replace output_path if it exists (default false; derived names are uniquified instead). |
+| `add_to_bin` | boolean |  | Import the result as a NEW bin clip in one undo step when done (default true; original untouched). false writes only the file. |
+| `allow_fallback` | boolean |  | Allow the declared non-AI ffmpeg minterpolate fallback when no RIFE/DAIN backend is installed (default true). false fails with no_backend instead of using classical interpolation. |
+| `job_id` | string |  | job:<uuid> from ai_interpolate start (status/result/cancel). |
+
+_also accepts the shared mutation args (dry_run, expected_revision, confirm_token)._
+
+## ai_generate
+
+**Generate image/video with AI**
+
+AI image generation (video via a ComfyUI workflow) as an async job: backends reports what is detected; start {prompt, kind?, backend?, model?, width?, height?, seed?, steps?, cfg_scale?, output_path?, folder_id?} -> job_id, poll status, fetch result {output_path, bin_id, origin}. Local first: ComfyUI (127.0.0.1:8188), AUTOMATIC1111 --api (127.0.0.1:7860), stable-diffusion.cpp CLI; with none installed it errors no_backend with install steps and never fabricates media. Cloud (OpenAI) is opt-in only: operator env opt-in + key, allow_cloud:true, max_cost_usd cap and a confirm_token against the cost summary. Result is saved inside the allowed roots, origin metadata goes to a .ai.json sidecar + clip property, and the bin import is one undo step.
+
+source: `src/mcp/tools/ai_generate_tools.cpp` · annotations: readOnlyHint=false, destructiveHint=false, idempotentHint=false, openWorldHint=true
+
+Actions: `start`, `status`, `result`, `cancel`, `backends`
+
+| Argument | Type | Required | Description |
+|---|---|---|---|
+| `action` | enum (`start`, `status`, `result`, `cancel`, `backends`) | yes | backends: report detected local/cloud generation backends. start: begin async generation {prompt,...} -> job_id (cloud/remote first returns confirmation_required + confirm_token). status/result/cancel: by job_id. |
+| `prompt` | string |  | What to generate (start, required, 1-4000 chars). |
+| `negative_prompt` | string |  | What to avoid (local backends; cloud ignores it). |
+| `kind` | enum (`image`, `video`) |  | image (default) or video. Video needs backend comfyui + workflow_path (API-format video workflow); built-in paths are image-only and error honestly. |
+| `backend` | enum (`comfyui`, `automatic1111`, `sd-cpp`, `cloud-openai`) |  | Force a backend; omit to autodetect a LOCAL one (comfyui > automatic1111 > sd-cpp). Cloud is never autodetected. |
+| `model` | string |  | ComfyUI checkpoint filename / AUTOMATIC1111 checkpoint name / sd-cpp model file path / cloud model name (default gpt-image-1). Omit for the backend default (ComfyUI: first installed checkpoint; A1111: current webui checkpoint). |
+| `width` | integer |  | Width px, multiple of 8 (default 1024). Cloud maps aspect to its size menu. |
+| `height` | integer |  | Height px, multiple of 8 (default 1024). |
+| `seed` | integer |  | Seed for reproducibility; -1 (default) picks random and reports it. Cloud does not accept a seed. |
+| `steps` | integer |  | Sampling steps, local backends (default 25). |
+| `cfg_scale` | number |  | CFG scale, local backends (default 7). |
+| `sampler` | string |  | Sampler name: ComfyUI style ("euler") or AUTOMATIC1111 style ("Euler a"); omit for backend default. |
+| `quality` | enum (`low`, `medium`, `high`, `auto`) |  | Cloud image quality (default medium); drives the cost estimate. |
+| `output_path` | string |  | Where to save (inside allowed write roots). Omit for <project>/ai-generated/ or ~/mcplive-ai-generated/ with a prompt/seed filename. Existing file needs overwrite:true. |
+| `overwrite` | boolean |  | Replace output_path if it exists (default false). |
+| `folder_id` | string |  | Bin folder for the imported clip (folder:<id> from bin_list; omit = bin root). |
+| `add_to_bin` | boolean |  | Import the result into the bin as one undoable step (default true). Origin metadata is stamped on the clip and written to a <file>.ai.json sidecar either way. |
+| `workflow_path` | string |  | ComfyUI API-format workflow JSON (inside allowed roots) with {{prompt}}, {{negative_prompt}}, {{model}}, {{width}}, {{height}}, {{seed}}, {{steps}}, {{cfg_scale}} placeholders. Required for video. |
+| `allow_cloud` | boolean |  | Explicit per-call opt-in for cloud/remote backends (default false). Without it a cloud/remote start is refused before anything runs. |
+| `max_cost_usd` | number |  | Cloud cost cap in USD; must cover the estimate shown in the confirmation summary. |
+| `confirm_token` | string |  | Single-use token from a prior cloud/remote start response; repeat the exact same call with it to actually generate. |
+| `dry_run` | boolean |  | Validate and describe the plan (backend, output path, cost estimate) without generating. |
+| `timeout_seconds` | integer |  | Job timeout (default 1800). |
+| `job_id` | string |  | job:<uuid> from ai_generate start (status/result/cancel). |
+
+## ai_search
+
+**AI semantic bin search**
+
+Semantic search over bin clips with a local CLIP/SigLIP backend: action "index" samples frames (ffmpeg), embeds them and caches the index on disk keyed by the source file's SHA-256 (async job, poll action "status"); action "query" with "text" returns clips and frames ranked by cosine score, frames as integers at the project fps. Backends are local only and models are never downloaded (action "backends" reports detection and setup). Without a backend or index, query falls back to declared filename/tag matching (mode "filename_fallback", semantic:false) unless allow_fallback=false. Nothing in the project is mutated.
+
+source: `src/mcp/tools/ai_search_tools.cpp` · annotations: readOnlyHint=false, destructiveHint=false, idempotentHint=false, openWorldHint=false
+
+Actions: `backends`, `index`, `status`, `query`, `cancel`
+
+| Argument | Type | Required | Description |
+|---|---|---|---|
+| `action` | string (`backends`, `index`, `status`, `query`, `cancel`) | yes | backends: report detected local CLIP/SigLIP backends. index: start an async indexing job over bin_ids/paths (default: whole bin) -> job_id. status: job_id, or index-cache summary without one. query: text -> ranked clips/frames. cancel: job_id. |
+| `bin_ids` | array |  | bin:<uuid> ids from bin_list to index/search (default: whole bin). |
+| `paths` | array |  | Media file paths inside the allowed roots to index/search.absolute or root-relative path |
+| `text` | string |  | query: what to look for, in natural language. |
+| `job_id` | string |  | job:<uuid> from action "index" (status/cancel). |
+| `backend` | string |  | env-embedder \| siglip-embed \| clip-embed \| open-clip-embed \| python-open-clip \| python-siglip (default: first available; action "backends" reports detection). |
+| `model` | string |  | Model name for the backend (default: MCPLIVE_AI_SEARCH_MODEL or the backend default, e.g. ViT-B-32). Index and query must use the same backend+model. |
+| `interval_seconds` | ? |  | index: seconds between sampled frames (default 2). |
+| `max_frames_per_clip` | ? |  | index: cap on sampled frames per clip (default 60). |
+| `force_reindex` | boolean |  | index: ignore the hash-keyed cache and re-embed (default false). |
+| `top_k` | ? |  | query: max clips/frames returned (default 20). |
+| `min_score` | ? |  | query: minimum cosine score for a frame hit (default 0). |
+| `allow_fallback` | boolean |  | query: when no backend/index is available, fall back to declared filename/tag matching (default true). |

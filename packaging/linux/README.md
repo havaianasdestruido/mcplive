@@ -18,7 +18,7 @@ machine.
 |---|---|---|
 | AppImage | KDE Craft blueprints, CI template `appimage-qt6` | `dev-docs/packaging.md`, `.gitlab-ci.yml` |
 | Flatpak nightly | `.flatpak-manifest.json` at repo root, KDE `kdeapps` repo | `packaging/flatpak/README.md` |
-| Flatpak stable | Flathub manifest (external repo) | github.com/flathub/org.kde.kdenlive |
+| Flatpak stable | Flathub manifest (external repo) | github.com/flathub/ultimate.quack.mcplive |
 | Snap | KDE snapcraft repo (CI job currently disabled) | `packaging/snap/`, `.gitlab-ci.yml` |
 
 The MCP server needs no separate payload: it is compiled into
@@ -81,10 +81,10 @@ Notes / known gaps:
 
 Derived from the upstream nightly manifest (`.flatpak-manifest.json`):
 same runtime (`org.kde.Platform` 6.11), same dependency modules
-(reused via `../../flatpak/org.kde.kdenlive-dependencies.json`), same
+(reused via `../../flatpak/ultimate.quack.mcplive-dependencies.json`), same
 finish-args. Differences are only: app id
 `io.github.havaianasdestruido.mcplive` (so it can coexist with the
-official `org.kde.kdenlive` install — final id follows the branding
+official `ultimate.quack.mcplive` install — final id follows the branding
 decision), desktop suffix ` (mcplive)`, and explicit `-DBUILD_MCP=ON`.
 
 ```sh

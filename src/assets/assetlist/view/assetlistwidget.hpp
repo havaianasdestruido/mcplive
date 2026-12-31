@@ -135,6 +135,9 @@ protected:
     QSplitter *m_viewSplitter;
     QList<QPersistentModelIndex> m_expandedCategories;
     bool m_filterActive{false};
+    /** @brief Asset id currently shown in the info panel, to avoid
+     * re-parsing the same HTML on redundant selection notifications. */
+    QString m_lastInfoId;
 
 private Q_SLOTS:
     /** @brief Display the context menu */

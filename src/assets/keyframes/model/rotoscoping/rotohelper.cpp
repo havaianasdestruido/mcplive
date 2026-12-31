@@ -20,6 +20,9 @@ RotoHelper::RotoHelper(Monitor *monitor, std::shared_ptr<AssetParameterModel> mo
 
 void RotoHelper::slotUpdateFromMonitorData(const QVariantList &v)
 {
+    if (m_indexes.isEmpty()) {
+        return;
+    }
     const QVariant res = RotoHelper::getSpline(QVariant(v), pCore->getCurrentFrameSize());
     Q_EMIT updateKeyframeData(m_indexes.first(), res);
 }
@@ -48,7 +51,7 @@ void RotoHelper::refreshParams(int pos)
     QVariantList centerPoints;
     QVariantList controlPoints;
     std::shared_ptr<KeyframeModelList> keyframes = m_model->getKeyframeModel();
-    if (!keyframes->isEmpty()) {
+    if (keyframes && !m_indexes.isEmpty() && !keyframes->isEmpty()) {
         const QVariant splineData = keyframes->getInterpolatedValue(pos, m_indexes.first());
         QList<BPoint> p = getPoints(splineData, pCore->getCurrentFrameSize());
         for (const auto &i : std::as_const(p)) {
@@ -74,11 +77,22 @@ QList<BPoint> RotoHelper::getPoints(const QVariant &value, const QSize frame)
 
     for (const QVariant &bpoint : std::as_const(data)) {
         QList<QVariant> l = bpoint.toList();
-        BPoint p;
-        for (int i = 0; i < 3; ++i) {
-            p[i] = QPointF(l.at(i).toList().at(0).toDouble() * frame.width(), l.at(i).toList().at(1).toDouble() * frame.height());
+        if (l.size() < 3) {
+            continue; // malformed spline (hand-edited XML / MCP string): skip point
         }
-        points << p;
+        BPoint p;
+        bool valid = true;
+        for (int i = 0; i < 3; ++i) {
+            const QList<QVariant> xy = l.at(i).toList();
+            if (xy.size() < 2) {
+                valid = false;
+                break;
+            }
+            p[i] = QPointF(xy.at(0).toDouble() * frame.width(), xy.at(1).toDouble() * frame.height());
+        }
+        if (valid) {
+            points << p;
+        }
     }
     return points;
 }

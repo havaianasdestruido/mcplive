@@ -62,6 +62,9 @@ QString CubicBezierSpline::toString() const
 
 int CubicBezierSpline::setPoint(int ix, const BPoint &point)
 {
+    if (ix < 0 || ix >= m_points.size()) {
+        return -1;
+    }
     m_points[ix] = point;
     keepSorted();
     validatePoints();
@@ -75,6 +78,9 @@ QList<BPoint> CubicBezierSpline::points() const
 
 void CubicBezierSpline::removePoint(int ix)
 {
+    if (ix < 0 || ix >= m_points.size()) {
+        return;
+    }
     m_points.removeAt(ix);
 }
 
@@ -88,8 +94,8 @@ int CubicBezierSpline::addPoint(const BPoint &point)
 
 int CubicBezierSpline::addPoint(const QPointF &point)
 {
-    // Check if point is in range
-    if (point.x() < m_points[0].p.x() || point.x() > m_points.back().p.x()) {
+    // Check if point is in range (empty after a malformed fromString)
+    if (m_points.isEmpty() || point.x() < m_points[0].p.x() || point.x() > m_points.back().p.x()) {
         return -1;
     }
     // first we find by dichotomy the previous and next points on the curve

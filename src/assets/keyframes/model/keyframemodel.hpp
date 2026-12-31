@@ -11,7 +11,10 @@
 #include "utils/gentime.h"
 
 #include <QAbstractListModel>
+#include <QColor>
+#include <QPointF>
 #include <QReadWriteLock>
+#include <QRect>
 #include <QtGlobal>
 
 #include <framework/mlt_version.h>
@@ -102,7 +105,7 @@ public:
     bool moveKeyframe(GenTime oldPos, GenTime pos, QVariant newVal, bool logUndo);
     bool moveKeyframe(GenTime oldPos, GenTime pos, const QVariant &newVal, bool logUndo, Fun &undo, Fun &redo, bool updateView = true,
                       bool allowedToFail = false);
-    bool moveKeyframeByIndex(int ix, int pos, Fun &undo, Fun &redo, bool logUndo, bool updateView);
+    bool moveKeyframeByIndex(int ix, int pos, Fun &undo, Fun &redo, bool logUndo, bool updateView, bool allowedToFail = false);
 
     /** @brief updates the value of a keyframe
        @param old is the position of the keyframe
@@ -160,6 +163,16 @@ public:
     /** @brief Return the interpolated value at given pos */
     QVariant getInterpolatedValue(int pos) const;
     QVariant getInterpolatedValue(const GenTime &pos) const;
+    /** @brief Typed variants of getInterpolatedValue() for the per-frame
+       effect-stack refresh: same values, but without formatting the result
+       to a string (QString::arg / colorToString) only for the caller to
+       split() and parse it back on every frame of playback/scrub.
+       Return false (outputs set to the same defaults the string path
+       produced) when there is no value at @p pos. @p opacity is -1 when
+       the parameter has no opacity component. */
+    bool getInterpolatedRect(int pos, QRect &rect, double &opacity) const;
+    bool getInterpolatedPoint(int pos, QPointF &point) const;
+    bool getInterpolatedColor(int pos, QColor &color) const;
     QVariant updateInterpolated(const QVariant &interpValue, double val);
     /** @brief Return the real value from a normalized one */
     QVariant getNormalizedValue(double newVal) const;
@@ -233,6 +246,39 @@ private:
     mutable QReadWriteLock m_lock;
 
     std::map<GenTime, std::pair<KeyframeType::KeyframeEnum, QVariant>> m_keyframeList;
+    // Row -> iterator cache: data()/getPosAtIndex() are called per delegate in
+    // (mostly) increasing row order, and std::advance from begin() each time made
+    // a full delegate sweep O(N^2) node hops. Invalidated at every structural
+    // mutation site in keyframemodel.cpp (add/delete/move lambdas, roto clear,
+    // refresh/reset); value-only updates keep map iterators valid.
+    mutable int m_cachedRow{-1};
+    mutable std::map<GenTime, std::pair<KeyframeType::KeyframeEnum, QVariant>>::const_iterator m_cachedIt;
+    std::map<GenTime, std::pair<KeyframeType::KeyframeEnum, QVariant>>::const_iterator iteratorAtRow(int row) const;
+    void invalidateRowCache() const { m_cachedRow = -1; }
+    // Static parameter metadata (XML-defined: name/min/max/factor/default/scale/
+    // decimals/suffix/opacity never change for a given index). Reading them via
+    // AssetParameterModel::data() re-parses the XML attribute on every call, and
+    // NormalizedValueRole alone did that 6x per delegate evaluation. Loaded lazily,
+    // dropped on refresh(). ParentIn/ParentDuration are NOT cached (trim/move).
+    struct ParamMeta {
+        bool loaded{false};
+        QString name;
+        QByteArray nameUtf8;
+        double min{0.};
+        double max{0.};
+        double factor{1.};
+        double norm{0.};
+        int logRole{0};
+        int decimals{0};
+        QString suffix;
+        bool opacity{true};
+        // '%' (percentage) format of the MLT animation string, -1 = unknown.
+        // Scanning the whole animation string for '%' on every interpolated
+        // rect query is O(string length) per frame; reset on structural edits.
+        mutable int hasPercentage{-1};
+    };
+    mutable ParamMeta m_meta;
+    bool loadParamMeta() const;
     bool moveOneKeyframe(GenTime oldPos, GenTime pos, QVariant newVal, bool logUndo, Fun &undo, Fun &redo, bool updateView = true, bool allowedToFail = false);
     /** @brief update MLT keyframe value to reflect our model change */
     void updateMltKeyframeValue(std::shared_ptr<AssetParameterModel> model, const QString &paramName, GenTime pos, QVariant value,

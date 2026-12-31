@@ -4,7 +4,7 @@
 #
 # Build a mcplive AppImage from an already-built install tree.
 #
-# STATUS: recipe, NOT yet proven end-to-end (Phase 7). Upstream Kdenlive
+# STATUS: recipe, NOT yet proven end-to-end (Phase 7). Upstream MCPLive
 # AppImages are produced by KDE Craft (see dev-docs/packaging.md and
 # .gitlab-ci.yml appimage-qt6 template), not by linuxdeploy. This script is
 # the fork-local alternative for producing a testable artifact without the
@@ -48,7 +48,7 @@ fail() { echo "build-appimage: $*" >&2; exit 1; }
 command -v "$LINUXDEPLOY" >/dev/null || fail "linuxdeploy not found (set LINUXDEPLOY=path)"
 command -v "$APPIMAGETOOL" >/dev/null || fail "appimagetool not found (set APPIMAGETOOL=path)"
 
-DESKTOP="$PREFIX/share/applications/org.kde.kdenlive.desktop"
+DESKTOP="$PREFIX/share/applications/ultimate.quack.mcplive.desktop"
 [ -f "$DESKTOP" ] || fail "no $DESKTOP in install tree"
 ICON="$PREFIX/share/icons/hicolor/256x256/apps/kdenlive.png"
 [ -f "$ICON" ] || ICON="$(find "$PREFIX/share/icons" -name 'kdenlive.png' | sort | tail -1)"
@@ -69,7 +69,7 @@ done
 
 APPDIR="$(mktemp -d)/mcplive.AppDir"
 mkdir -p "$APPDIR"
-# Stage the whole install tree: Kdenlive needs its share/ data (effects,
+# Stage the whole install tree: MCPLive needs its share/ data (effects,
 # profiles, lumas, translations) at runtime, not just the binary.
 cp -a "$PREFIX/." "$APPDIR/usr/"
 

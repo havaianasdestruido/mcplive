@@ -68,7 +68,7 @@
     ],
     "id": "io.github.havaianasdestruido.mcplive",
     "modules": [
-        "../../flatpak/org.kde.kdenlive-dependencies.json",
+        "../../flatpak/ultimate.quack.mcplive-dependencies.json",
         {
             "builddir": true,
             "buildsystem": "cmake-ninja",
@@ -92,7 +92,7 @@
             ]
         }
     ],
-    "rename-desktop-file": "org.kde.kdenlive.desktop",
+    "rename-desktop-file": "ultimate.quack.mcplive.desktop",
     "rename-icon": "kdenlive",
     "runtime": "org.kde.Platform",
     "runtime-version": "6.11",

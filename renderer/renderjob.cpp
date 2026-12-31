@@ -15,6 +15,7 @@
 #include <QJsonObject>
 #include <QStandardPaths>
 #include <QStringList>
+#include <QUuid>
 
 RenderJob::RenderJob(const QString &render, const QString &scenelist, const QString &target, int pid, int in, int out, const QString &subtitleFile,
                      bool debugMode, QObject *parent)
@@ -145,13 +146,18 @@ void RenderJob::receivedStderr()
     QString result = QString::fromLocal8Bit(m_renderProcess.readAllStandardError());
     if (!result.contains(QLatin1Char('\n'))) {
         m_outputData.append(result);
+        if (m_outputData.size() > 65536) {
+            m_outputData = m_outputData.right(65536); // melt spew without newline
+        }
         return;
     }
     result.prepend(m_outputData);
     m_outputData.clear();
     result = result.simplified();
     if (!result.startsWith(QLatin1String("Current Frame"))) {
-        m_errorMessage.append(result + QStringLiteral("<br>"));
+        if (m_errorMessage.size() < 262144) {
+            m_errorMessage.append(result.left(4096) + QStringLiteral("<br>"));
+        }
         m_logstream << result << "\n";
     } else {
         bool ok;
@@ -261,7 +267,9 @@ void RenderJob::gotMessage()
 {
     if (m_kdenlivesocket) {
         const QByteArray msg = m_kdenlivesocket->readAll();
-        if (msg == "abort") {
+        // Not an exact match: two abort writes (single job + abort-all)
+        // can coalesce into one read ("abortabort") and must still cancel.
+        if (msg.contains("abort")) {
             slotAbort();
         }
     }
@@ -328,12 +336,22 @@ void RenderJob::slotIsOver(int exitCode, QProcess::ExitStatus status)
                 errorMessage.append(QLatin1Char('\n'));
                 errorMessage.append(tr("Rendering of %1 aborted, resulting video will probably be corrupted.").arg(m_dest));
             }
-            if (!m_subtitleFile.isEmpty()) {
-                // Embed subtitles
+            if (!m_subtitleFile.isEmpty() && error == -1) {
+                // Embed subtitles. A missing ffmpeg must fail loudly, not
+                // report success for a file without the requested track.
                 QString ffmpegExe = QStandardPaths::findExecutable(QStringLiteral("ffmpeg"));
-                if (!ffmpegExe.isEmpty()) {
+                if (ffmpegExe.isEmpty()) {
+                    error = -2;
+                    errorMessage = tr("Rendering of %1 aborted when adding subtitles: ffmpeg not found.").arg(m_dest);
+                    QFile::remove(m_subtitleFile);
+                } else {
                     QFileInfo videoRender(m_dest);
-                    m_temporaryRenderFile = QDir::temp().absoluteFilePath(videoRender.fileName());
+                    // Unique temp name beside the destination: the old
+                    // QDir::temp()/<fileName> collided between concurrent
+                    // renders and QFile::rename() across filesystems
+                    // silently failed after the destination was removed.
+                    m_temporaryRenderFile = videoRender.dir().absoluteFilePath(
+                        QStringLiteral(".%1.%2.tmp.mkv").arg(videoRender.fileName(), QUuid::createUuid().toString(QUuid::WithoutBraces)));
                     QStringList args = {
                         "-y", "-v", "quiet", "-stats", "-i", m_dest, "-i", m_subtitleFile, "-c", "copy", "-f", "matroska", m_temporaryRenderFile};
                     qCDebug(KDENLIVE_RENDERER_LOG) << "::: JOB ARGS: " << args;
@@ -342,8 +360,10 @@ void RenderJob::slotIsOver(int exitCode, QProcess::ExitStatus status)
                     m_subsProcess.setProcessChannelMode(QProcess::MergedChannels);
                     connect(&m_subsProcess, &QProcess::readyReadStandardOutput, this, &RenderJob::receivedSubtitleProgress);
                     m_subsProcess.start(ffmpegExe, args);
-                    m_subsProcess.waitForStarted(-1);
-                    m_subsProcess.waitForFinished(-1);
+                    if (!m_subsProcess.waitForStarted(10000) || !m_subsProcess.waitForFinished(3600000)) {
+                        m_subsProcess.kill();
+                        m_subsProcess.waitForFinished(5000);
+                    }
                     slotCheckSubtitleProcess(m_subsProcess.exitCode(), m_subsProcess.exitStatus());
                     return;
                 }
@@ -373,9 +393,9 @@ void RenderJob::receivedSubtitleProgress()
     } else if (result.startsWith(QLatin1String("frame="))) {
         frame = result.section(QLatin1Char('='), 1).toInt(&ok);
     }
-    if (ok && frame > 0) {
+    if (ok && frame > 0 && m_frameout > m_framein) {
         m_frame = frame;
-        m_progress = 100 * frame / (m_frameout - m_framein);
+        m_progress = int(qMin<qint64>(100, 100LL * frame / (m_frameout - m_framein)));
         if (m_progress > 0) {
             updateProgress();
         }
@@ -384,10 +404,11 @@ void RenderJob::receivedSubtitleProgress()
 
 void RenderJob::slotCheckSubtitleProcess(int exitCode, QProcess::ExitStatus exitStatus)
 {
-    if (exitStatus == QProcess::CrashExit || !QFile::exists(m_temporaryRenderFile)) {
+    if (exitStatus == QProcess::CrashExit || exitCode != 0 || !QFile::exists(m_temporaryRenderFile)) {
         // rendering crashed
         qCCritical(KDENLIVE_RENDERER_LOG) << "Subtitle process exited unexpectedly:" << exitStatus << "/" << exitCode << "; Does file exist?"
                                           << QFile::exists(m_temporaryRenderFile);
+        QFile::remove(m_temporaryRenderFile);
         QString error = tr("Rendering of %1 aborted when adding subtitles.").arg(m_dest);
         m_errorMessage.append(error);
         sendFinish(-2, m_errorMessage);
@@ -398,10 +419,11 @@ void RenderJob::slotCheckSubtitleProcess(int exitCode, QProcess::ExitStatus exit
         args << QStringLiteral("--error") << error;
         m_logstream << error << "\n";
         QProcess::startDetached(QStringLiteral("kdialog"), args);
-    } else {
-        QFile::remove(m_dest);
-        QFile::rename(m_temporaryRenderFile, m_dest);
+    } else if (QFile::remove(m_dest) && QFile::rename(m_temporaryRenderFile, m_dest)) {
         sendFinish(-1, QString());
+    } else {
+        qCCritical(KDENLIVE_RENDERER_LOG) << "Could not move subtitled render" << m_temporaryRenderFile << "to" << m_dest;
+        sendFinish(-2, tr("Rendering of %1 aborted when adding subtitles.").arg(m_dest));
     }
     QFile::remove(m_subtitleFile);
     Q_EMIT renderingFinished();

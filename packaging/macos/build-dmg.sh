@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: 2026 mcplive contributors
 # SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #
-# UNPROVEN sketch: bundle mcplive as Kdenlive.app + .dmg on macOS.
+# UNPROVEN sketch: bundle mcplive as MCPLive.app + .dmg on macOS.
 # Never executed. Assumes dependencies (Qt6/KF6/MLT/FFmpeg) already
 # available via KDE Craft or a Homebrew prefix on CMAKE_PREFIX_PATH.
 # See README.md in this directory.
@@ -21,7 +21,7 @@ cmake --install "$BUILD"
 
 # Bundle Qt frameworks into the .app (KF6/MLT data may need manual copying;
 # Craft's packager does this properly upstream - prefer it for releases).
-APP="$(find "$STAGE" -maxdepth 3 -name 'Kdenlive.app' -o -maxdepth 3 -name 'kdenlive.app' | head -1)"
+APP="$(find "$STAGE" -maxdepth 3 -name 'MCPLive.app' -o -maxdepth 3 -name 'kdenlive.app' | head -1)"
 if [ -z "$APP" ]; then
     echo "No .app bundle found under $STAGE - check install layout" >&2
     exit 1

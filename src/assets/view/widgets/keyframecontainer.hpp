@@ -7,6 +7,9 @@
 #pragma once
 
 #include "abstractparamwidget.hpp"
+#include <QColor>
+#include <QPointF>
+#include <QRect>
 #include "curves/keyframe/keyframecurveeditor.h"
 #include "definitions.h"
 #include <QPersistentModelIndex>
@@ -127,15 +130,43 @@ private:
     bool m_isRelative{false};
     QSize m_sourceFrameSize;
     void connectMonitor(bool active);
+    void refreshParamsAt(int pos, bool force);
     void setDuration(int duration);
     void addCurveEditor(const QPersistentModelIndex &index, QString name = "", int rectindex = -1);
-    std::unordered_map<QPersistentModelIndex, QWidget *> m_parameters;
+    // Per-parameter playback cache: the ParamType of a row never changes, and
+    // on the playback path (force == false) a widget whose interpolated value
+    // is identical to the last one pushed does not need setValue() again
+    // (spinbox text formatting + progress repaint per frame, for every effect
+    // in the stack, expanded or not). The forced path always pushes, since a
+    // model change may need to overwrite a value the user typed/dragged.
+    struct ParamEntry
+    {
+        QWidget *widget{nullptr};
+        int type{-1};
+        bool lastValid{false};
+        double lastDouble{0.};
+        QPointF lastPoint;
+        QRect lastRect;
+        double lastOpacity{-2.};
+        QColor lastColor;
+    };
+    std::unordered_map<QPersistentModelIndex, ParamEntry> m_parameters;
+    int m_lastKeyType{-1};
     int m_baseHeight;
     int m_addedHeight;
     QFormLayout *m_layout;
     std::unique_ptr<GeometryWidget> m_geom;
     int m_curveContainerHeight{0};
     int m_fixedHeight{0};
+    // Playback dedupe caches: monitorSeek/slotSetPosition fire per frame for
+    // every effect in the stack, expanded or not.
+    int m_lastRefreshPos{-1};
+    bool m_paramsDirty{true};
+    int m_lastAtKeyframeState{-1};
+    int m_lastSeekIn{-1};
+    int m_lastSeekOut{-1};
+    bool m_lastSeekActive{false};
+    bool m_seekStateValid{false};
 
 Q_SIGNALS:
     void addIndex(QPersistentModelIndex ix);

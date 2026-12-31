@@ -1,0 +1,53 @@
+{
+  "version": 1,
+  "templates": [
+    {
+      "id": "vertical-curto",
+      "label": "Vídeo curto vertical (Reels/Shorts/TikTok)",
+      "width": 1080,
+      "height": 1920,
+      "fps": 30,
+      "video_tracks": 3,
+      "audio_tracks": 2,
+      "loudness_lufs": -14,
+      "export_preset": "shorts-reels-tiktok-1080x1920",
+      "notes": "V1 cena, V2 títulos, V3 overlay; A1 voz, A2 música com ducking. Legenda fora da base da UI."
+    },
+    {
+      "id": "youtube-horizontal",
+      "label": "YouTube horizontal",
+      "width": 1920,
+      "height": 1080,
+      "fps": 30,
+      "video_tracks": 3,
+      "audio_tracks": 3,
+      "loudness_lufs": -14,
+      "export_preset": "youtube-1080p",
+      "notes": "V1 principal, V2 B-roll, V3 títulos; A1 voz, A2 música, A3 efeitos."
+    },
+    {
+      "id": "podcast-cortes",
+      "label": "Podcast: episódio + cortes verticais",
+      "width": 1920,
+      "height": 1080,
+      "fps": 25,
+      "video_tracks": 2,
+      "audio_tracks": 2,
+      "loudness_lufs": -16,
+      "export_preset": "audio-podcast-mp3",
+      "notes": "Sequência do episódio e sequências de corte 9:16 separadas; transcrição vira legenda e índice de trechos."
+    },
+    {
+      "id": "legenda-karaoke",
+      "label": "Legenda karaokê sobre vídeo existente",
+      "width": 1080,
+      "height": 1920,
+      "fps": 30,
+      "video_tracks": 1,
+      "audio_tracks": 1,
+      "loudness_lufs": -14,
+      "export_preset": "shorts-reels-tiktok-1080x1920",
+      "notes": "Transcrever, revisar cues, estilo grande com contorno; conferir safe-area antes de exportar."
+    }
+  ]
+}

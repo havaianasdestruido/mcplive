@@ -22,7 +22,9 @@ RectHelper::RectHelper(Monitor *monitor, std::shared_ptr<AssetParameterModel> mo
 bool RectHelper::connectMonitor(bool activate)
 {
     if (activate == m_active) {
-        return true;
+        // Caller refreshes all keyframe params when this returns true; reporting
+        // "changed" on every monitor seek doubled that work per frame.
+        return false;
     }
     m_active = activate;
     if (activate) {
@@ -36,6 +38,9 @@ bool RectHelper::connectMonitor(bool activate)
 
 void RectHelper::slotUpdateFromMonitorRect(const QRectF &rect)
 {
+    if (m_indexes.size() < 4) {
+        return;
+    }
     QSize frameSize = pCore->getCurrentFrameSize();
     double x = double(rect.x() + rect.width() / 2) / frameSize.width();
     double y = double(rect.y() + rect.height() / 2) / frameSize.height();

@@ -44,4 +44,6 @@ private:
     QLabel *m_label;
     QToolButton *m_tb;
     QString m_displayName;
+    QString m_cachedValue;
+    bool m_cacheValid{false};
 };

@@ -43,6 +43,7 @@ KeyframeCurveEditor::KeyframeCurveEditor(std::shared_ptr<KeyframeModelList> mode
 KeyframeCurveEditor::~KeyframeCurveEditor() = default;
 void KeyframeCurveEditor::slotOnFocus()
 {
+    m_curveCacheDirty = true;
     loadSplineFromModel();
     connect(m_model.get(), &KeyframeModelList::modelChanged, this, &KeyframeCurveEditor::slotModelChanged, Qt::UniqueConnection);
     connect(m_model.get(), &KeyframeModelList::modelDisplayChanged, this, &KeyframeCurveEditor::slotModelDisplayChanged);
@@ -59,6 +60,7 @@ void KeyframeCurveEditor::slotModelChanged()
         int offset = pCore->getItemIn(m_model->getOwnerId());
         Q_EMIT atKeyframe(m_model->hasKeyframe(m_position + offset), m_model->singleKeyframe());
     }
+    m_curveCacheDirty = true;
     loadSplineFromModel();
     update();
 }
@@ -71,13 +73,36 @@ void KeyframeCurveEditor::slotModelDisplayChanged()
 void KeyframeCurveEditor::slotSetPosition(int pos, bool isInRange)
 {
     if (!isInRange) {
-        m_position = -1;
-        update();
+        if (m_position != -1) {
+            m_position = -1;
+            update();
+        }
         return;
     }
     if (pos != m_position) {
+        const int oldPosition = m_position;
         m_position = pos;
-        update();
+        if (!isVisible() || m_duration <= 0) {
+            update();
+            return;
+        }
+        // Playback: only the playhead line (paintBackground) and possibly the
+        // keyframe point colour at the old/new position changed. Repaint just
+        // those columns instead of background + grid + full curve polyline +
+        // every keyframe point on every frame. Geometry mirrors
+        // paintBackground(): painter translated by (offsetX, offsetY),
+        // playhead at m_position * m_wWidth / m_duration.
+        int wWidth = width() - 1;
+        const int offsetX = int(1 / 8. * m_zoomLevel * wWidth);
+        wWidth -= 2 * offsetX;
+        const double scale = wWidth / double(qMax(1, m_duration));
+        for (int p : {oldPosition, m_position}) {
+            if (p < 0) {
+                continue;
+            }
+            const int x = offsetX + int(p * scale);
+            update(QRect(x - 5, 0, 11, height()));
+        }
     }
 }
 
@@ -101,61 +126,47 @@ void KeyframeCurveEditor::paintEvent(QPaintEvent *event)
      */
 
     BPoint point(m_curve.getPoint(0, m_wWidth, m_wHeight, true));
-    BPoint newPoint;
-    // QPolygonF handle = QPolygonF() << QPointF(0, -3) << QPointF(3, 0) << QPointF(0, 3) << QPointF(-3, 0);
-    QPointF firstPoint = getPointFromModel(offset, offset);
-    QPointF nextPoint;
     p.setPen(QPen(Qt::gray, 1, Qt::SolidLine));
     p.setBrush(QBrush(QColor(Qt::gray), Qt::SolidPattern));
-    for (int i = 1; i < m_wWidth; ++i) {
-        // TODO: re-enable handles after adding custom curve keyframe type in MLT
-        // if (i == m_currentPointIndex) {
-        // selected point: fill p and handles
-        // p.setBrush(QBrush(QColor(Qt::red), Qt::SolidPattern));
-
-        // connect p and handles with lines
-        // if (i != 0) {
-        //     p.drawLine(QLineF(point.h1.x(), point.h1.y(), point.p.x(), point.p.y()));
-        // }
-        // if (i != max) {
-        //     p.drawLine(QLineF(point.p.x(), point.p.y(), point.h2.x(), point.h2.y()));
-        // }
-        // }
-
-        // Draw normal interpolated curve in gray
-        nextPoint = getPointFromModel(i * m_duration / m_wWidth + offset, offset);
-        // p.drawLine(qMax(0, i - 1), firstPoint.y(), i, nextPoint.y());
-        p.drawLine(firstPoint.x(), firstPoint.y(), nextPoint.x(), nextPoint.y());
-        firstPoint = nextPoint;
-
-        // TODO: re-enable handles after adding custom curve keyframe type in MLT
-        // if (i != 0 && (i == m_currentPointIndex || m_showAllHandles)) {
-        //     p.drawConvexPolygon(handle.translated(point.h1.x(), point.h1.y()));
-        // }
-        // if (i != max && (i == m_currentPointIndex || m_showAllHandles)) {
-        //     p.drawConvexPolygon(handle.translated(point.h2.x(), point.h2.y()));
-        // }
-
-        // if (i == m_currentPointIndex) {
-        //     point = m_curve.getPoint(i, m_wWidth, m_wHeight, true);
-        //     p.setBrush(QBrush(Qt::NoBrush));
-        // }
+    if (m_curveCacheDirty || m_curveCacheWidth != m_wWidth || m_curveCacheHeight != m_wHeight || m_curveCacheDuration != m_duration ||
+        m_curveCacheOffset != offset) {
+        m_curveCache.clear();
+        m_curveCache.reserve(qMax(0, m_wWidth));
+        for (int i = 0; i < m_wWidth; ++i) {
+            m_curveCache.append(getPointFromModel(i * m_duration / m_wWidth + offset, offset));
+        }
+        m_curveCacheWidth = m_wWidth;
+        m_curveCacheHeight = m_wHeight;
+        m_curveCacheDuration = m_duration;
+        m_curveCacheOffset = offset;
+        m_curveCacheDirty = false;
     }
+    p.drawPolyline(m_curveCache);
 
     // Draw keyframe points separately
     double fps = pCore->getCurrentFps();
     // double normalizedOffset = offset / m_duration * m_wWidth;
     QMutexLocker lock(&m_curveMutex);
+    // Positions ascend with ix: stop at the right edge instead of walking
+    // (and issuing clipped drawEllipse/setBrush for) every keyframe of a
+    // long clip on each repaint. Brush only changes at the playhead point.
+    const QBrush redBrush(QColor(Qt::red), Qt::SolidPattern);
+    const QBrush darkRedBrush(QColor(Qt::darkRed), Qt::SolidPattern);
+    bool darkBrush = false;
+    p.setBrush(redBrush);
     for (int ix = 0; ix < m_model->count(); ix++) {
         int pos = m_model->getPosAtIndex(ix).frames(fps) - offset;
+        if (pos > m_duration) {
+            break;
+        }
         if (pos < 0 || ix >= m_curve.count()) {
             continue;
         }
         point = m_curve.getPoint(ix, m_wWidth, m_wHeight, true);
-        if (pos == m_position) {
-            p.setBrush(QBrush(QColor(Qt::darkRed), Qt::SolidPattern));
-        } else {
-            p.setBrush(QBrush(QColor(Qt::red), Qt::SolidPattern));
+        const bool dark = (pos == m_position);
+        if (dark != darkBrush) {
+            p.setBrush(dark ? darkRedBrush : redBrush);
+            darkBrush = dark;
         }
         p.drawEllipse(QRectF(pos * m_wWidth / m_duration - 3, point.p.y() - 3, 6, 6));
     }
@@ -167,7 +178,7 @@ const QPointF KeyframeCurveEditor::getPointFromModel(int framePos, int offset)
     if (m_rectindex == -1) {
         val = m_model->getInterpolatedValue(framePos, m_paramindex).toDouble();
     } else {
-        val = m_model->getInterpolatedValue(framePos, m_paramindex).toString().split(QLatin1Char(' ')).at(m_rectindex).toDouble();
+        val = m_model->getInterpolatedValue(framePos, m_paramindex).toString().section(QLatin1Char(' '), m_rectindex, m_rectindex).toDouble();
     }
     double normalizedx = (double)(framePos - offset) / m_duration * m_wWidth;
     double normalizedy = 0.5; // center the curve when all values are the same
@@ -494,22 +505,24 @@ bool KeyframeCurveEditor::isHandleDisabled(BPoint point)
 }
 void KeyframeCurveEditor::loadSplineFromModel()
 {
+    m_curveCacheDirty = true;
     auto curve = CubicBezierSpline(true);
     int keyframesCount = m_model->count();
     if (m_state != State_t::DRAG) {
         updateInterval();
     }
     int offset = pCore->getItemIn(m_model->getOwnerId());
+    const double fps = pCore->getCurrentFps();
     for (int i = 0; i < keyframesCount; i++) {
         GenTime pos = m_model->getPosAtIndex(i);
         double val;
         if (m_rectindex == -1) {
             val = m_model->getInterpolatedValue(pos, m_paramindex).toDouble();
         } else {
-            val = m_model->getInterpolatedValue(pos, m_paramindex).toString().split(QLatin1Char(' ')).at(m_rectindex).toDouble();
+            val = m_model->getInterpolatedValue(pos, m_paramindex).toString().section(QLatin1Char(' '), m_rectindex, m_rectindex).toDouble();
         }
         // if(m_model->selectedKeyframes().contains(i)) continue;
-        double normalizedx = double(pos.frames(pCore->getCurrentFps())) / (offset + m_duration);
+        double normalizedx = double(pos.frames(fps)) / (offset + m_duration);
         double normalizedy = 0.5; // center the curve when all values are the same
         if (!qFuzzyIsNull(m_interval)) {
             normalizedy = ((val - m_minVal) / m_interval) * (1 - 2 * m_paddingfactor) + m_paddingfactor;
@@ -596,6 +609,9 @@ void KeyframeCurveEditor::paintBackground(QPainter *p)
 
 void KeyframeCurveEditor::setDuration(int duration)
 {
+    if (m_duration == duration) {
+        return;
+    }
     m_duration = duration;
     loadSplineFromModel();
     update();
@@ -603,24 +619,33 @@ void KeyframeCurveEditor::setDuration(int duration)
 void KeyframeCurveEditor::updateInterval()
 {
     int offset = pCore->getItemIn(m_model->getOwnerId());
-    QList<double> val;
+    const double fps = pCore->getCurrentFps();
+    bool haveVal = false;
+    double minVal = 0;
+    double maxVal = 0;
     for (int i = 0; i < m_model->count(); i++) {
-        int pos = m_model->getPosAtIndex(i).frames(pCore->getCurrentFps());
+        int pos = m_model->getPosAtIndex(i).frames(fps);
         if (pos < offset) {
             continue;
         }
         if (pos > m_duration + offset) {
             break;
         }
-        if (m_rectindex >= 0) {
-            val.append(m_model->getInterpolatedValue(pos, m_paramindex).toString().split(QLatin1Char(' ')).at(m_rectindex).toDouble());
-        } else {
-            val.append(m_model->getInterpolatedValue(pos, m_paramindex).toDouble());
+        // section(): no QStringList allocation per keyframe sample.
+        const double v = (m_rectindex >= 0)
+                             ? m_model->getInterpolatedValue(pos, m_paramindex).toString().section(QLatin1Char(' '), m_rectindex, m_rectindex).toDouble()
+                             : m_model->getInterpolatedValue(pos, m_paramindex).toDouble();
+        if (!haveVal || v < minVal) {
+            minVal = v;
         }
+        if (!haveVal || v > maxVal) {
+            maxVal = v;
+        }
+        haveVal = true;
     }
-    if (!val.isEmpty()) {
-        m_minVal = *std::min_element(val.begin(), val.end());
-        m_maxVal = *std::max_element(val.begin(), val.end());
+    if (haveVal) {
+        m_minVal = minVal;
+        m_maxVal = maxVal;
         m_interval = qAbs(m_maxVal - m_minVal);
     }
 }

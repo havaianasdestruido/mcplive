@@ -68,6 +68,10 @@ public Q_SLOTS:
 
 private:
     QString m_lastProcessedAlgo;
+    QStringList m_cachedNames;
+    QStringList m_cachedValues;
+    QString m_cachedValue;
+    bool m_cacheValid{false};
     QMap<QString, QString> m_dependencyInfos;
     QMap<QString, QPair<QString,QStringList> >m_dependencyFiles;
     void checkDependencies(const QString &val);

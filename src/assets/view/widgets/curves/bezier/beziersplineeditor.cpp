@@ -11,6 +11,7 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
+#include <QVector>
 
 BezierSplineEditor::BezierSplineEditor(QWidget *parent)
     : AbstractCurveWidget(parent)
@@ -36,18 +37,20 @@ void BezierSplineEditor::paintEvent(QPaintEvent *event)
     if (max < 1) {
         return;
     }
-    BPoint point(m_curve.getPoint(0, m_wWidth, m_wHeight, true));
+    // Scale every point once; the old paint called getPoint() 3x per point
+    // (spline loop re-fetched both ends, then the handle loop again).
+    QVector<BPoint> scaled;
+    scaled.reserve(max + 1);
+    for (int i = 0; i <= max; ++i) {
+        scaled.append(m_curve.getPoint(i, m_wWidth, m_wHeight, true));
+    }
 
     /*
      * Spline
      */
-    BPoint next;
-
-    QPainterPath splinePath(QPointF(point.p.x(), point.p.y()));
+    QPainterPath splinePath(QPointF(scaled.at(0).p.x(), scaled.at(0).p.y()));
     for (int i = 0; i < max; ++i) {
-        point = m_curve.getPoint(i, m_wWidth, m_wHeight, true);
-        next = m_curve.getPoint(i + 1, m_wWidth, m_wHeight, true);
-        splinePath.cubicTo(point.h2, next.h1, next.p);
+        splinePath.cubicTo(scaled.at(i).h2, scaled.at(i + 1).h1, scaled.at(i + 1).p);
     }
     p.setPen(QPen(palette().text().color(), 1, Qt::SolidLine));
     p.drawPath(splinePath);
@@ -60,7 +63,7 @@ void BezierSplineEditor::paintEvent(QPaintEvent *event)
     QPolygonF handle = QPolygonF() << QPointF(0, -3) << QPointF(3, 0) << QPointF(0, 3) << QPointF(-3, 0);
 
     for (int i = 0; i <= max; ++i) {
-        point = m_curve.getPoint(i, m_wWidth, m_wHeight, true);
+        const BPoint &point = scaled.at(i);
 
         if (i == m_currentPointIndex) {
             // selected point: fill p and handles

@@ -5,7 +5,10 @@
 
 #pragma once
 
+#include <QCollator>
+#include <QHash>
 #include <QSortFilterProxyModel>
+#include <QString>
 #include <memory>
 
 /** @brief This class is used as a proxy model to filter an asset list based on given criterion (name, ...)
@@ -17,6 +20,7 @@ class AssetFilter : public QSortFilterProxyModel
 
 public:
     AssetFilter(QObject *parent = nullptr);
+    using QSortFilterProxyModel::invalidateFilter;
 
     /** @brief Manage the name filter
        @param enabled whether to enable this filter
@@ -62,4 +66,23 @@ protected:
     bool m_name_enabled{false};
     bool m_includeListEnabled{false};
     QString m_name_value;
+    /** @brief m_name_value after normalizeText(), computed once per pattern
+     * change instead of once per item per keystroke. */
+    QString m_name_pattern;
+    /** @brief Reused collator: QString::localeAwareCompare() builds one on
+     * every comparison, which dominates sort(0) on a few hundred assets. */
+    mutable QCollator m_collator;
+    /** @brief Cache of normalized (name, id) per TreeItem id, validated
+     * against the raw strings so a reused id can never serve stale text.
+     * filterName() runs for every asset on every search keystroke (twice:
+     * once via the category recursion, once for the row itself), and Unicode
+     * normalization was the bulk of that cost. */
+    struct NormalizedAsset
+    {
+        QString rawName;
+        QString rawId;
+        QString name;
+        QString id;
+    };
+    mutable QHash<int, NormalizedAsset> m_normalizedCache;
 };

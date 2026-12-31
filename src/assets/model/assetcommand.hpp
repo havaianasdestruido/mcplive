@@ -7,7 +7,6 @@
 
 #include "assetparametermodel.hpp"
 #include <QPersistentModelIndex>
-#include <QTime>
 #include <QUndoCommand>
 
 /** @class AssetCommand
@@ -31,7 +30,7 @@ private:
     QString m_name;
     QString m_oldValue;
     bool m_updateView;
-    QTime m_stamp;
+    qint64 m_stamp; // monotonic ms, see undoNowMs()
 };
 
 /** @class AssetMultiCommand
@@ -52,10 +51,13 @@ private:
     std::shared_ptr<AssetParameterModel> m_model;
     QList<QModelIndex> m_indexes;
     QStringList m_values;
-    QString m_name;
+    // Parameter names cached at construction: undo()/redo() used to call
+    // m_model->data(ix, NameRole).toString() per index per execution (virtual
+    // model call + QVariant + QString copy), on every merged slider tick.
+    QStringList m_names;
     QStringList m_oldValues;
     bool m_updateView;
-    QTime m_stamp;
+    qint64 m_stamp; // monotonic ms, see undoNowMs()
 };
 
 /** @class AssetKeyframeCommand
@@ -77,7 +79,7 @@ private:
     QMap<QPersistentModelIndex, std::pair<QVariant, QVariant>> m_indexedValues;
     GenTime m_pos;
     bool m_updateView;
-    QTime m_stamp;
+    qint64 m_stamp; // monotonic ms, see undoNowMs()
 };
 
 /** @class AssetMultiKeyframeCommand
@@ -100,7 +102,7 @@ private:
     QStringList m_values;
     QStringList m_oldValues;
     GenTime m_pos;
-    QTime m_stamp;
+    qint64 m_stamp; // monotonic ms, see undoNowMs()
 };
 
 /** @class AssetUpdateCommand

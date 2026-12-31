@@ -7,12 +7,12 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 
 Status: **recipe only, NOT proven.** No Windows build of this fork has been
 produced or tested by the mcplive project yet. Everything below is derived
-from how upstream Kdenlive packages for Windows plus a source audit of the
+from how upstream MCPLive packages for Windows plus a source audit of the
 MCP code paths; treat the first real build as a bring-up task.
 
 ## How upstream packages
 
-Upstream Kdenlive ships Windows builds produced by KDE Craft
+Upstream MCPLive ships Windows builds produced by KDE Craft
 (`.craft.ini` in the repo root; the MSVC blueprint enables
 `kde/kdemultimedia/kdenlive.packageAppx=True`, i.e. an MSIX/AppX package,
 and Craft also produces the classic NSIS installer). There is also
