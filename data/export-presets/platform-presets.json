@@ -1,0 +1,151 @@
+{
+  "version": 1,
+  "note": "Presets de plataforma propostos (Fase 20). Valores-alvo de entrega; conferir limites atuais de cada plataforma antes de publicar. params seguem a whitelist do render MCP (sem target=).",
+  "presets": [
+    {
+      "id": "youtube-1080p",
+      "platform": "YouTube",
+      "label": "YouTube 1080p",
+      "width": 1920,
+      "height": 1080,
+      "fps": "project",
+      "container": "mp4",
+      "params": {
+        "vcodec": "libx264",
+        "crf": 18,
+        "preset": "slow",
+        "acodec": "aac",
+        "ab": "192k",
+        "movflags": "+faststart"
+      },
+      "loudness_lufs": -14,
+      "safe_area": "evitar texto nas bordas; cards finais no canto inferior direito"
+    },
+    {
+      "id": "youtube-4k",
+      "platform": "YouTube",
+      "label": "YouTube 4K",
+      "width": 3840,
+      "height": 2160,
+      "fps": "project",
+      "container": "mp4",
+      "params": {
+        "vcodec": "libx264",
+        "crf": 18,
+        "preset": "slow",
+        "acodec": "aac",
+        "ab": "256k",
+        "movflags": "+faststart"
+      },
+      "loudness_lufs": -14,
+      "safe_area": "idem 1080p"
+    },
+    {
+      "id": "shorts-reels-tiktok-1080x1920",
+      "platform": "YouTube Shorts / Instagram Reels / TikTok",
+      "label": "Vertical 9:16",
+      "width": 1080,
+      "height": 1920,
+      "fps": "project",
+      "container": "mp4",
+      "params": {
+        "vcodec": "libx264",
+        "crf": 19,
+        "preset": "medium",
+        "acodec": "aac",
+        "ab": "160k",
+        "movflags": "+faststart"
+      },
+      "loudness_lufs": -14,
+      "safe_area": "manter rosto/legenda fora do topo (~15%) e da base (~25%, UI da plataforma)"
+    },
+    {
+      "id": "square-1080",
+      "platform": "Instagram feed",
+      "label": "Quadrado 1:1",
+      "width": 1080,
+      "height": 1080,
+      "fps": "project",
+      "container": "mp4",
+      "params": {
+        "vcodec": "libx264",
+        "crf": 19,
+        "preset": "medium",
+        "acodec": "aac",
+        "ab": "160k",
+        "movflags": "+faststart"
+      },
+      "loudness_lufs": -14,
+      "safe_area": "legenda centralizada, longe das bordas"
+    },
+    {
+      "id": "portrait-4x5",
+      "platform": "Instagram feed",
+      "label": "Retrato 4:5",
+      "width": 1080,
+      "height": 1350,
+      "fps": "project",
+      "container": "mp4",
+      "params": {
+        "vcodec": "libx264",
+        "crf": 19,
+        "preset": "medium",
+        "acodec": "aac",
+        "ab": "160k",
+        "movflags": "+faststart"
+      },
+      "loudness_lufs": -14,
+      "safe_area": "idem quadrado"
+    },
+    {
+      "id": "x-1080p",
+      "platform": "X",
+      "label": "X 1080p",
+      "width": 1920,
+      "height": 1080,
+      "fps": "project",
+      "container": "mp4",
+      "params": {
+        "vcodec": "libx264",
+        "crf": 20,
+        "preset": "medium",
+        "acodec": "aac",
+        "ab": "160k",
+        "movflags": "+faststart"
+      },
+      "loudness_lufs": -14,
+      "safe_area": "legenda embutida recomendada (autoplay mudo)"
+    },
+    {
+      "id": "archive-prores",
+      "platform": "Arquivo/master",
+      "label": "Master ProRes",
+      "width": "project",
+      "height": "project",
+      "fps": "project",
+      "container": "mov",
+      "params": {
+        "vcodec": "prores_ks",
+        "vprofile": 3,
+        "acodec": "pcm_s16le"
+      },
+      "loudness_lufs": null,
+      "safe_area": "sem reframe; master para reedição"
+    },
+    {
+      "id": "audio-podcast-mp3",
+      "platform": "Podcast",
+      "label": "Áudio MP3",
+      "width": null,
+      "height": null,
+      "fps": null,
+      "container": "mp3",
+      "params": {
+        "acodec": "libmp3lame",
+        "ab": "192k"
+      },
+      "loudness_lufs": -16,
+      "safe_area": "só áudio"
+    }
+  ]
+}

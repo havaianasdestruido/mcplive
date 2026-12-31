@@ -21,11 +21,13 @@
     </parameter>
     <parameter type="list" name="shape" default="sine" paramlist="sine;triangle">
         <name>Shape</name>
+        <paramlistdisplay>Sine,Triangle</paramlistdisplay>
     </parameter>
     <parameter type="constant" name="phase" max="100" min="0" default="25" suffix="%">
         <name>Phase</name>
     </parameter>
     <parameter type="list" name="interp" default="linear" paramlist="linear;quadratic">
         <name>Interpolation</name>
+        <paramlistdisplay>Linear,Quadratic</paramlistdisplay>
     </parameter>
 </effect>

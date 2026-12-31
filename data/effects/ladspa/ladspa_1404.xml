@@ -5,7 +5,7 @@
    <description><![CDATA[Crossover Distortion (LADSPA 1404)<br>
    This is a simulation of the distortion that happens in class B and AB power amps when the signal crosses 0.]]></description>
    <author>Steve Harris (http://www.ladspa.org)</author>
-   <parameter name="0" type="constant" decimals="3" default="0.000" max="0.100" min="0.000" suffix="dB">
+   <parameter name="0" type="constant" decimals="3" default="0.000" max="0.100" min="0.000">
       <name>Crossover Amplitude</name>
       <comment><![CDATA[Controls the point at which the output signal becomes linear]]></comment>
    </parameter>

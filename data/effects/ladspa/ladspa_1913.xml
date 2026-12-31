@@ -20,11 +20,6 @@
       <comment><![CDATA[The time taken for the<br>
       limiters attenuation to return to 0 dB]]></comment>
    </parameter>
-   <parameter name="3" type="constant" decimals="1" default="0.0" max="70.0" min="0.0" suffix="dB">
-      <name>Attenuation</name>
-      <comment><![CDATA[The current attenuation<br>
-      of the signal coming out of the delay buffer]]></comment>
-   </parameter>
    <parameter type="constant" name="wetness" max="100" min="0" default="1" factor="100" decimals="0">
       <name><![CDATA[Dry/Wet]]></name>
    </parameter>

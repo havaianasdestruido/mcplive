@@ -47,7 +47,6 @@ frei0r.subtract
 frei0r.uvmap
 frei0r.value
 luma
-matte
 mix
 qtblend
 slide

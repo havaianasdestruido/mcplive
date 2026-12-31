@@ -3,6 +3,14 @@
 
 ecm_install_icons(ICONS
   sc-apps-kdenlive.svg
+  16-apps-mcplive.png
+  22-apps-mcplive.png
+  32-apps-mcplive.png
+  48-apps-mcplive.png
+  64-apps-mcplive.png
+  128-apps-mcplive.png
+  256-apps-mcplive.png
+  512-apps-mcplive.png
   16-apps-kdenlive.png
   22-apps-kdenlive.png
   32-apps-kdenlive.png

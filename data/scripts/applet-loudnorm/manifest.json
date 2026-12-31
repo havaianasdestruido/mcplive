@@ -1,0 +1,146 @@
+{
+  "api": {
+    "min": "1.0"
+  },
+  "capabilities": {
+    "destructive": true,
+    "mcp_expose": true,
+    "mutates_project": false,
+    "requires_project": false,
+    "requires_selection": false,
+    "supports_dry_run": true,
+    "undoable": false
+  },
+  "category": "utilidades",
+  "dependencies": {
+    "models": [],
+    "python_packages": [],
+    "system_tools": [
+      {
+        "name": "ffmpeg"
+      },
+      {
+        "name": "ffprobe"
+      }
+    ]
+  },
+  "description": {
+    "en": "Normalize loudness with FFmpeg loudnorm in two passes (measure, then linear render when possible). No AI.",
+    "pt-BR": "Normaliza o loudness com o filtro loudnorm do FFmpeg em duas passadas (mede, depois renderiza linear quando dá). Sem IA."
+  },
+  "documentation": "README.md",
+  "entrypoint": {
+    "file": "applet_loudnorm.py",
+    "function": "run"
+  },
+  "id": "org.mcplive.applet-loudnorm",
+  "license": "GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL",
+  "name": {
+    "en": "Normalize audio (loudnorm)",
+    "pt-BR": "Normalizar áudio (loudnorm)"
+  },
+  "parameters": [
+    {
+      "description": {
+        "pt-BR": "Áudio ou vídeo com áudio (seletor nativo no modo interativo)."
+      },
+      "file_filter": "*.mp4 *.mkv *.mov *.mp3 *.wav *.flac *.m4a *.ogg *.opus",
+      "id": "input_file",
+      "label": {
+        "pt-BR": "Arquivo de entrada"
+      },
+      "required": true,
+      "type": "file"
+    },
+    {
+      "default": ".",
+      "description": {
+        "pt-BR": "Pasta que recebe <nome>_loudnorm.<ext>."
+      },
+      "id": "output_dir",
+      "label": {
+        "pt-BR": "Pasta de saída"
+      },
+      "type": "directory"
+    },
+    {
+      "default": -14.0,
+      "description": {
+        "pt-BR": "-14 YouTube/Reels/TikTok, -16 podcast, -23 broadcast."
+      },
+      "id": "target_lufs",
+      "label": {
+        "pt-BR": "Loudness alvo (LUFS)"
+      },
+      "max": -5.0,
+      "min": -70.0,
+      "type": "number"
+    },
+    {
+      "default": -1.0,
+      "description": {
+        "pt-BR": "Pico máximo permitido na saída."
+      },
+      "id": "true_peak",
+      "label": {
+        "pt-BR": "Teto de true peak (dBTP)"
+      },
+      "max": 0.0,
+      "min": -9.0,
+      "type": "number"
+    },
+    {
+      "default": 11.0,
+      "description": {
+        "pt-BR": "LRA passado ao loudnorm."
+      },
+      "id": "lra",
+      "label": {
+        "pt-BR": "Faixa de loudness alvo (LU)"
+      },
+      "max": 50.0,
+      "min": 1.0,
+      "type": "number"
+    },
+    {
+      "default": true,
+      "description": {
+        "pt-BR": "Se a entrada tem vídeo, copia a imagem e só normaliza o áudio."
+      },
+      "id": "keep_video",
+      "label": {
+        "pt-BR": "Manter o vídeo (cópia)"
+      },
+      "type": "boolean"
+    },
+    {
+      "default": false,
+      "description": {
+        "pt-BR": "Sem isto, o applet recusa se a saída já existir."
+      },
+      "id": "overwrite",
+      "label": {
+        "pt-BR": "Sobrescrever saída existente"
+      },
+      "type": "boolean"
+    }
+  ],
+  "permissions": [
+    "filesystem.read",
+    "filesystem.write",
+    "subprocess"
+  ],
+  "runtime": {
+    "cancellable": true,
+    "python_min": "3.10",
+    "timeout_seconds": 1800
+  },
+  "schema_version": 1,
+  "tags": [
+    "applet",
+    "utilidades",
+    "sem-ia",
+    "ffmpeg"
+  ],
+  "version": "1.0.0"
+}

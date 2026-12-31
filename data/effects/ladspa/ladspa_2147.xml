@@ -5,7 +5,7 @@
    <description><![CDATA[TAP DeEsser (LADSPA 2147)<br>
    Used for attenuating higher pitched frequencies in vocals such as those found in 'ess', 'shh' and 'chh' sounds.]]></description>
    <author>http://www.ladspa.org</author>
-   <parameter name="0" type="constant" decimals="12" default="0.0" max="10.0" min="-50.0" suffix="dB">
+   <parameter name="0" type="constant" decimals="1" default="0.0" max="10.0" min="-50.0" suffix="dB">
       <name>Threshold Level</name>
    </parameter>
    <parameter name="1" type="constant" decimals="0" default="5500" max="16000" min="2000" suffix="Hz">

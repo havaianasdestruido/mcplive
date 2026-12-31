@@ -9,7 +9,7 @@
       <name>Bit Depth</name>
       <comment><![CDATA[The bit depth that the signal will be reduced to]]></comment>
    </parameter>
-   <parameter name="1" type="constant" decimals="0" default="480000" max="480000" min="48.000004" suffix="Hz">
+   <parameter name="1" type="constant" decimals="0" default="48000" max="48000" min="48" suffix="Hz">
       <name>Sample Rate</name>
       <comment><![CDATA[The sample rate that the signal will be resampled at]]></comment>
    </parameter>

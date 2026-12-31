@@ -2,7 +2,7 @@
 <!DOCTYPE kpartgui>
 <effect xmlns="https://www.kdenlive.org" tag="ladspa.2151" library="tap_eqbw.so" id="ladspa.2151" ladspaid="2151" type="audio">
     <name>TAP Equalizer/BW</name>
-    <description><![CDATA[TAP Equalizer (LADSPA (2151)<br>
+    <description><![CDATA[TAP Equalizer (LADSPA 2151)<br>
     8-band equalizer with adjustable band center frequencies and bandwidth.]]></description>
     <author>http://www.ladspa.org</author>
     <parameter type="constant" name="8" max="280" min="40" default="100" decimals="1" suffix="Hz">
@@ -27,7 +27,7 @@
        <name><![CDATA[<u><b>Band 3</b></u> Freq]]></name>
     </parameter>
     <parameter type="constant" name="2" max="20" min="-50" default="0" decimals="1" suffix="dB">
-       <name><![CDATA[<Gain]]></name>
+       <name><![CDATA[Gain]]></name>
     </parameter>
     <parameter type="constant" name="18" max="5.0" min="0.1" default="1" decimals="1" suffix="oct">
        <name><![CDATA[BW]]></name>

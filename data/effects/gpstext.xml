@@ -70,7 +70,7 @@
         <name>Weight</name>
         <comment><![CDATA[The weight of the font.]]></comment>
     </parameter>
-    <parameter type="list" name="style" paramlist="normal;italic" default="0">
+    <parameter type="list" name="style" paramlist="normal;italic" default="normal">
         <name>Style</name>
         <comment><![CDATA[The style of the font.]]></comment>
         <paramlistdisplay>Normal,Italic</paramlistdisplay>

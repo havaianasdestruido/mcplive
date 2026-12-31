@@ -15,17 +15,17 @@
       <comment><![CDATA[The rotational speed of the platter]]></comment>
       <paramlistdisplay>33 1/3,45,78</paramlistdisplay>
    </parameter>
-   <parameter type="constant" name="2" min="0" max="1" decimals="2">
+   <parameter type="constant" name="2" min="0" max="1" decimals="2" default="0">
       <name>Surface Warping</name>
       <comment><![CDATA[The degree of variation in<br>
       height of the record surfaced]]></comment>
    </parameter>
-   <parameter type="constant" name="3" min="0" max="1" decimals="2">
+   <parameter type="constant" name="3" min="0" max="1" decimals="2" default="0">
       <name>Crackle</name>
       <comment><![CDATA[The number of scratches on<br>
       the record surface]]></comment>
    </parameter>
-   <parameter type="constant" name="4" min="0" max="1" decimals="2">
+   <parameter type="constant" name="4" min="0" max="1" decimals="2" default="0">
       <name>Wear</name>
       <comment><![CDATA[The amount of wear on the grooves]]></comment>
    </parameter>

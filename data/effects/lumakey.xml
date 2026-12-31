@@ -13,7 +13,7 @@
    <parameter name="slope" type="constant" max="128" min="0" default="0">
       <name>Slope</name>
       <comment><![CDATA[This defines the width of the<br>
-      transition from prelevel to postlevel luma value. Start point of transition in opacity value is threshold - slope and end point is thresholt + slope, values are forced in range 0 - 255.]]></comment>
+      transition from prelevel to postlevel luma value. Start point of transition in opacity value is threshold - slope and end point is threshold + slope, values are forced in range 0 - 255.]]></comment>
    </parameter>
    <parameter name="prelevel" type="constant" max="255" min="0" default="0">
       <name>Pre-Threshold Luma Level</name>

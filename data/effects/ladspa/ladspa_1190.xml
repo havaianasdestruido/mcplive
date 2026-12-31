@@ -8,7 +8,7 @@
       <name>Band Separation</name>
       <comment><![CDATA[Controls the distance between the filters peaks]]></comment>
    </parameter>
-   <parameter decimals="2" default="0.00" max="0.99" min="-0.99" name="1" type="constant" suffix="dB">
+   <parameter decimals="2" default="0.00" max="0.99" min="-0.99" name="1" type="constant">
       <name>Feedback</name>
       <comment><![CDATA[Feedback level, increases the distinctive wooshy phaser sound.]]></comment>
    </parameter>

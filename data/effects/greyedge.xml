@@ -1,7 +1,7 @@
 <?xml version="1.0"?>
 <!DOCTYPE kpartgui>
 <effect xmlns="https://www.kdenlive.org" tag="avfilter.greyedge" id="avfilter.greyedge">
-    <name context="Greyscale Effect Name">Grey Edge</name>
+    <name context="Grey Edge Effect Name">Grey Edge</name>
     <description>A color constancy filter that applies color correction based on the grayworld assumption</description>
     <author>libavfilter</author>
     <parameter type="animated" name="av.difford" min="0" max="2" default="1" factor="1" decimals="0" suffix="">

@@ -12,7 +12,7 @@
         <name>Shakiness</name>
         <comment>How shaky is the Video</comment>
     </parameter>
-    <parameter type="constant" name="stepsize" default="6" max="100" min="0">
+    <parameter type="constant" name="stepsize" default="6" max="100" min="1">
         <name>Stepsize</name>
         <comment>Stepsize of Detection process minimum around</comment>
     </parameter>
@@ -32,7 +32,7 @@
         <name>Max angle</name>
         <comment>Max angle to rotate (in rad)</comment>
     </parameter>
-    <parameter type="bool" name="crop" default="0" max="0" min="1">
+    <parameter type="bool" name="crop" default="0" max="1" min="0">
         <name>Crop</name>
         <comment>Disabled = keep border, enabled = black background</comment>
     </parameter>
@@ -61,5 +61,5 @@
         <comment>Reference frame</comment>
     </parameter>
     <parameter type="fixed" name="reload" default="1" max="1" min="1"/>
-    <parameter type="fixed" name="analyse" default="0" max="0" min="0"/>
+    <parameter type="fixed" name="analyze" default="1" max="1" min="1"/>
 </effect>

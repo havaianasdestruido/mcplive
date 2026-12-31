@@ -10,7 +10,7 @@
       <comment><![CDATA[This is the offset from<br>
       the input time that the detune delay moves around]]></comment>
    </parameter>
-   <parameter name="1" type="constant" decimals="0" default="20" max="100" min="00" suffix="ms">
+   <parameter name="1" type="constant" decimals="1" default="2.5" max="10" min="0" suffix="ms">
       <name>Max Slowdown</name>
       <comment><![CDATA[This is the maximum<br>
       delay that will be applied to the delayed signal, relative to the dry signal.]]></comment>

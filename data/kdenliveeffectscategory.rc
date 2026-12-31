@@ -86,7 +86,7 @@
 <text>Noise Reduction and Audio Restoration</text>
 </group>
 
-<group list="panner,audiomap,channelswap,mono,channelcopy,channelswap,swapchannels,audiobalance,audiopan">
+<group list="panner,audiomap,channelswap,mono,channelcopy,swapchannels,audiobalance,audiopan">
 <text>Channels</text>
 </group>
           

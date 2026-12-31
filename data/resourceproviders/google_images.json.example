@@ -1,0 +1,72 @@
+{
+    "_comment": [
+        "EXEMPLO NAO INSTALADO (Fase 17, a05-google). Nao adicionar ao CMakeLists.",
+        "A Custom Search JSON API fechou para novos clientes em 20/01/2026 e",
+        "desliga em 01/01/2027. So faria sentido como legado BYOK de cliente",
+        "existente, com trava dura de sunset, rights restritivo e safe=active.",
+        "Os placeholders %google_api_key% e %google_cx% NAO existem no",
+        "ProviderModel atual: sem plumbing BYOK (chave fora do .kdenlive e de",
+        "log) e paginacao num<=10/start, este arquivo nao deve virar provider.",
+        "Resultado de busca nao concede licenca: conferir na pagina de origem",
+        "(image.contextLink) e registrar proveniencia antes de importar."
+    ],
+    "name": "Google Images (legado BYOK, exemplo)",
+    "homepage": "https://developers.google.com/custom-search",
+    "type": "image",
+    "integration": "example-only",
+    "clientkey": "%google_api_key%",
+    "api": {
+        "root": "https://customsearch.googleapis.com",
+        "search": {
+            "req": {
+                "path": "/customsearch/v1",
+                "method": "GET",
+                "params": [
+                    {
+                        "key": "key",
+                        "value": "%google_api_key%"
+                    },
+                    {
+                        "key": "cx",
+                        "value": "%google_cx%"
+                    },
+                    {
+                        "key": "q",
+                        "value": "%query%"
+                    },
+                    {
+                        "key": "searchType",
+                        "value": "image"
+                    },
+                    {
+                        "key": "num",
+                        "value": "10"
+                    },
+                    {
+                        "key": "rights",
+                        "value": "cc_publicdomain"
+                    },
+                    {
+                        "key": "safe",
+                        "value": "active"
+                    },
+                    {
+                        "key": "imgSize",
+                        "value": "large"
+                    }
+                ]
+            },
+            "res": {
+                "format": "json",
+                "resultCount": "searchInformation.totalResults",
+                "list": "items",
+                "id": "link",
+                "url": "image.contextLink",
+                "downloadUrl": "link",
+                "imageUrl": "image.thumbnailLink",
+                "width": "image.width",
+                "height": "image.height"
+            }
+        }
+    }
+}

@@ -3,7 +3,18 @@
     "homepage": "https://pixabay.com/",
     "type": "video",
     "integration": "buildin",
-    "clientkey":"%pixabay_apikey%",
+    "providerId": "pixabay",
+    "licenseName": "Pixabay Content License",
+    "attribution": "appreciated",
+    "cacheTtlSeconds": 86400,
+    "byok": {
+        "id": "pixabay",
+        "env": "MCPLIVE_PIXABAY_API_KEY",
+        "configKey": "pixabay_api_key",
+        "required": true,
+        "signupUrl": "https://pixabay.com/api/docs/"
+    },
+    "attributionHtml": "Videos from Pixabay",
     "api": {
         "root": "https://pixabay.com/api",
         "search": {
@@ -14,6 +25,7 @@
                     { "key": "per_page", "value": "%perpage%" },
                     { "key": "page", "value": "%pagenum%" },
                     { "key": "q", "value": "%query%" },
+                    { "key": "safesearch", "value": "true" },
                     { "key": "key", "value": "%clientkey%" }
                 ]
             },
@@ -22,11 +34,14 @@
                 "resultCount":"total",
                 "list":"hits",
                 "id":"id",
+                "name":"tags",
+                "description":"tags",
                 "url":"pageURL",
                 "licenseUrl":"$https://pixabay.com/service/license/",
                 "author": "user",
                 "authorUrl": "$https://pixabay.com/users/{user}-{user_id}/",
                 "width": "width",
+                "duration": "duration",
                 "height": "height",
                 "downloadUrls": { "key": "videos", "isObject":true, "url":"url", "name":"${&} {width}x{height}"},
                 "imageUrl": "videos.tiny.thumbnail"

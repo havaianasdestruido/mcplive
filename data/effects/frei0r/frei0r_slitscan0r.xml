@@ -5,7 +5,7 @@
     <description><![CDATA[Slit Scan filter with Scan and Stargate modes.<br>
     Every frame contributes only the pixels under a thin slit, and the slits of consecutive frames are laid side by side, so one axis of the image becomes time.]]></description>
     <author>phoebus-84</author>
-    <parameter type="list" name="0" paramlist="0;1">
+    <parameter type="list" name="0" default="0" paramlist="0;1">
         <name>Mode</name>
         <comment><![CDATA[Scan or Stargate]]></comment>
         <paramlistdisplay>Scan,Stargate</paramlistdisplay>

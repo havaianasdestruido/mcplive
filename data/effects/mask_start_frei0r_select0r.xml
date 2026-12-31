@@ -7,7 +7,7 @@
     <parameter type="fixed" name="filter" value="frei0r.select0r">
         <name>Filter</name>
     </parameter>
-    <parameter type="color" name="filter.Color to select">
+    <parameter type="color" name="filter.Color to select" default="0x00ff00ff">
         <name>Color to select</name>
     </parameter>
     <parameter type="bool" name="filter.Invert selection" default="0">
@@ -37,7 +37,7 @@
     <parameter type="animated" name="filter.Slope" default="0" min="0" max="1000" factor="1000">
         <name>Soften</name>
     </parameter>
-    <parameter type="list" name="filter.Operation" default="0.0" paramlist="0;0.3;0.5;0.7;1">
+    <parameter type="list" name="filter.Operation" default="0" paramlist="0;0.3;0.5;0.7;1">
         <name>Operation</name>
         <paramlistdisplay>Write on clear,Max,Min,Add,Subtract</paramlistdisplay>
     </parameter>

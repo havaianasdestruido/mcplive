@@ -1,0 +1,30 @@
+<?xml version="1.0"?>
+<!DOCTYPE kpartgui>
+<!-- MCPLive-only effect (Fase 24). Behaviour modelled on observing the
+     CapCut motion-blur controls (Blur / Blend / Direction / Speed):
+     temporal frame averaging so moving edges streak and a still frame
+     stays clean. No proprietary code or assets. Implemented on top of
+     FFmpeg's tmix via MLT avfilter; shutter angle is stored as project
+     metadata and mapped to the sample count by the UI/applets
+     (samples ~= round(shutter/360 * speed) + 1). -->
+<effect xmlns="https://www.kdenlive.org" tag="avfilter.tmix" id="mcplive.motionblur">
+    <name>Motion Blur (MCPLive)</name>
+    <description><![CDATA[Temporal motion blur: averages successive frames so fast movement streaks like a real shutter, while still frames stay sharp. MCPLive-only effect — projects using it are marked with document version 1.2 and are rejected by upstream Kdenlive.]]></description>
+    <author>MCPLive contributors</author>
+    <parameter type="constant" name="av.frames" default="4" min="1" max="16" factor="1" suffix="samples">
+        <name>Samples</name>
+        <comment>Number of successive frames averaged. 1 = no blur. More samples = longer streaks.</comment>
+    </parameter>
+    <parameter type="constant" name="av.weights" default="1 1 1 1">
+        <name>Weights</name>
+        <comment>Per-sample weights (direction/blend): rising weights trail behind the movement, falling weights lead it, equal weights blur both ways.</comment>
+    </parameter>
+    <parameter type="constant" name="mcplive:shutter" default="180" min="0" max="360" suffix="°">
+        <name>Shutter angle</name>
+        <comment>Virtual shutter angle in degrees (180 = classic film look). Stored in the project; samples are derived from it.</comment>
+    </parameter>
+    <parameter type="constant" name="mcplive:blend" default="50" min="0" max="100" suffix="%">
+        <name>Blend</name>
+        <comment>How strongly the averaged frames blend with the sharp frame.</comment>
+    </parameter>
+</effect>

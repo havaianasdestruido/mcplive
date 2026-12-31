@@ -3,7 +3,7 @@
 <effect xmlns="https://www.kdenlive.org" tag="frei0r.normaliz0r" id="frei0r.normaliz0r">
     <name context="Levels Effect Name">Normaliz0r</name>
     <description>Normalize (aka histogram stretch, contrast stretch)</description>
-    <author>Chungzuwalla (chungzuwalla@rling.com)n</author>
+    <author>Chungzuwalla (chungzuwalla@rling.com)</author>
     <parameter type="color" name="BlackPt" default="0x000000ff">
         <name>Black point</name>
         <comment>Output color to which darkest input color is mapped (default black)</comment>

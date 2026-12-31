@@ -1,0 +1,210 @@
+{
+  "api": {
+    "min": "1.0"
+  },
+  "capabilities": {
+    "destructive": true,
+    "mcp_expose": true,
+    "mutates_project": false,
+    "requires_project": false,
+    "requires_selection": false,
+    "supports_dry_run": true,
+    "undoable": false
+  },
+  "category": "utilidades",
+  "dependencies": {
+    "models": [],
+    "python_packages": [],
+    "system_tools": [
+      {
+        "name": "ffmpeg"
+      },
+      {
+        "name": "ffprobe"
+      }
+    ]
+  },
+  "description": {
+    "en": "Extract the audio track into an audio-only file. No AI.",
+    "pt-BR": "Extrai a trilha de áudio de um vídeo/áudio para um arquivo só de áudio. Sem IA."
+  },
+  "documentation": "README.md",
+  "entrypoint": {
+    "file": "applet_extract_audio.py",
+    "function": "run"
+  },
+  "id": "org.mcplive.applet-extract-audio",
+  "license": "GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL",
+  "name": {
+    "en": "Extract audio",
+    "pt-BR": "Extrair áudio"
+  },
+  "parameters": [
+    {
+      "description": {
+        "pt-BR": "Vídeo ou áudio de entrada (seletor nativo no modo interativo)."
+      },
+      "file_filter": "*.mp4 *.mkv *.mov *.webm *.avi *.mp3 *.wav",
+      "id": "input_file",
+      "label": {
+        "pt-BR": "Arquivo de entrada"
+      },
+      "required": true,
+      "type": "file"
+    },
+    {
+      "default": ".",
+      "description": {
+        "pt-BR": "Pasta que recebe <nome>.<formato>."
+      },
+      "id": "output_dir",
+      "label": {
+        "pt-BR": "Pasta de saída"
+      },
+      "type": "directory"
+    },
+    {
+      "default": "mp3",
+      "description": {
+        "pt-BR": "wav/flac são sem perda; os demais usam o bitrate."
+      },
+      "id": "format",
+      "label": {
+        "pt-BR": "Formato de saída"
+      },
+      "options": [
+        {
+          "label": {
+            "pt-BR": "mp3"
+          },
+          "value": "mp3"
+        },
+        {
+          "label": {
+            "pt-BR": "m4a"
+          },
+          "value": "m4a"
+        },
+        {
+          "label": {
+            "pt-BR": "wav"
+          },
+          "value": "wav"
+        },
+        {
+          "label": {
+            "pt-BR": "flac"
+          },
+          "value": "flac"
+        },
+        {
+          "label": {
+            "pt-BR": "ogg"
+          },
+          "value": "ogg"
+        },
+        {
+          "label": {
+            "pt-BR": "opus"
+          },
+          "value": "opus"
+        }
+      ],
+      "type": "enum"
+    },
+    {
+      "default": 192,
+      "description": {
+        "pt-BR": "Só para formatos com perda."
+      },
+      "id": "bitrate_kbps",
+      "label": {
+        "pt-BR": "Bitrate (kbps)"
+      },
+      "max": 320,
+      "min": 32,
+      "type": "integer"
+    },
+    {
+      "default": 0,
+      "description": {
+        "pt-BR": "0 mantém a da entrada."
+      },
+      "id": "sample_rate",
+      "label": {
+        "pt-BR": "Taxa de amostragem (Hz, 0 = manter)"
+      },
+      "max": 192000,
+      "min": 0,
+      "type": "integer"
+    },
+    {
+      "default": 0,
+      "description": {
+        "pt-BR": "1 = mono, 2 = estéreo, 0 mantém."
+      },
+      "id": "channels",
+      "label": {
+        "pt-BR": "Canais (0 = manter)"
+      },
+      "max": 8,
+      "min": 0,
+      "type": "integer"
+    },
+    {
+      "default": 0.0,
+      "description": {
+        "pt-BR": "0 = do começo."
+      },
+      "id": "start_seconds",
+      "label": {
+        "pt-BR": "Início do trecho (s)"
+      },
+      "max": 86400.0,
+      "min": 0.0,
+      "type": "duration_seconds"
+    },
+    {
+      "default": 0.0,
+      "description": {
+        "pt-BR": "0 = até o fim da entrada."
+      },
+      "id": "duration_seconds",
+      "label": {
+        "pt-BR": "Duração do trecho (s, 0 = até o fim)"
+      },
+      "max": 86400.0,
+      "min": 0.0,
+      "type": "duration_seconds"
+    },
+    {
+      "default": false,
+      "description": {
+        "pt-BR": "Sem isto, o applet recusa se a saída já existir."
+      },
+      "id": "overwrite",
+      "label": {
+        "pt-BR": "Sobrescrever saída existente"
+      },
+      "type": "boolean"
+    }
+  ],
+  "permissions": [
+    "filesystem.read",
+    "filesystem.write",
+    "subprocess"
+  ],
+  "runtime": {
+    "cancellable": true,
+    "python_min": "3.10",
+    "timeout_seconds": 1800
+  },
+  "schema_version": 1,
+  "tags": [
+    "applet",
+    "utilidades",
+    "sem-ia",
+    "ffmpeg"
+  ],
+  "version": "1.0.0"
+}

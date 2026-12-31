@@ -4,7 +4,7 @@
     <name>Motion Extraction</name>
     <description><![CDATA[reveals motion by comparing the current frame with a delayed copy of the stream]]></description>
     <author>phoebus-84</author>
-    <parameter type="list" name="1" paramlist="0;0.5;1">
+    <parameter type="list" name="1" default="0" paramlist="0;0.5;1">
         <name>Mode</name>
         <comment><![CDATA[Select mode]]></comment>
         <paramlistdisplay>Negative overlay,Absolute difference,Motion mask</paramlistdisplay>
@@ -23,12 +23,12 @@
         <name>Contrast</name>
         <comment><![CDATA[Amplification of the differences]]></comment>
     </parameter>
-    <parameter type="bool" name="4" max="1" min="0" default="0">
+    <parameter type="bool" name="5" max="1" min="0" default="0">
         <name>Monochrome</name>
         <comment><![CDATA[Compare luminance only and<br>
         produce a grayscale result]]></comment>
     </parameter>
-    <parameter type="animated" name="5" max="1.000" min="0.000" default="0" decimals="3">
+    <parameter type="animated" name="4" max="1.000" min="0.000" default="0" decimals="3">
         <name>Threshold</name>
         <comment><![CDATA[Ignore differences smaller than<br>
         this to suppress noise]]></comment>

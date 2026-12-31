@@ -13,7 +13,7 @@
       <name>Input Gain</name>
       <comment><![CDATA[Controls the gain of the input signal]]></comment>
    </parameter>
-   <parameter name="2" type="constant" decimals="0" default="0" max="100" min="0" factor="100" suffix="%">
+   <parameter name="2" type="constant" decimals="0" default="0" max="100" min="0" suffix="%">
       <name>Feedback</name>
       <comment><![CDATA[Controls the amount of output signal fed back into the input]]></comment>
    </parameter>
@@ -33,7 +33,7 @@
       <name>Delay Change</name>
       <comment><![CDATA[The scaling factor between one delay and the next]]></comment>
    </parameter>
-   <parameter name="7" type="constant" decimals="0" default="0" max="100" min="0" factor="100" suffix="%">
+   <parameter name="7" type="constant" decimals="0" default="0" max="100" min="0" suffix="%">
       <name>Delay Random</name>
       <comment><![CDATA[The random factor applied to the delay]]></comment>
    </parameter>
@@ -41,11 +41,11 @@
       <name>Amplitude Change</name>
       <comment><![CDATA[The scaling factor between one amplitude and the next]]></comment>
    </parameter>
-   <parameter name="9" type="constant" decimals="0" default="0" max="100" min="0" factor="100" suffix="%">
+   <parameter name="9" type="constant" decimals="0" default="0" max="100" min="0" suffix="%">
       <name>Amplitude Random</name>
       <comment><![CDATA[The random factor applied to the amplitude]]></comment>
    </parameter>
-   <parameter name="10" type="constant" decimals="0" default="100" max="100" min="0" factor="100" suffix="%">
+   <parameter name="10" type="constant" decimals="0" default="1" max="100" min="0" factor="100" suffix="%">
       <name>Dry/Wet Mix</name>
       <comment><![CDATA[The level of delayed sound mixed into the output]]></comment>
    </parameter>

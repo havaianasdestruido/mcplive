@@ -1,11 +1,22 @@
 {
     "name": "Pexels Video",
-    "homepage": "https://pexels.com",
+    "homepage": "https://www.pexels.com",
     "type": "video",
     "integration": "buildin",
-    "clientkey":"%pexels_apikey%",
+    "providerId": "pexels",
+    "licenseName": "Pexels License",
+    "attribution": "appreciated",
+    "cacheTtlSeconds": 3600,
+    "byok": {
+        "id": "pexels",
+        "env": "MCPLIVE_PEXELS_API_KEY",
+        "configKey": "pexels_api_key",
+        "required": true,
+        "signupUrl": "https://www.pexels.com/api/"
+    },
+    "attributionHtml": "Videos provided by Pexels",
     "api": {
-        "root": "https://api.pexels.com/videos",
+        "root": "https://api.pexels.com/v1/videos",
         "search": {
             "req": {
                 "path": "/search",

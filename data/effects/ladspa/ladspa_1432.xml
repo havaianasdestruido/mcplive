@@ -15,10 +15,12 @@
    <parameter name="3" type="constant" decimals="0" default="1" max="100" min="0" factor="100" suffix="%">
       <name>CV Attenuation</name>
    </parameter>
+<!--- Shift CV is an audio input port, not a control: this parameter does nothing
    <parameter name="4" type="constant" decimals="3" default="0.000" min="0.000" max="5.000" suffix="kHz">
       <name>Shift CV</name>
       <comment><![CDATA[Controls the frequency shift applied to the input signal]]></comment>
    </parameter>
+-->
    <parameter type="constant" name="wetness" max="100" min="0" default="1" factor="100" decimals="0">
       <name><![CDATA[Dry/Wet]]></name>
    </parameter>

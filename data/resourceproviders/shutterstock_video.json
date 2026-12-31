@@ -1,0 +1,68 @@
+{
+    "api": {
+        "root": "https://api.shutterstock.com/v2",
+        "search": {
+            "req": {
+                "header": [
+                    {
+                        "key": "Authorization",
+                        "value": "Bearer %clientkey%"
+                    }
+                ],
+                "method": "GET",
+                "params": [
+                    {
+                        "key": "per_page",
+                        "value": "%perpage%"
+                    },
+                    {
+                        "key": "page",
+                        "value": "%pagenum%"
+                    },
+                    {
+                        "key": "query",
+                        "value": "%query%"
+                    },
+                    {
+                        "key": "view",
+                        "value": "full"
+                    },
+                    {
+                        "key": "safe",
+                        "value": "true"
+                    }
+                ],
+                "path": "/videos/search"
+            },
+            "res": {
+                "description": "description",
+                "duration": "duration",
+                "format": "json",
+                "height": "assets.preview_mp4.height",
+                "id": "id",
+                "imageUrl": "assets.thumb_jpg.url",
+                "licenseUrl": "$https://www.shutterstock.com/license",
+                "list": "data",
+                "name": "description",
+                "previewUrl": "assets.preview_mp4.url",
+                "resultCount": "total_count",
+                "width": "assets.preview_mp4.width"
+            }
+        }
+    },
+    "attribution": "unknown",
+    "attributionHtml": "Previews from Shutterstock (watermarked until licensed)",
+    "byok": {
+        "configKey": "shutterstock_token",
+        "env": "MCPLIVE_SHUTTERSTOCK_TOKEN",
+        "id": "shutterstock",
+        "required": true,
+        "signupUrl": "https://www.shutterstock.com/account/developers/apps"
+    },
+    "homepage": "https://www.shutterstock.com",
+    "integration": "buildin",
+    "licenseName": "Shutterstock (not licensed yet)",
+    "name": "Shutterstock Video (license required)",
+    "providerId": "shutterstock",
+    "type": "video"
+}

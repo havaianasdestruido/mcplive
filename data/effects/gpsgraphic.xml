@@ -87,7 +87,7 @@ but if changing <em>Legend unit</em> to feet it will mean 10 feet).]]></comment>
     	<comment><![CDATA[Same as <em>Crop bottom</em> but for the top side, and percentage type is interpreted as an inverse percentage (ie: 100 = do not crop anything).<br>
     	Values under 0 will effectively not display anything.]]></comment>
     </parameter>
-    <parameter type="list" name="color_style" paramlist="0;1;2;3;4;5;6;7;8;9;10;11;12">
+    <parameter type="list" name="color_style" paramlist="0;1;2;3;4;5;6;7;8;9;10;11;12" default="0">
     	<name>Graph color style</name>
     	<comment>See the documentation about the various styles available</comment>
         <paramlistdisplay>One color,Two colors,Solid past - thin future,Solid future - thin past,Vertical gradient,Horizontal gradient,Color by duration,Color by altitude,Color by heart rate,Color by Speed,Color by Speed (max 100km/h),Color by grade (max 90 degrees),Color by grade (max 20 degrees)</paramlistdisplay>

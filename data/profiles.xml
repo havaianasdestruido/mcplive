@@ -9,19 +9,20 @@
   <profile name="MP4-H264/AAC" extension="mp4"
    qualities="15,45" defaultquality="23"
    audiobitrates="64,128,160,256,384" defaultaudiobitrate="160"
-   args="f=mp4 movflags=+faststart vcodec=libx264 crf=%quality g=15 acodec=aac ab=%audiobitrate+'k'"
+   args="f=mp4 movflags=+faststart vcodec=libx264 crf=%quality acodec=aac ab=%audiobitrate+'k'"
    defaultspeedindex="6" speeds="preset=veryslow;preset=slower;preset=slow;preset=medium;preset=fast;preset=faster;preset=veryfast;preset=superfast;preset=ultrafast"/>
   <profile name="Matroska-H264/AAC" extension="mkv"
    qualities="15,45" defaultquality="23"
    audiobitrates="64,128,160,256,384" defaultaudiobitrate="160"
-   args="f=matroska movflags=+faststart vcodec=libx264 crf=%quality g=15 acodec=aac ab=%audiobitrate+'k'"
+   args="f=matroska movflags=+faststart vcodec=libx264 crf=%quality acodec=aac ab=%audiobitrate+'k'"
    defaultspeedindex="6" speeds="preset=veryslow;preset=slower;preset=slow;preset=medium;preset=fast;preset=faster;preset=veryfast;preset=superfast;preset=ultrafast"/>
   <profile name="MPEG-2" extension="mpg"
    qualities="3,15" defaultquality="5"
    audioqualities="3,7" defaultaudioquality="3"
    args="properties=MPEG-2 qscale=%quality aq=%audioquality"
    speeds="subq=5 cmp=2 subcmp=2 trellis=1 bf=2;subq=3 cmp=1 subcmp=1 trellis=1 bf=2;subq=1"/>
-  <profile name="GIF High Quality" extension="GIF" args=""/>
+  <profile name="GIF High Quality" extension="gif"
+   args="properties=GIF"/>
  </group>
  <group renderer="avformat" type="av" id="4k">
   <name>Ultra-High Definition (4K)</name>

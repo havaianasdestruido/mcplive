@@ -1,0 +1,65 @@
+{
+    "_comment": [
+        "EXEMPLO NAO INSTALADO (Fase 17, a06-bing). Nao adicionar ao CMakeLists.",
+        "As Bing Search APIs classicas (v7) foram aposentadas em 11/08/2025 e as",
+        "instancias existentes desligadas; nao ha chave nova para cadastrar.",
+        "A rota oficial atual e o Microsoft Web IQ (assinatura Azure paga do",
+        "proprio usuario + AppID, chave no header x-apikey, US$ 7/1k chamadas):",
+        "POST https://api.microsoft.ai/v3/search/images e .../search/videos.",
+        "Isso NAO e provider declarativo do ProviderModel (POST JSON, nao GET) e",
+        "NAO e biblioteca stock: resultado de imagem nao traz licenca nem autor,",
+        "nao existe filtro de licenca, video aponta para a pagina (nao arquivo),",
+        "e os termos do Web IQ proibem cachear/armazenar o conteudo retornado e",
+        "usar as imagens/videos dos resultados em saida ou derivados.",
+        "Uso permitido no mcplive: descoberta/referencia transiente com link para",
+        "a pagina de origem; o usuario confere a licenca la e importa o arquivo",
+        "que ele tem direito de usar. downloadUrl fica vazio de proposito.",
+        "A implementacao real e o nucleo puro src/onlineresources/bingprovider.*",
+        "com BYOK MCPLIVE_WEBIQ_API_KEY / [OnlineResourcesKeys] webiq_api_key."
+    ],
+    "api": {
+        "root": "https://api.microsoft.ai/v3",
+        "search": {
+            "req": {
+                "body": {
+                    "language": "pt",
+                    "maxResults": 15,
+                    "query": "%query%",
+                    "region": "BR",
+                    "safeSearch": "strict",
+                    "watermarkFree": false
+                },
+                "header": [
+                    {
+                        "key": "x-apikey",
+                        "value": "%clientkey%"
+                    }
+                ],
+                "method": "POST",
+                "path": "/search/images"
+            },
+            "res": {
+                "format": "json",
+                "height": "height",
+                "imageUrl": "thumbnailUrl",
+                "list": "imageResults",
+                "name": "title",
+                "url": "hostPageUrl",
+                "width": "width"
+            }
+        }
+    },
+    "attribution": "unknown",
+    "byok": {
+        "configKey": "webiq_api_key",
+        "env": "MCPLIVE_WEBIQ_API_KEY",
+        "id": "bing",
+        "required": true,
+        "signupUrl": "https://webiq.microsoft.ai"
+    },
+    "homepage": "https://webiq.microsoft.ai",
+    "integration": "example-only",
+    "name": "Bing via Microsoft Web IQ (referencia, exemplo)",
+    "providerId": "bing",
+    "type": "image"
+}

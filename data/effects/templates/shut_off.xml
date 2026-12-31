@@ -1,5 +1,5 @@
 <?xml version="1.0"?>
-<effectgroup id="Shut-off" parentIn="1">
+<effectgroup xmlns="https://www.kdenlive.org" id="Shut-off" parentIn="1">
     <effect id="frei0r.lenscorrection">
         <property name="brightness">1=0;10=0</property>
         <property name="correctionnearedges">1=0.5;10=1</property>

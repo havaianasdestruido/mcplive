@@ -17,10 +17,10 @@
     <name>Video grid</name>
     <description>Create a video grid</description>
     <author>Janne Liljeblad</author>
-    <parameter type="animated" name="rows" max="20" min="0" default="0" decimals="0" factor="19.00057002">
+    <parameter type="animated" name="rows" max="19" min="0" default="0" decimals="0" factor="19.00057002">
         <name>Rows</name>
     </parameter>
-    <parameter type="animated" name="columns" max="20" min="0" default="0" decimals="0" factor="19.00057002">
+    <parameter type="animated" name="columns" max="19" min="0" default="0" decimals="0" factor="19.00057002">
         <name>Columns</name>
     </parameter>
 </effect>

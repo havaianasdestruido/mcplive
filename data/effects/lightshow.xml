@@ -16,10 +16,10 @@
     <parameter type="float" name="osc" default="5" min="0" max="20" factor="1" suffix="Hz">
         <name>Oscillation</name>
     </parameter>
-    <parameter type="fixedcolor" name="color.1">
+    <parameter type="fixedcolor" name="color.1" default="#ffffffff">
         <name>1st Color</name>
     </parameter>
-    <parameter type="fixedcolor" name="color.2">
+    <parameter type="fixedcolor" name="color.2" default="#ffffffff">
         <name>2nd Color</name>
     </parameter>
     <parameter type="rect" name="rect" default="0 0 100% 100%">

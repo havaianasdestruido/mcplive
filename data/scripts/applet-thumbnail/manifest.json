@@ -1,0 +1,203 @@
+{
+  "api": {
+    "min": "1.0"
+  },
+  "capabilities": {
+    "destructive": true,
+    "mcp_expose": true,
+    "mutates_project": false,
+    "requires_project": false,
+    "requires_selection": false,
+    "supports_dry_run": true,
+    "undoable": false
+  },
+  "category": "utilidades",
+  "dependencies": {
+    "models": [],
+    "python_packages": [],
+    "system_tools": [
+      {
+        "name": "ffmpeg"
+      },
+      {
+        "name": "ffprobe"
+      }
+    ]
+  },
+  "description": {
+    "en": "Extract one frame (or several, spaced) as a cover image. No AI.",
+    "pt-BR": "Extrai um frame (ou vários, espaçados) como imagem de capa. Opcional: frame mais representativo da janela pelo filtro thumbnail do FFmpeg. Sem IA."
+  },
+  "documentation": "README.md",
+  "entrypoint": {
+    "file": "applet_thumbnail.py",
+    "function": "run"
+  },
+  "id": "org.mcplive.applet-thumbnail",
+  "license": "GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL",
+  "name": {
+    "en": "Thumbnail",
+    "pt-BR": "Thumbnail"
+  },
+  "parameters": [
+    {
+      "description": {
+        "pt-BR": "Vídeo de entrada (seletor nativo no modo interativo)."
+      },
+      "file_filter": "*.mp4 *.mkv *.mov *.webm *.avi",
+      "id": "input_file",
+      "label": {
+        "pt-BR": "Arquivo de vídeo"
+      },
+      "required": true,
+      "type": "file"
+    },
+    {
+      "default": ".",
+      "description": {
+        "pt-BR": "Pasta que recebe <nome>_thumb.<formato>."
+      },
+      "id": "output_dir",
+      "label": {
+        "pt-BR": "Pasta de saída"
+      },
+      "type": "directory"
+    },
+    {
+      "default": 1.0,
+      "description": {
+        "pt-BR": "Ignorado quando count > 1 (usa espaçamento)."
+      },
+      "id": "time_seconds",
+      "label": {
+        "pt-BR": "Instante do frame (s)"
+      },
+      "max": 86400.0,
+      "min": 0.0,
+      "type": "duration_seconds"
+    },
+    {
+      "default": 1,
+      "description": {
+        "pt-BR": "Mais de 1 = frames espaçados pela duração."
+      },
+      "id": "count",
+      "label": {
+        "pt-BR": "Quantidade de imagens"
+      },
+      "max": 60,
+      "min": 1,
+      "type": "integer"
+    },
+    {
+      "default": 1280,
+      "description": {
+        "pt-BR": "Altura proporcional, sempre par."
+      },
+      "id": "width",
+      "label": {
+        "pt-BR": "Largura (px, 0 = original)"
+      },
+      "max": 7680,
+      "min": 0,
+      "type": "integer"
+    },
+    {
+      "default": "jpg",
+      "description": {
+        "pt-BR": "jpg para capa, png sem perda, webp leve."
+      },
+      "id": "format",
+      "label": {
+        "pt-BR": "Formato da imagem"
+      },
+      "options": [
+        {
+          "label": {
+            "pt-BR": "jpg"
+          },
+          "value": "jpg"
+        },
+        {
+          "label": {
+            "pt-BR": "png"
+          },
+          "value": "png"
+        },
+        {
+          "label": {
+            "pt-BR": "webp"
+          },
+          "value": "webp"
+        }
+      ],
+      "type": "enum"
+    },
+    {
+      "default": 3,
+      "description": {
+        "pt-BR": "Escala -q:v do FFmpeg."
+      },
+      "id": "quality",
+      "label": {
+        "pt-BR": "Qualidade jpg/webp (2 = melhor, 31 = pior)"
+      },
+      "max": 31,
+      "min": 2,
+      "type": "integer"
+    },
+    {
+      "default": false,
+      "description": {
+        "pt-BR": "Filtro thumbnail do FFmpeg escolhe o frame típico da janela (sem IA)."
+      },
+      "id": "representative",
+      "label": {
+        "pt-BR": "Frame mais representativo da janela"
+      },
+      "type": "boolean"
+    },
+    {
+      "default": 5.0,
+      "description": {
+        "pt-BR": "Só usado com representative ligado."
+      },
+      "id": "window_seconds",
+      "label": {
+        "pt-BR": "Janela do representativo (s)"
+      },
+      "max": 600.0,
+      "min": 0.1,
+      "type": "duration_seconds"
+    },
+    {
+      "default": false,
+      "description": {
+        "pt-BR": "Sem isto, o applet recusa se alguma saída já existir."
+      },
+      "id": "overwrite",
+      "label": {
+        "pt-BR": "Sobrescrever saídas existentes"
+      },
+      "type": "boolean"
+    }
+  ],
+  "permissions": [
+    "filesystem.read",
+    "filesystem.write",
+    "subprocess"
+  ],
+  "runtime": {
+    "cancellable": true,
+    "python_min": "3.10",
+    "timeout_seconds": 1800
+  },
+  "schema_version": 1,
+  "tags": [
+    "applet",
+    "utilidades",
+    "sem-ia",
+    "ffmpeg"
+  ],
+  "version": "1.0.0"
+}

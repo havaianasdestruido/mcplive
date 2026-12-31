@@ -1,9 +1,20 @@
 {
     "name": "Pexels Photos",
-    "homepage": "https://pexels.com",
+    "homepage": "https://www.pexels.com",
     "type": "image",
     "integration": "buildin",
-    "clientkey":"%pexels_apikey%",
+    "providerId": "pexels",
+    "licenseName": "Pexels License",
+    "attribution": "appreciated",
+    "cacheTtlSeconds": 3600,
+    "byok": {
+        "id": "pexels",
+        "env": "MCPLIVE_PEXELS_API_KEY",
+        "configKey": "pexels_api_key",
+        "required": true,
+        "signupUrl": "https://www.pexels.com/api/"
+    },
+    "attributionHtml": "Photos provided by Pexels",
     "api": {
         "root": "https://api.pexels.com/v1",
         "search": {
@@ -25,6 +36,8 @@
                 "resultCount":"total_results",
                 "list":"photos",
                 "id":"id",
+                "name":"alt",
+                "description":"alt",
                 "url":"url",
                 "licenseUrl":"$https://www.pexels.com/license/",
                 "author": "photographer",

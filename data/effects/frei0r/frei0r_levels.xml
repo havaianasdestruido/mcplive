@@ -117,7 +117,7 @@
             <name>Histogram position</name>
             <paramlistdisplay>Top Left,Top Right,Bottom Left,Bottom Right</paramlistdisplay>
         </parameter>
-        <parameter type="animated" name="Input black level" default="0" min="0.01" max="255" factor="255" decimals="0">
+        <parameter type="animated" name="Input black level" default="0" min="0" max="255" factor="255" decimals="0">
             <name>Input black level</name>
             <comment><![CDATA[Moves the black point to the right: all pixels with that value or less will be black.<br>
                 This makes the dark areas even darker, influences the mid-tones a little and the highlights not at all. Increases contrast.]]></comment>
@@ -132,7 +132,7 @@
             <comment><![CDATA[Changes the overall brightness of the image.<br>
                 Affects only the mid-tones, black and white are not influenced. Default is 1. Lower values (moving the bar to the left) make the image darker, higher values (moving the bar to the right) make it brighter.]]></comment>
         </parameter>
-        <parameter type="animated" name="Black output" default="0" min="0.01" max="255" factor="255" decimals="0">
+        <parameter type="animated" name="Black output" default="0" min="0" max="255" factor="255" decimals="0">
             <name>Black output</name>
             <comment>Opposite of Input black level</comment>
         </parameter>

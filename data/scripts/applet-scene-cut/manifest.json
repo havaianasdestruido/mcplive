@@ -1,0 +1,175 @@
+{
+  "api": {
+    "min": "1.0"
+  },
+  "capabilities": {
+    "destructive": true,
+    "mcp_expose": true,
+    "mutates_project": false,
+    "requires_project": false,
+    "requires_selection": false,
+    "supports_dry_run": true,
+    "undoable": false
+  },
+  "category": "utilidades",
+  "dependencies": {
+    "models": [],
+    "python_packages": [],
+    "system_tools": [
+      {
+        "name": "ffmpeg"
+      },
+      {
+        "name": "ffprobe"
+      }
+    ]
+  },
+  "description": {
+    "en": "Detect scene cuts with FFmpeg's scene score and write one file per scene. No AI.",
+    "pt-BR": "Detecta cortes de cena pelo scene score do FFmpeg e grava um arquivo por cena. Sem IA."
+  },
+  "documentation": "README.md",
+  "entrypoint": {
+    "file": "applet_scene_cut.py",
+    "function": "run"
+  },
+  "id": "org.mcplive.applet-scene-cut",
+  "license": "GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL",
+  "name": {
+    "en": "Scene cut",
+    "pt-BR": "Cortar por cena"
+  },
+  "parameters": [
+    {
+      "description": {
+        "pt-BR": "Vídeo de entrada (seletor nativo no modo interativo)."
+      },
+      "file_filter": "*.mp4 *.mkv *.mov *.webm *.avi",
+      "id": "input_file",
+      "label": {
+        "pt-BR": "Arquivo de vídeo"
+      },
+      "required": true,
+      "type": "file"
+    },
+    {
+      "default": ".",
+      "description": {
+        "pt-BR": "Pasta que recebe um arquivo por cena."
+      },
+      "id": "output_dir",
+      "label": {
+        "pt-BR": "Pasta de saída"
+      },
+      "type": "directory"
+    },
+    {
+      "default": 0.4,
+      "description": {
+        "pt-BR": "Scene score mínimo para virar corte (0..1); menor detecta mais."
+      },
+      "id": "threshold",
+      "label": {
+        "pt-BR": "Limiar de cena"
+      },
+      "max": 1.0,
+      "min": 0.01,
+      "type": "number"
+    },
+    {
+      "default": 1.0,
+      "description": {
+        "pt-BR": "Cenas mais curtas são fundidas à vizinha; 0 desliga."
+      },
+      "id": "min_scene_seconds",
+      "label": {
+        "pt-BR": "Duração mínima da cena (s)"
+      },
+      "max": 600.0,
+      "min": 0.0,
+      "type": "duration_seconds"
+    },
+    {
+      "default": "cena",
+      "description": {
+        "pt-BR": "Arquivos saem como <prefixo>_001.<container>, _002, ..."
+      },
+      "id": "prefix",
+      "label": {
+        "pt-BR": "Prefixo dos arquivos"
+      },
+      "type": "string"
+    },
+    {
+      "default": "mp4",
+      "description": {
+        "pt-BR": "Extensão/container de cada cena."
+      },
+      "id": "container",
+      "label": {
+        "pt-BR": "Container de saída"
+      },
+      "options": [
+        {
+          "label": {
+            "pt-BR": "mp4"
+          },
+          "value": "mp4"
+        },
+        {
+          "label": {
+            "pt-BR": "mkv"
+          },
+          "value": "mkv"
+        },
+        {
+          "label": {
+            "pt-BR": "mov"
+          },
+          "value": "mov"
+        }
+      ],
+      "type": "enum"
+    },
+    {
+      "default": false,
+      "description": {
+        "pt-BR": "Rápido e sem perda, mas o corte encaixa no keyframe mais próximo."
+      },
+      "id": "copy_streams",
+      "label": {
+        "pt-BR": "Copiar streams (sem recodificar)"
+      },
+      "type": "boolean"
+    },
+    {
+      "default": false,
+      "description": {
+        "pt-BR": "Sem isto, o applet recusa se algum arquivo de saída já existir."
+      },
+      "id": "overwrite",
+      "label": {
+        "pt-BR": "Sobrescrever saídas existentes"
+      },
+      "type": "boolean"
+    }
+  ],
+  "permissions": [
+    "filesystem.read",
+    "filesystem.write",
+    "subprocess"
+  ],
+  "runtime": {
+    "cancellable": true,
+    "python_min": "3.10",
+    "timeout_seconds": 1800
+  },
+  "schema_version": 1,
+  "tags": [
+    "applet",
+    "utilidades",
+    "sem-ia",
+    "ffmpeg"
+  ],
+  "version": "1.0.0"
+}

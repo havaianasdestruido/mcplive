@@ -4,7 +4,7 @@
     <name>Harris Shutter Effect</name>
     <description><![CDATA[Creates the Harris shutter effect: dynamic RGB split with a delay.]]></description>
     <author>Marko Deinterlace</author>
-    <parameter type="animated" name="0" default="0" min="1" max="16" decimals="0">
+    <parameter type="animated" name="0" default="0" min="0" max="16" decimals="0">
         <name>Delay</name>
         <comment><![CDATA[Harris shutter color filtering delay]]></comment>
     </parameter>

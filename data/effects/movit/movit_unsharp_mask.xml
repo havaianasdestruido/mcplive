@@ -6,7 +6,7 @@
     <parameter type="animated" name="radius" default="15" min="0" max="1000" factor="10">
         <name>Radius</name>
     </parameter>
-    <parameter type="animated" name="radius" default="0.5" min="0" max="1000" factor="100">
+    <parameter type="animated" name="amount" default="0.5" min="0" max="1000" factor="100">
         <name>Amount</name>
     </parameter>
 </effect>

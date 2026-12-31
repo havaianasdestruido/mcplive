@@ -7,6 +7,10 @@ frei0r.blend
 frei0r.xfade0r
 webvfx
 
+# matte renders garbage independent of track B in MLT 7.42 (a11-luma-wipe);
+# hide from GUI until MLT fixes it, existing projects still load
+matte
+
 # not usable directly or have xml definitions
 # affine
 # region
