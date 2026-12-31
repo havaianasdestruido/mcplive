@@ -1,0 +1,110 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "mcplive multiagent presence/claims (proposed, Phase 20)",
+  "type": "object",
+  "properties": {
+    "authors": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "author_id",
+          "display_name",
+          "kind",
+          "color"
+        ],
+        "properties": {
+          "author_id": {
+            "type": "string",
+            "pattern": "^author:[A-Za-z0-9-]+$"
+          },
+          "display_name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "kind": {
+            "enum": [
+              "human",
+              "agent"
+            ]
+          },
+          "color": {
+            "type": "string",
+            "pattern": "^#[0-9A-Fa-f]{6}$"
+          },
+          "cursor_frame": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "sequence_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      }
+    },
+    "claims": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "claim_id",
+          "author_id",
+          "scope",
+          "expires_at"
+        ],
+        "properties": {
+          "claim_id": {
+            "type": "string"
+          },
+          "author_id": {
+            "type": "string"
+          },
+          "scope": {
+            "type": "object",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "enum": [
+                  "sequence",
+                  "track",
+                  "frame_range"
+                ]
+              },
+              "sequence_id": {
+                "type": "string"
+              },
+              "track_id": {
+                "type": "string"
+              },
+              "from_frame": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "to_frame": {
+                "type": "integer",
+                "minimum": 0
+              }
+            }
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      }
+    }
+  },
+  "required": [
+    "authors",
+    "claims"
+  ],
+  "additionalProperties": false
+}

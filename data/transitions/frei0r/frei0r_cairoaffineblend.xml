@@ -19,7 +19,7 @@
     <parameter type="simplekeyframe" name="4" max="360" min="0" default="0" factor="360">
         <name>Rotation</name>
     </parameter>
-    <parameter type="simplekeyframe" name="5" max="100" min="0" default="100" factor="100">
+    <parameter type="simplekeyframe" name="5" max="100" min="0" default="1" factor="100">
         <name>Opacity</name>
     </parameter>
     <parameter type="list" name="6" default="normal" paramlist="normal;add;saturate;multiply;screen;overlay;darken;lighten;colordodge;colorburn;hardlight;softlight;difference;exclusion;hslhue;hslsaturation;hslcolor;hslluminosity">
@@ -38,6 +38,6 @@
         <parameter name="2">0=0.2;-1=0.096</parameter>
         <parameter name="3">0=0.2;-1=0.134</parameter>
         <parameter name="4">0=0;-1=0.0861111</parameter>
-        <parameter name="5">0=100;-1=100</parameter>
+        <parameter name="5">0=1;-1=1</parameter>
     </preview>
 </transition>

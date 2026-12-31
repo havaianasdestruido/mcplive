@@ -1,0 +1,16 @@
+{
+  "schema": "mcplive/acceptance-matrix/1",
+  "note": "P0 cases must pass on every listed OS or the 2.0 does not ship. See e2e-plan.md.",
+  "cases": [
+    {"id": "A1", "title": "Install side by side with upstream Kdenlive", "priority": "P0", "os": ["linux", "windows", "macos"], "expected": "Installs, opens, upstream still opens, uninstall leaves projects and upstream intact"},
+    {"id": "A2", "title": "First run without terminal", "priority": "P0", "os": ["linux", "windows", "macos"], "expected": "MCP enabled in settings and real client connected following only in-app/quickstart docs"},
+    {"id": "A3", "title": "Agent builds a video live in the window", "priority": "P0", "os": ["linux", "windows", "macos"], "expected": "Rough cut built with visible agent cursor; human edit mid-task survives; undo removes agent step only"},
+    {"id": "A4", "title": "Two agents on different tracks", "priority": "P1", "os": ["linux", "windows", "macos"], "expected": "Distinct colors/authors, no clobbering; conflict is a teaching error, never corruption"},
+    {"id": "A5", "title": "Stock clip and caption model inside the editor", "priority": "P0", "os": ["linux", "windows", "macos"], "expected": "License shown before download; clip lands in bin; captions generated onto the timeline"},
+    {"id": "A6", "title": "Export with platform presets", "priority": "P0", "os": ["linux", "windows", "macos"], "expected": "Vertical and YouTube presets export, validate via ffprobe and play in a stock player"},
+    {"id": "A7", "title": "Project opens in upstream Kdenlive", "priority": "P0", "os": ["linux", "windows", "macos"], "expected": "A3 project opens and renders upstream; nothing silently missing"},
+    {"id": "A8", "title": "Safety defaults", "priority": "P0", "os": ["linux", "windows", "macos"], "expected": "MCP off on clean install; outside allowed roots refused; destructive asks; audit written; telemetry off, nothing sent"},
+    {"id": "A9", "title": "Graceful failure", "priority": "P1", "os": ["linux", "windows", "macos"], "expected": "Killing client mid-mutation/render leaves project intact and job reported; no hidden modal"},
+    {"id": "A10", "title": "Signed auto-update", "priority": "P1", "os": ["linux", "windows", "macos"], "expected": "Signed update applies preserving projects/config; tampered update refused"}
+  ]
+}

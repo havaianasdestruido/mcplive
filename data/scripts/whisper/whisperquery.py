@@ -31,13 +31,13 @@ def main(**kwargs):
         if model == '':
             print('Please give a model name', flush=True)
             # Abort
-            sys.exit()
+            sys.exit(2)
 
-        url = whisper._MODELS[model]
+        url = whisper._MODELS.get(model, '')
         if url == '':
             print('Cannot find url for model name', flush=True)
             # Abort
-            sys.exit()
+            sys.exit(2)
         default = os.path.join(os.path.expanduser("~"), ".cache")
         root = os.path.join(os.getenv("XDG_CACHE_HOME", default), "whisper")
         download_target = os.path.join(root, os.path.basename(url))
@@ -45,7 +45,7 @@ def main(**kwargs):
             # model is already downloaded
             print(model + " : 0", flush=True)
         else:
-            resp = requests.get(url, stream=True)
+            resp = requests.get(url, stream=True, timeout=30)
             if resp.status_code != 200:
                 # not ok, not found or maybe offline
                 print(model + " : -1", flush=True)
@@ -53,12 +53,24 @@ def main(**kwargs):
                 size = resp.headers.get("Content-length")
                 print(model + " : " + str(size), flush=True)
     elif task == "download":
-        url = kwargs['url']
+        # Security (Fase 14/a16): never download a caller-supplied URL.
+        # Only the canonical URL of a known model may be fetched, so a
+        # tampered argument/config cannot point the .pt download (later
+        # torch.load'ed) at an attacker host or a plain-http mirror.
+        # whisper._download itself verifies the SHA-256 embedded in the
+        # canonical URL path before keeping the file.
+        model = kwargs['model']
+        url = whisper._MODELS.get(model, '')
         path = kwargs['download_root']
         if url == '' or path == '':
-            print('Please give an url and a path', flush=True)
-            # Abort
-            sys.exit()
+            print('Please give a known model name and a path', flush=True)
+            sys.exit(2)
+        if kwargs['url'] not in ('', url):
+            print('Refusing non-canonical model url', flush=True)
+            sys.exit(2)
+        if not url.startswith('https://'):
+            print('Refusing non-https model url', flush=True)
+            sys.exit(2)
         whisper._download(url, path, False)
     else:
         print("Usage:", flush=True)
@@ -69,4 +81,4 @@ def main(**kwargs):
 
 
 if __name__ == "__main__":
-    sys.exit(main(**dict(arg.split('=') for arg in sys.argv[1:])))
+    sys.exit(main(**dict(arg.split('=', 1) for arg in sys.argv[1:] if '=' in arg)))

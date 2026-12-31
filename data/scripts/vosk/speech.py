@@ -84,7 +84,18 @@ def main():
                 subs.append(s)
         return subs
 
-    subtitle = srt.compose(transcribe())
+    try:
+        subtitle = srt.compose(transcribe())
+    finally:
+        if process.stdout:
+            process.stdout.close()
+        if process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+        process.wait()
     #print (subtitle, flush=True)
     with open(args.output, 'w', encoding='utf8') as f:
         f.writelines(subtitle)

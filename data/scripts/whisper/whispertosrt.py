@@ -57,14 +57,22 @@ def main(source, model, **kwargs):
 
     outFolder = os.path.dirname(source)
     if tmpfile:
-        whispertotext.extract_zone(source, zone_in, zone_out, tmpfile)
+        whispertotext.extract_zone(source, tmpfile, zone_in, zone_out, ffmpeg_path)
         source = tmpfile
     args = ''
     if ffmpeg_path:
         args = f"ffmpeg_path={ffmpeg_path} "
     if language:
-        args = f"language={language} "
+        args += f"language={language} "
     args += f"fp16={fp16} "
+    # Word timestamps run a DTW alignment per segment. The SRT writer
+    # only reads segment["words"] when splitting lines by width+count;
+    # seamless translation uses segment text. Skip the alignment
+    # otherwise (the common auto-subtitle path).
+    need_words = (kwargs['max_line_width'] is not None
+                  and kwargs['max_line_count'] is not None
+                  and not kwargs['seamless_source'])
+    args += f"word_timestamps={need_words} "
     if kwargs['seamless_source']:
         # we want to use seamless to translate, get full text from whisper
         args += "output_format=json "
@@ -83,8 +91,11 @@ def main(source, model, **kwargs):
         print("0%| initialize", file=sys.stdout, flush=True)
         from transformers import AutoProcessor, SeamlessM4Tv2Model
         import srt
-        processor = AutoProcessor.from_pretrained("facebook/seamless-m4t-v2-large")
-        seamlessmodel = SeamlessM4Tv2Model.from_pretrained("facebook/seamless-m4t-v2-large")
+        # local_files_only: transcription must not silently fetch (or
+        # swap) weights from the network; downloading is the explicit
+        # seamlessquery task=download step in Settings.
+        processor = AutoProcessor.from_pretrained("facebook/seamless-m4t-v2-large", trust_remote_code=False, local_files_only=True)
+        seamlessmodel = SeamlessM4Tv2Model.from_pretrained("facebook/seamless-m4t-v2-large", trust_remote_code=False, local_files_only=True)
         loadedSeamlessModel = seamlessmodel.to(device)
 
         # Seamless

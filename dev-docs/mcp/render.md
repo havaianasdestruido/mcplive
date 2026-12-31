@@ -12,6 +12,12 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
   inside allowed write roots, `overwrite:false` by default, immutable
   project snapshot for the job, returns `job_id`), `status`, `list`,
   `cancel`. Rendering runs out of process and never blocks editing.
+- Phase 13 export parity: `start` also takes typed `export{}`
+  (platform youtube/youtube-4k/reels/tiktok/shorts/square, width/height/
+  fps, codecs, crf/bitrates, sample_rate/channels, encoder_preset, gop,
+  pix_fmt) overriding preset/format, plus `from_frame`/`to_frame` range
+  and `dry_run` plan. Full table/examples: `export.md`; GUI x MCP
+  ffprobe acceptance: `tests/mcp/acceptance_export.py`.
 - `render_presets` — preset catalog list/get (read-only).
 - `jobs` — generic registry: `list`, `status`, `cancel` with
   `state` (`queued|running|done|failed|cancelled`) and `progress`.

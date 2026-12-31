@@ -76,7 +76,18 @@ def main():
                 sys.stdout.buffer.write(rec.Result().encode('utf-8'))
                 sys.stdout.flush()
 
-    transcribe()
+    try:
+        transcribe()
+    finally:
+        if process.stdout:
+            process.stdout.close()
+        if process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+        process.wait()
 
 
 if __name__ == "__main__":

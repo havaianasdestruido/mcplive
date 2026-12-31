@@ -1,0 +1,253 @@
+{
+  "applies_to": {
+    "effect_id": "qtblend",
+    "interpolation": "linear",
+    "note": "O runner do editor/MCP aplica cada keyframe no efeito Transform do clipe (com undo); o script em si não edita projeto nenhum.",
+    "parameter": "rect"
+  },
+  "category": "reframe",
+  "dependencies": {
+    "notes": "Sem OpenCV e sem detections_json o script ainda roda, mas só emite o fallback centralizado marcado como tal.",
+    "optional": [
+      {
+        "for": "backends haar/yunet (detecção no próprio vídeo)",
+        "name": "opencv-python"
+      },
+      {
+        "for": "backend yunet, melhor qualidade",
+        "name": "YuNet ONNX (OpenCV Zoo)"
+      }
+    ],
+    "required": [
+      "python3 >= 3.10",
+      "ffprobe (para sondar o vídeo sem OpenCV)"
+    ]
+  },
+  "description": "Detecta o rosto num clipe e gera keyframes do efeito Transform (qtblend, parâmetro rect) que reenquadram o vídeo no aspecto alvo (ex.: 16:9 -> 9:16) seguindo a pessoa, com suavização de câmera e margem de segurança. Sem detecção, emite crop centralizado marcado como fallback — nunca finge um tracking que não aconteceu.",
+  "entry": "reframe_face.py",
+  "exit_codes": {
+    "0": "ok ou fallback centralizado",
+    "2": "erro de uso/entrada",
+    "3": "fallback=fail e nenhum rosto/backend"
+  },
+  "id": "reframe-face",
+  "inputs": [
+    {
+      "description": "Arquivo de vídeo do clipe. Obrigatório salvo quando detections_json é passado.",
+      "name": "video",
+      "required": false,
+      "type": "file"
+    },
+    {
+      "description": "Detecções pré-computadas (modelo da Fase 15, MediaPipe, fixture de teste): {width,height,fps,frames:[{frame,time,faces:[{x,y,w,h,confidence}]}]} em pixels da fonte, ou normalized:true.",
+      "name": "detections_json",
+      "required": false,
+      "type": "file"
+    }
+  ],
+  "name": "Reenquadrar seguindo o rosto",
+  "name_en": "Reframe following the face",
+  "outputs": [
+    {
+      "description": "status (ok|fallback|error), coverage, warnings e keyframes[{frame,time,rect,rect_xywh,crop_rect,face,confidence,source}]. rect é a string 'x y w h 1' do parâmetro rect do efeito qtblend (Transform); crop_rect é a janela em pixels da fonte; source é face|held|fallback-center.",
+      "name": "keyframes_json",
+      "schema": "mcplive.reframe-face/v1",
+      "type": "json"
+    }
+  ],
+  "parameters": [
+    {
+      "cli": "--aspect",
+      "default": "9:16",
+      "description": "Aspecto alvo largura:altura (9:16, 1:1, 4:5, 16:9...).",
+      "name": "aspect",
+      "type": "string"
+    },
+    {
+      "cli": "--smoothing",
+      "default": 0.85,
+      "description": "Suavização do movimento da câmera: 0 segue o centro cru do rosto (treme), 0.85 é o padrão, perto de 1 quase congela.",
+      "max": 0.99,
+      "min": 0.0,
+      "name": "smoothing",
+      "type": "number"
+    },
+    {
+      "cli": "--margin",
+      "default": 0.08,
+      "description": "Margem mínima entre a caixa do rosto e as bordas laterais/topo do crop, como fração do tamanho do crop.",
+      "max": 0.49,
+      "min": 0.0,
+      "name": "margin",
+      "type": "number"
+    },
+    {
+      "cli": "--zoom",
+      "default": 1.0,
+      "description": "1 = crop mais largo possível para o aspecto; 1.5 = 50% mais fechado no rosto.",
+      "min": 1.0,
+      "name": "zoom",
+      "type": "number"
+    },
+    {
+      "cli": "--vertical-bias",
+      "default": 0.42,
+      "description": "Altura do centro do rosto dentro do crop (0=topo, 1=base); 0.42 deixa respiro acima da cabeça.",
+      "max": 0.99,
+      "min": 0.01,
+      "name": "vertical_bias",
+      "type": "number"
+    },
+    {
+      "cli": "--backend",
+      "default": "auto",
+      "description": "Detector: yunet (OpenCV + modelo ONNX, melhor), haar (OpenCV embutido, só rosto frontal), detections (JSON externo). auto escolhe o melhor disponível.",
+      "name": "backend",
+      "type": "enum",
+      "values": [
+        "auto",
+        "yunet",
+        "haar",
+        "detections"
+      ]
+    },
+    {
+      "cli": "--model",
+      "description": "Caminho do modelo YuNet (.onnx do OpenCV Zoo); habilita o backend yunet.",
+      "name": "model",
+      "required": false,
+      "type": "file"
+    },
+    {
+      "cli": "--sample-fps",
+      "default": 5.0,
+      "description": "Amostras de detecção por segundo.",
+      "min": 0.1,
+      "name": "sample_fps",
+      "type": "number"
+    },
+    {
+      "cli": "--min-confidence",
+      "default": 0.6,
+      "description": "Confiança mínima para aceitar uma detecção.",
+      "max": 1.0,
+      "min": 0.0,
+      "name": "min_confidence",
+      "type": "number"
+    },
+    {
+      "cli": "--face-index",
+      "default": -1,
+      "description": "-1 segue o maior rosto; 0,1,... segue o n-ésimo maior.",
+      "min": -1,
+      "name": "face_index",
+      "type": "integer"
+    },
+    {
+      "cli": "--hold-seconds",
+      "default": 1.0,
+      "description": "Segura a última posição do rosto por até esse tempo em falhas curtas de detecção.",
+      "min": 0.0,
+      "name": "hold_seconds",
+      "type": "number"
+    },
+    {
+      "cli": "--max-pan-speed",
+      "default": 0.0,
+      "description": "Teto de velocidade do centro do crop em px/s da fonte; 0 = sem teto.",
+      "min": 0.0,
+      "name": "max_pan_speed",
+      "type": "number"
+    },
+    {
+      "cli": "--deadzone",
+      "default": 2.0,
+      "description": "Ignora movimentos do centro menores que isso (px da fonte), contra tremida.",
+      "min": 0.0,
+      "name": "deadzone",
+      "type": "number"
+    },
+    {
+      "cli": "--keyframe-epsilon",
+      "default": 4.0,
+      "description": "Descarta keyframe que move o centro do crop menos que isso (px da fonte).",
+      "min": 0.0,
+      "name": "keyframe_epsilon",
+      "type": "number"
+    },
+    {
+      "cli": "--keyframe-max-interval",
+      "default": 2.0,
+      "description": "Emite keyframe pelo menos a cada tantos segundos, mesmo parado.",
+      "min": 0.0,
+      "name": "keyframe_max_interval",
+      "type": "number"
+    },
+    {
+      "cli": "--fallback",
+      "default": "center",
+      "description": "Sem rosto/backend: center emite crop centralizado com status=fallback; fail emite erro e sai com código 3.",
+      "name": "fallback",
+      "type": "enum",
+      "values": [
+        "center",
+        "fail"
+      ]
+    },
+    {
+      "cli": "--in-point",
+      "default": 0.0,
+      "description": "Segundo do arquivo onde a análise começa.",
+      "min": 0.0,
+      "name": "in_point",
+      "type": "number"
+    },
+    {
+      "cli": "--duration",
+      "default": 0.0,
+      "description": "Analisa só tantos segundos (0 = até o fim).",
+      "min": 0.0,
+      "name": "duration",
+      "type": "number"
+    },
+    {
+      "cli": "--start-frame",
+      "default": 0,
+      "description": "Frame do início do clipe na timeline; somado aos frames dos keyframes.",
+      "name": "start_frame",
+      "type": "integer"
+    },
+    {
+      "cli": "--project-width",
+      "description": "Largura do frame do projeto em px (padrão: lado curto = 1080).",
+      "name": "project_width",
+      "required": false,
+      "type": "integer"
+    },
+    {
+      "cli": "--project-height",
+      "description": "Altura do frame do projeto em px.",
+      "name": "project_height",
+      "required": false,
+      "type": "integer"
+    }
+  ],
+  "permissions": [
+    "read:media",
+    "read:model",
+    "write:output-json"
+  ],
+  "phase": 18,
+  "runtime": "python3 >= 3.10",
+  "schema": "mcplive.script-manifest/v1",
+  "tags": [
+    "face",
+    "tracking",
+    "vertical",
+    "9:16",
+    "crop",
+    "qtblend",
+    "keyframes"
+  ],
+  "version": "1.0.0"
+}

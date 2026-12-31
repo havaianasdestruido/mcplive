@@ -1,0 +1,8 @@
+# track-object dependencies.
+# Required for the built-in template backend (plus ffmpeg/ffprobe on PATH,
+# which the editor already needs):
+numpy
+# Optional: hand landmark tracking without a seed box (--mode hand).
+# mediapipe
+# Optional: CSRT/KCF/MOSSE object tracking with scale changes.
+# opencv-python

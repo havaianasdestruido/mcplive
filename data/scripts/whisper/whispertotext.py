@@ -37,10 +37,15 @@ def avoid_fp16(device):
 
 def extract_zone(source, outfile, in_point, out_point, ffmpeg_path):
     sample_rate = 16000
-    process = subprocess.run([ffmpeg_path, '-loglevel', 'quiet', '-y', '-i',
-                            source, '-ss', in_point, '-t', out_point,
-                            '-vn', '-ar', str(sample_rate), '-ac', '1', '-f', 'wav', outfile],
-                            stdout=subprocess.PIPE)
+    # out_point is an out point, not a duration; -ss before -i seeks
+    # without decoding (and discarding) everything before the zone.
+    duration = float(out_point) - float(in_point)
+    cmd = [ffmpeg_path or 'ffmpeg', '-loglevel', 'quiet', '-y',
+           '-ss', str(in_point), '-i', source]
+    if duration > 0:
+        cmd += ['-t', str(duration)]
+    cmd += ['-vn', '-ar', str(sample_rate), '-ac', '1', '-f', 'wav', outfile]
+    subprocess.run(cmd, stdout=subprocess.PIPE)
 
 
 def run_whisper(source, model, device="cpu", task="transcribe", extraparams=""):
@@ -56,8 +61,10 @@ def run_whisper(source, model, device="cpu", task="transcribe", extraparams=""):
     with (
         open(checkpoint_file, "rb")
     ) as fp:
-        kwargs = {"weights_only": True} if torch.__version__ >= "1.13" else {}
-        checkpoint = torch.load(fp, map_location=device, **kwargs)
+        # weights_only=True unconditionally: a checkpoint is data, not
+        # code. The old string version compare fell back to unrestricted
+        # unpickling (arbitrary code execution from a tampered .pt).
+        checkpoint = torch.load(fp, map_location=device, weights_only=True)
     del checkpoint_file
     dims = whisper.ModelDimensions(**checkpoint["dims"])
     model = whisper.Whisper(dims)
@@ -66,6 +73,9 @@ def run_whisper(source, model, device="cpu", task="transcribe", extraparams=""):
     if alignment_heads is not None:
         model.set_alignment_heads(alignment_heads)
 
+    # load_state_dict copied the weights; keeping the checkpoint dict
+    # alive doubles model RAM for the whole transcription.
+    del checkpoint
     loadedModel = model.to(device)
 
     transcribe_kwargs = {
@@ -99,6 +109,12 @@ def run_whisper(source, model, device="cpu", task="transcribe", extraparams=""):
                 else:
                     transcribe_kwargs[param[0]] = param[1]
 
+    # extraparams arrive as strings; "False" is truthy, so convert the
+    # boolean options explicitly or word_timestamps=False would enable
+    # the per-segment DTW alignment it was meant to skip.
+    if isinstance(transcribe_kwargs.get('word_timestamps'), str):
+        transcribe_kwargs['word_timestamps'] = \
+            transcribe_kwargs['word_timestamps'] != 'False'
     if 'fp16' in transcribe_kwargs and transcribe_kwargs['fp16'] == 'False':
         transcribe_kwargs["fp16"] = False
     elif avoid_fp16(device):
@@ -181,10 +197,9 @@ def main():
         timestamp = f"{start_time:.3f} - {end_time:.3f}"
         text = i["text"]
         words = i["words"]
-        res = '[' + str(start_time) + '>' + str(end_time) + ']' + '\n'
-        for j in words:
-            res += '[' + str(j["start"]) + '>' + str(j["end"]) + ']' + j["word"] + '\n'
-        sys.stdout.buffer.write(res.encode('utf-8'))
+        parts = [f'[{start_time}>{end_time}]\n']
+        parts += [f'[{j["start"]}>{j["end"]}]{j["word"]}\n' for j in words]
+        sys.stdout.buffer.write(''.join(parts).encode('utf-8'))
     sys.stdout.flush()
     return 0
 

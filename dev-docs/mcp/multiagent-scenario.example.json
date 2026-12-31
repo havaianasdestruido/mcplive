@@ -1,0 +1,52 @@
+{
+  "note": "Exemplo ilustrativo do desenho em multiagent.md — não é saída real do servidor.",
+  "authors": [
+    {
+      "author_id": "author:human-1",
+      "display_name": "Pato",
+      "kind": "human",
+      "color": "#2E7D32",
+      "cursor_frame": 250,
+      "sequence_id": "sequence:exemplo"
+    },
+    {
+      "author_id": "author:agent-a",
+      "display_name": "Agente legendas",
+      "kind": "agent",
+      "color": "#1565C0",
+      "cursor_frame": 0,
+      "sequence_id": "sequence:exemplo"
+    },
+    {
+      "author_id": "author:agent-b",
+      "display_name": "Agente cortes",
+      "kind": "agent",
+      "color": "#AD1457",
+      "cursor_frame": 750,
+      "sequence_id": "sequence:exemplo"
+    }
+  ],
+  "claims": [
+    {
+      "claim_id": "claim:1",
+      "author_id": "author:agent-a",
+      "scope": {
+        "kind": "track",
+        "sequence_id": "sequence:exemplo",
+        "track_id": "track:legenda"
+      },
+      "expires_at": "2026-12-30T12:00:00-03:00"
+    },
+    {
+      "claim_id": "claim:2",
+      "author_id": "author:agent-b",
+      "scope": {
+        "kind": "frame_range",
+        "sequence_id": "sequence:exemplo",
+        "from_frame": 750,
+        "to_frame": 1500
+      },
+      "expires_at": "2026-12-30T12:00:00-03:00"
+    }
+  ]
+}

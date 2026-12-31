@@ -1,0 +1,268 @@
+{
+    "category": "tracking",
+    "dependencies": {
+        "optional": [
+            {
+                "enables": "hand landmark tracking without a seed box",
+                "package": "mediapipe"
+            },
+            {
+                "enables": "CSRT/KCF/MOSSE object tracking with scale changes",
+                "package": "opencv-python"
+            }
+        ],
+        "required": [
+            "python3 >= 3.10",
+            "ffmpeg",
+            "ffprobe",
+            "numpy"
+        ]
+    },
+    "description": "Follows a hand or an object through a clip and produces position/size keyframes (JSON + Kdenlive/MLT animated-rect string) that can drive a Transform effect, a title, a mask or a reframe. Hand tracking uses MediaPipe landmarks when available; objects (or a hand seeded with a box) use an OpenCV tracker when available and otherwise a built-in template-matching tracker that only needs numpy + ffmpeg.",
+    "entry": "track_object.py",
+    "examples": [
+        {
+            "command": "track_object.py clip.mp4 --mode hand --hand-landmark index_tip -o hand.json",
+            "title": "Follow a hand (MediaPipe, no seed needed)"
+        },
+        {
+            "command": "track_object.py clip.mp4 --start 2.5 --bbox 0.40,0.30,0.18,0.25 -o object.json",
+            "title": "Follow an object seeded at 2.5 s, normalized box"
+        },
+        {
+            "command": "track_object.py clip.mp4 --bbox 320,180,120,90 --step 3 --analysis-width 480 --epsilon 6 --max-keyframe-interval 15",
+            "title": "Fast preview pass, one keyframe per ~15 frames at most"
+        }
+    ],
+    "id": "track-object",
+    "inputs": [
+        {
+            "description": "Video file to analyse (any format ffmpeg can decode). In the editor this is normally the source file of the selected clip.",
+            "label": "Input video",
+            "name": "input",
+            "required": true,
+            "type": "file"
+        }
+    ],
+    "license": "GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL",
+    "name": "Track hand / object",
+    "name_pt_BR": "Seguir m\u00e3o / objeto",
+    "output_schema": "mcplive.track-object/1",
+    "outputs": [
+        {
+            "default": null,
+            "description": "Path of the JSON file to write (schema mcplive.track-object/1). Defaults to <input>.track.json; '-' means stdout.",
+            "label": "Keyframes JSON",
+            "name": "output",
+            "required": false,
+            "type": "file"
+        }
+    ],
+    "parameters": [
+        {
+            "choices": [
+                "object",
+                "hand"
+            ],
+            "default": "object",
+            "description": "'hand' enables MediaPipe landmark tracking (no seed box needed); 'object' tracks whatever the seed box contains. A hand can also be tracked in object mode by seeding a box around it.",
+            "label": "Target",
+            "name": "mode",
+            "type": "enum"
+        },
+        {
+            "choices": [
+                "auto",
+                "mediapipe",
+                "opencv",
+                "template"
+            ],
+            "default": "auto",
+            "description": "auto = mediapipe for unseeded hands, else opencv if installed, else the built-in template matcher. Force a backend to make runs reproducible across machines.",
+            "label": "Tracking backend",
+            "name": "backend",
+            "type": "enum"
+        },
+        {
+            "default": null,
+            "description": "Box around the target in the frame at 'start'. Pixel values, or 0..1 fractions (auto-detected, or forced with bbox_normalized). Required for object mode and for the opencv/template backends; in the editor this comes from dragging a rectangle on the monitor.",
+            "label": "Seed box (x,y,w,h)",
+            "name": "bbox",
+            "type": "rect"
+        },
+        {
+            "default": false,
+            "description": "Force bbox values to be read as 0..1 fractions of width/height even when a value is larger than 1.",
+            "label": "Seed box is normalized",
+            "name": "bbox_normalized",
+            "type": "bool"
+        },
+        {
+            "default": 0.0,
+            "description": "First analysed instant, in seconds from the start of the file. The seed box refers to this frame.",
+            "label": "Start time",
+            "min": 0,
+            "name": "start",
+            "type": "float",
+            "unit": "s"
+        },
+        {
+            "default": null,
+            "description": "Last analysed instant in seconds; null tracks to the end of the file.",
+            "label": "End time",
+            "min": 0,
+            "name": "end",
+            "type": "float",
+            "unit": "s"
+        },
+        {
+            "default": 1,
+            "description": "Frame sampling stride. Higher is faster and produces fewer keyframes; fast targets need step 1 so they stay inside the search window.",
+            "label": "Analyse every Nth frame",
+            "max": 60,
+            "min": 1,
+            "name": "step",
+            "type": "int"
+        },
+        {
+            "default": 640,
+            "description": "Frames are downscaled to this width before tracking (0 = native). Lower is much faster; raise it for small/distant targets. Reported coordinates are always in source pixels/normalized units.",
+            "label": "Analysis width (px)",
+            "max": 7680,
+            "min": 0,
+            "name": "analysis_width",
+            "type": "int"
+        },
+        {
+            "default": 96,
+            "description": "How far (analysis pixels) the template matcher looks around the last known position each sample. Must exceed the target's movement between samples; larger is slower and more prone to false matches.",
+            "label": "Search radius (template backend)",
+            "max": 1024,
+            "min": 8,
+            "name": "search_radius",
+            "type": "int",
+            "unit": "px"
+        },
+        {
+            "default": 0.45,
+            "description": "Matches scoring below this count as 'target lost' (template: NCC score; mediapipe: detection/tracking confidence). Lower it for blurry/occluded targets, raise it to reject look-alikes.",
+            "label": "Minimum confidence",
+            "max": 1.0,
+            "min": 0.0,
+            "name": "min_confidence",
+            "type": "float"
+        },
+        {
+            "default": 12,
+            "description": "Lost runs of at most this many frames are filled by linear interpolation (flagged interpolated=true). Longer losses become invisible segments (opacity 0 in the MLT rect string).",
+            "label": "Interpolate gaps up to (frames)",
+            "max": 600,
+            "min": 0,
+            "name": "max_gap",
+            "type": "int",
+            "unit": "frames"
+        },
+        {
+            "default": 5,
+            "description": "Centred moving-average window applied to position/size inside each visible run. 1 disables smoothing; larger removes jitter but lags on fast direction changes.",
+            "label": "Smoothing window (samples)",
+            "max": 61,
+            "min": 1,
+            "name": "smoothing",
+            "type": "int"
+        },
+        {
+            "default": 2.0,
+            "description": "A sample becomes a keyframe only when the centre or the size moved more than this many source pixels since the last keyframe (visibility changes and run boundaries always keyframe). 0 keeps every sample.",
+            "label": "Keyframe reduction epsilon (px)",
+            "max": 200.0,
+            "min": 0.0,
+            "name": "epsilon",
+            "type": "float",
+            "unit": "px"
+        },
+        {
+            "default": 0,
+            "description": "Upper bound on the distance between keyframes even when the target is still; 0 disables. Useful when a consumer interpolates poorly over long spans.",
+            "label": "Force keyframe every N frames",
+            "max": 3600,
+            "min": 0,
+            "name": "max_keyframe_interval",
+            "type": "int",
+            "unit": "frames"
+        },
+        {
+            "choices": [
+                "center",
+                "top-left",
+                "top",
+                "top-right",
+                "left",
+                "right",
+                "bottom-left",
+                "bottom",
+                "bottom-right"
+            ],
+            "default": "center",
+            "description": "Which point of the tracked box is reported as anchor_x/anchor_y in each keyframe (e.g. 'bottom' to pin a label under a hand, 'center' to centre an overlay on the target).",
+            "label": "Anchor point",
+            "name": "anchor",
+            "type": "enum"
+        },
+        {
+            "choices": [
+                "palm",
+                "wrist",
+                "index_tip",
+                "thumb_tip"
+            ],
+            "default": "palm",
+            "description": "Landmark the reported box is centred on: palm centre (mean of wrist + finger bases), wrist, index fingertip or thumb tip.",
+            "label": "Hand point to follow (mediapipe)",
+            "name": "hand_landmark",
+            "type": "enum"
+        },
+        {
+            "default": 0,
+            "description": "Index of the detected hand to follow when more than one is in frame (0 = first detected).",
+            "label": "Which hand (mediapipe)",
+            "max": 3,
+            "min": 0,
+            "name": "hand_index",
+            "type": "int"
+        },
+        {
+            "default": 0.15,
+            "description": "Grow the landmark bounding box by this fraction of its size on each side, so fingers at the edge are not clipped.",
+            "label": "Hand box padding (mediapipe)",
+            "max": 2.0,
+            "min": 0.0,
+            "name": "bbox_padding",
+            "type": "float"
+        },
+        {
+            "choices": [
+                "csrt",
+                "kcf",
+                "mosse"
+            ],
+            "default": "csrt",
+            "description": "csrt = most accurate, slowest, handles scale; kcf = fast, fixed size; mosse = fastest, least robust. Only used by the opencv backend.",
+            "label": "OpenCV tracker",
+            "name": "tracker",
+            "type": "enum"
+        },
+        {
+            "default": 0.0,
+            "description": "Template backend only: blend each accepted match into the template by this rate so slow appearance changes are followed. 0 keeps the original template; high values can drift onto the background.",
+            "label": "Template adaptation rate",
+            "max": 0.5,
+            "min": 0.0,
+            "name": "template_update",
+            "type": "float"
+        }
+    ],
+    "runtime": "python3",
+    "schema": "mcplive.script/1",
+    "version": "1.0.0"
+}

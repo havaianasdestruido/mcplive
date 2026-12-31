@@ -1,0 +1,119 @@
+{
+  "category": "editing",
+  "description": "Detect scene changes with FFmpeg's scene score and split a video into one file per scene, reporting the scene list as JSON.",
+  "entrypoint": "split_scenes.py",
+  "id": "split-scenes",
+  "input": {
+    "description": "A single video file with at least one video stream.",
+    "kind": "video_file"
+  },
+  "license": "GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL",
+  "name": "Split into Scenes",
+  "output": {
+    "description": "JSON printed to stdout: input metadata, the parameters used, and a gapless scene list (index, start, end, duration, cut score, output file). Progress and errors go to stderr. Exit code 0 on success, 1 on runtime failure, 2 on invalid arguments.",
+    "files": "One video file per scene in output_dir, unless detect_only is set.",
+    "kind": "json_report"
+  },
+  "parameters": [
+    {
+      "cli": "--threshold",
+      "default": 0.4,
+      "description": "Scene-score threshold for a cut. Lower values detect more, smaller scenes; higher values only catch hard cuts.",
+      "maximum": 1.0,
+      "minimum_exclusive": 0.0,
+      "name": "threshold",
+      "type": "float"
+    },
+    {
+      "cli": "--min-scene-duration",
+      "default": 1.0,
+      "description": "Scenes shorter than this are merged into a neighbour. 0 disables merging.",
+      "minimum": 0.0,
+      "name": "min_scene_duration",
+      "type": "float",
+      "unit": "seconds"
+    },
+    {
+      "cli": "--output-dir",
+      "default": ".",
+      "description": "Directory that receives the scene files.",
+      "name": "output_dir",
+      "type": "directory"
+    },
+    {
+      "cli": "--prefix",
+      "default": "scene",
+      "description": "Output filename prefix; files are named <prefix>_001.<container>, <prefix>_002.<container>, ...",
+      "name": "prefix",
+      "type": "string"
+    },
+    {
+      "cli": "--container",
+      "default": "mp4",
+      "description": "Output container/extension, e.g. mp4 or mkv.",
+      "name": "container",
+      "type": "string"
+    },
+    {
+      "cli": "--detect-only",
+      "default": false,
+      "description": "Only detect and report scenes as JSON; write no video files.",
+      "name": "detect_only",
+      "type": "boolean"
+    },
+    {
+      "cli": "--copy-streams",
+      "default": false,
+      "description": "Stream-copy instead of re-encoding: fast and lossless, but cuts snap to the nearest keyframe.",
+      "name": "copy_streams",
+      "type": "boolean"
+    },
+    {
+      "cli": "--crf",
+      "default": 18,
+      "description": "libx264 CRF quality when re-encoding (ignored with copy_streams).",
+      "maximum": 51,
+      "minimum": 0,
+      "name": "crf",
+      "type": "integer"
+    },
+    {
+      "cli": "--preset",
+      "default": "medium",
+      "description": "libx264 preset when re-encoding (ignored with copy_streams).",
+      "name": "preset",
+      "type": "string"
+    },
+    {
+      "cli": "--no-audio",
+      "default": false,
+      "description": "Drop the audio track from the scene files.",
+      "name": "no_audio",
+      "type": "boolean"
+    },
+    {
+      "cli": "--overwrite",
+      "default": false,
+      "description": "Overwrite existing scene files instead of refusing to run.",
+      "name": "overwrite",
+      "type": "boolean"
+    },
+    {
+      "cli": "--json",
+      "default": null,
+      "description": "Also write the JSON report to this file (it is always printed to stdout).",
+      "name": "json_path",
+      "type": "file"
+    }
+  ],
+  "requirements": {
+    "binaries": [
+      "ffmpeg",
+      "ffprobe"
+    ],
+    "python_packages": []
+  },
+  "runtime": "python3",
+  "schema_version": 1,
+  "version": "1.0.0"
+}

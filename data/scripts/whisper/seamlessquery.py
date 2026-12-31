@@ -15,8 +15,10 @@ def main(**kwargs):
     kwargs = {**kwargs_def, **kwargs}
     task = kwargs['task']
     if task == "download":
-        processor = AutoProcessor.from_pretrained("facebook/seamless-m4t-v2-large")
-        model = SeamlessM4Tv2Model.from_pretrained("facebook/seamless-m4t-v2-large")
+        # trust_remote_code stays off explicitly: downloading weights
+        # must never execute code shipped in the model repo.
+        processor = AutoProcessor.from_pretrained("facebook/seamless-m4t-v2-large", trust_remote_code=False)
+        model = SeamlessM4Tv2Model.from_pretrained("facebook/seamless-m4t-v2-large", trust_remote_code=False)
     else:
         print("Usage:", flush=True)
         print("task=download : download seamless m4t v2 model and weight", flush=True)
@@ -26,4 +28,4 @@ def main(**kwargs):
 
 
 if __name__ == "__main__":
-    sys.exit(main(**dict(arg.split('=') for arg in sys.argv[1:])))
+    sys.exit(main(**dict(arg.split('=', 1) for arg in sys.argv[1:] if '=' in arg)))

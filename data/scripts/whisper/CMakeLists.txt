@@ -13,5 +13,7 @@ INSTALL(FILES
     requirements-cuda126.txt
     requirements-cuda128.txt
     requirements-cuda130.txt
+    requirements-cuda132.txt
+    requirements-cuda134.txt
 
 DESTINATION ${KDE_INSTALL_DATADIR}${DATA_INSTALL_PREFIX}/scripts/whisper)
