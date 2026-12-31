@@ -9,9 +9,13 @@
 #include "pythoninterfaces/speechtotext.h"
 
 #include <QDialog>
+#include <QFuture>
 #include <QMutex>
 #include <QProcess>
 
+#include <atomic>
+
+class QLabel;
 class QProgressBar;
 class QToolButton;
 class QGroupBox;
@@ -29,6 +33,12 @@ private:
     SpeechToText *m_engine;
     QProgressBar *m_pb;
     QToolButton *m_tb;
+    QLabel *m_status;
+    QMutex m_logMutex;
+    QString m_logTail;
+    std::atomic<bool> m_running{false};
+    std::atomic<bool> m_cancelRequested{false};
+    QFuture<void> m_downloadJob;
     QString m_scriptPath;
     QStringList m_args;
     int m_downloadProgress{-1};

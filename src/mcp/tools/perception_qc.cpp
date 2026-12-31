@@ -17,6 +17,7 @@
 #include "mcp/tools/toolregistry.h"
 #include "timeline2/model/timelineitemmodel.hpp"
 #include "utils/gentime.h"
+#include "xml/xml.hpp"
 
 #include <QDomDocument>
 #include <QDomElement>
@@ -33,6 +34,7 @@
 #include <map>
 #include <memory>
 #include <set>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -43,9 +45,29 @@ namespace {
 
 QString displayId(const char *kind, int sessionId)
 {
+    // Memoized per document revision: existingPersistentId walks every
+    // timeline and fetches the clip producer, and one QC issue used to
+    // pay that 3-6 times (message args + clip_id + track_id) for the
+    // same ids. Any edit/undo/document switch bumps the revision
+    // (ids.h), which drops the memo, so ids can never go stale.
+    // GUI thread only, like every handler here.
+    static std::unordered_map<qint64, QString> memo;
+    static quint64 memoRevision = 0;
+    const quint64 revision = currentRevision();
+    if (revision != memoRevision) {
+        memo.clear();
+        memoRevision = revision;
+    }
+    const qint64 key = (qint64(sessionId) << 8) | qint64(kind[0]) << 4 | qint64(kind[1]); // kind is clip/track/composition
+    const auto hit = memo.find(key);
+    if (hit != memo.end()) {
+        return hit->second;
+    }
     const QString uuid = existingPersistentId(QLatin1String(kind), sessionId);
-    return uuid.isEmpty() ? QString(QLatin1String(kind) + QLatin1Char(':') + QString::number(sessionId))
-                          : QString(QLatin1String(kind) + QLatin1Char(':') + uuid);
+    QString id = uuid.isEmpty() ? QString(QLatin1String(kind) + QLatin1Char(':') + QString::number(sessionId))
+                                : QString(QLatin1String(kind) + QLatin1Char(':') + uuid);
+    memo.emplace(key, id);
+    return id;
 }
 
 QString normalizeUuidString(QString value)
@@ -121,6 +143,9 @@ std::vector<ClipRef> allClips(const TimelineItemModel &model)
 {
     std::vector<ClipRef> clips;
     const int trackRows = model.rowCount();
+    if (trackRows > 0) {
+        clips.reserve(size_t(trackRows) * 16);
+    }
     for (int row = 0; row < trackRows; ++row) {
         const QModelIndex trackIndex = model.index(row, 0);
         const int trackId = model.data(trackIndex, TimelineModel::ItemIdRole).toInt();
@@ -160,6 +185,11 @@ std::vector<ClipRef> allClips(const TimelineItemModel &model)
 struct Issues {
     QJsonArray list;
     std::map<QString, int> byKind;
+    int total = 0;
+    // A pathological timeline (100k overlapping subtitle cues, every
+    // bin clip missing) must not produce an unbounded reply; counts
+    // and summary stay exact, only the detailed list is capped.
+    static constexpr int kMaxListed = 1000;
 
     void add(const QString &kind, const QString &severity, int frame, int endFrame, const QString &message, const QString &clipId = QString(),
              const QString &trackId = QString())
@@ -178,7 +208,10 @@ struct Issues {
             issue.insert(QStringLiteral("track_id"), trackId);
         }
         issue.insert(QStringLiteral("message"), message);
-        list.append(issue);
+        ++total;
+        if (list.size() < kMaxListed) {
+            list.append(issue);
+        }
         byKind[kind]++;
     }
 };
@@ -258,12 +291,13 @@ void checkMissingMedia(const std::vector<ClipRef> &clips, Issues &issues)
             continue;
         }
         const bool inTimeline = usedBinIds.count(binId) > 0;
+        const QString wireId = binClipWireId(clip);
         issues.add(QStringLiteral("missing_media"), inTimeline ? QStringLiteral("error") : QStringLiteral("warning"), 0, 0,
                    QStringLiteral("Bin clip %1 (%2) is %3%4. Relink it with media_relink (bin_id + path/search_folder, or all_missing=true) before exporting%5.")
-                       .arg(binClipWireId(clip), clip->name(), missing ? QStringLiteral("missing/offline") : QStringLiteral("proxy-only (original offline)"),
+                       .arg(wireId, clip->name(), missing ? QStringLiteral("missing/offline") : QStringLiteral("proxy-only (original offline)"),
                             inTimeline ? QStringLiteral(" and is used in this timeline") : QStringLiteral(" (not used in this timeline)"),
                             inTimeline ? QStringLiteral(", or the render will show placeholder frames") : QString()),
-                   binClipWireId(clip));
+                   wireId);
     }
 }
 
@@ -292,6 +326,14 @@ void checkSubtitles(TimelineItemModel &model, int durationFrames, Issues &issues
     });
     const Cue *prev = nullptr;
     for (const Cue &cue : cues) {
+        // Built lazily: most cues are fine and need no id string.
+        const bool overlapsPrev = prev != nullptr && prev->layer == cue.layer && cue.start < prev->end;
+        if (cue.end > cue.start && !overlapsPrev && (durationFrames <= 0 || cue.end <= durationFrames)) {
+            if (prev == nullptr || prev->layer != cue.layer || cue.end > prev->end) {
+                prev = &cue;
+            }
+            continue;
+        }
         const QString cueId = QString(QLatin1String("subtitle:") + QString::number(cue.id));
         if (cue.end <= cue.start) {
             issues.add(QStringLiteral("subtitle_invalid_range"), QStringLiteral("error"), cue.start, cue.end,
@@ -350,11 +392,11 @@ void checkTitleSafeArea(KdenliveDoc *doc, const std::vector<ClipRef> &clips, Iss
         // lesson): empty means "cannot check yet", never an issue.
         const QString xmldata = binClip->getProducerProperty(QStringLiteral("xmldata"));
         QDomDocument xml;
-        if (xmldata.isEmpty() || !xml.setContent(xmldata)) {
+        if (xmldata.isEmpty() || Xml::xmlExceedsNestingDepth(xmldata) || !xml.setContent(xmldata)) {
             continue;
         }
         const QDomNodeList items = xml.documentElement().elementsByTagName(QStringLiteral("item"));
-        for (int i = 0; i < items.count(); ++i) {
+        for (int i = 0; i < items.count() && i < 10000; ++i) {
             const QDomElement item = items.at(i).toElement();
             if (item.attribute(QStringLiteral("type")) != QLatin1String("QGraphicsTextItem")) {
                 continue;
@@ -382,6 +424,9 @@ void checkTitleSafeArea(KdenliveDoc *doc, const std::vector<ClipRef> &clips, Iss
 void checkAudio(const TimelineItemModel &model, const std::vector<ClipRef> &clips, Issues &issues)
 {
     auto binModel = pCore ? pCore->projectItemModel() : nullptr;
+    // Many timeline clips share one bin clip: resolve its type once
+    // instead of a locked hash lookup + shared_ptr churn per clip.
+    std::unordered_map<QString, ClipType::ProducerType> binTypes;
     for (const ClipRef &clip : clips) {
         if (clip.trackKind != QLatin1String("audio")) {
             continue;
@@ -390,8 +435,13 @@ void checkAudio(const TimelineItemModel &model, const std::vector<ClipRef> &clip
         // audio. Type is cached metadata, safe headless (no producer
         // queries, no frameDuration).
         if (binModel && !clip.binId.isEmpty()) {
-            if (auto binClip = binModel->getClipByBinID(clip.binId)) {
-                const auto type = binClip->clipType();
+            auto cachedType = binTypes.find(clip.binId);
+            if (cachedType == binTypes.end()) {
+                auto binClip = binModel->getClipByBinID(clip.binId);
+                cachedType = binTypes.emplace(clip.binId, binClip ? binClip->clipType() : ClipType::Unknown).first;
+            }
+            {
+                const auto type = cachedType->second;
                 if (type == ClipType::Video || type == ClipType::Image || type == ClipType::Color || type == ClipType::Text) {
                     issues.add(QStringLiteral("audio_missing"), QStringLiteral("warning"), clip.start, clip.end,
                                QStringLiteral("Clip %1 (%2) sits on audio track %3 but its source has no audio stream. Replace it with an audio/AV clip, or remove it if the silence is not intentional.")
@@ -410,23 +460,21 @@ void checkAudio(const TimelineItemModel &model, const std::vector<ClipRef> &clip
         if (!volume) {
             continue;
         }
-        for (const auto &pair : volume->getAllParameters()) {
-            if (pair.first != QLatin1String("level")) {
-                continue;
-            }
-            const QString level = pair.second.toString();
-            if (level.isEmpty() || level.contains(QLatin1Char('='))) {
-                break; // keyframed envelope: not a static extreme
-            }
+        // Direct lookup instead of getAllParameters(), which built a
+        // QVector of every parameter (QVariant copies) per audio clip
+        // just to find "level".
+        const QString level = volume->getParamFromName(QStringLiteral("level")).toString();
+        if (!level.isEmpty() && !level.contains(QLatin1Char('='))) { // '=' = keyframed envelope, not a static extreme
             bool ok = false;
             const double db = level.toDouble(&ok);
-            if (ok && (db > 12.0 || db < -60.0)) {
+            // NaN comparisons are all false, so a corrupt level=nan
+            // used to pass QC silently; inf/-inf parse as numbers too.
+            if (ok && (!std::isfinite(db) || db > 12.0 || db < -60.0)) {
                 issues.add(QStringLiteral("audio_volume_extreme"), QStringLiteral("warning"), clip.start, clip.end,
-                           QStringLiteral("Clip %1 volume is %2 dB, outside the sane -60..+12 dB band: likely clipping or inaudible. Bring it back with audio_edit action set_volume (typical dialogue/music: -18..0 dB), or measure first with loudness_measure.")
+                           QStringLiteral("Clip %1 volume is %2 dB, outside the sane -60..+12 dB band (or not a finite number): likely clipping or inaudible. Bring it back with audio_edit action set_volume (typical dialogue/music: -18..0 dB), or measure first with loudness_measure.")
                                .arg(displayId("clip", clip.id), QString::number(db, 'f', 1)),
                            displayId("clip", clip.id), displayId("track", clip.trackId));
             }
-            break;
         }
     }
 }
@@ -437,6 +485,11 @@ ToolResult qcReport(const QJsonObject &args)
 {
     std::set<QString> wanted;
     const QJsonArray checksArg = args.value(QStringLiteral("checks")).toArray();
+    if (args.contains(QStringLiteral("checks")) && checksArg.isEmpty()) {
+        // [] used to mean "run everything", the opposite of what an
+        // empty selection says; omit checks for all.
+        return ToolResult::error(QStringLiteral("checks is empty: omit it to run all checks, or list a subset of: %1.").arg(allChecks().join(QStringLiteral(", "))));
+    }
     if (checksArg.isEmpty()) {
         for (const QString &check : allChecks()) {
             wanted.insert(check);
@@ -453,8 +506,8 @@ ToolResult qcReport(const QJsonObject &args)
     }
     const bool hasTarget = args.contains(QStringLiteral("target_frames"));
     const int targetFrames = args.value(QStringLiteral("target_frames")).toInt(0);
-    if (hasTarget && targetFrames < 1) {
-        return ToolResult::error(QStringLiteral("target_frames must be >= 1 (got %1). Pass the intended sequence length in frames, e.g. 750 for 30 s at 25 fps, or omit it.")
+    if (hasTarget && (targetFrames < 1 || targetFrames > 100000000)) {
+        return ToolResult::error(QStringLiteral("target_frames must be 1..100000000 (got %1). Pass the intended sequence length in frames, e.g. 750 for 30 s at 25 fps, or omit it.")
                                      .arg(targetFrames));
     }
 
@@ -504,10 +557,30 @@ ToolResult qcReport(const QJsonObject &args)
         }
     }
 
+    // Bounded page: a pathological timeline (100k gaps/subtitle cues)
+    // must not return an unbounded issues array. issue_count/summary
+    // stay exact; page with offset/limit.
+    const int limit = qBound(1, args.value(QStringLiteral("limit")).toInt(200), 1000);
+    const int offset = qMax(0, args.value(QStringLiteral("offset")).toInt(0));
+    QJsonArray page;
+    for (int i = offset; i < issues.list.size() && page.size() < limit; ++i) {
+        page.append(issues.list.at(i));
+    }
     QJsonObject out;
-    out.insert(QStringLiteral("ok"), issues.list.isEmpty());
-    out.insert(QStringLiteral("issue_count"), issues.list.size());
-    out.insert(QStringLiteral("issues"), issues.list);
+    // issues.list is capped (kMaxListed); total/byKind stay exact, so
+    // ok/issue_count must come from total, not the capped list.
+    out.insert(QStringLiteral("ok"), issues.total == 0);
+    out.insert(QStringLiteral("issue_count"), issues.total);
+    out.insert(QStringLiteral("issues"), page);
+    out.insert(QStringLiteral("offset"), offset);
+    if (issues.total > issues.list.size()) {
+        out.insert(QStringLiteral("issues_truncated"), true);
+        out.insert(QStringLiteral("issues_listed"), issues.list.size());
+    }
+    if (offset + page.size() < issues.list.size()) {
+        out.insert(QStringLiteral("truncated"), true);
+        out.insert(QStringLiteral("next_offset"), offset + page.size());
+    }
     out.insert(QStringLiteral("summary"), summary);
     out.insert(QStringLiteral("checks_run"), checksRun);
     out.insert(QStringLiteral("sequence_id"), QString(QLatin1String("sequence:") + resolved.uuid.toString(QUuid::WithoutBraces)));
@@ -543,6 +616,17 @@ void registerQcTools(ToolRegistry &registry)
     target.insert(QStringLiteral("description"),
                   QStringLiteral("Intended sequence length in frames (e.g. 750 = 30 s at 25 fps). When given, a duration_mismatch issue is reported if the sequence differs."));
     properties.insert(QStringLiteral("target_frames"), target);
+    QJsonObject limitProp;
+    limitProp.insert(QStringLiteral("type"), QStringLiteral("integer"));
+    limitProp.insert(QStringLiteral("minimum"), 1);
+    limitProp.insert(QStringLiteral("maximum"), 1000);
+    limitProp.insert(QStringLiteral("description"), QStringLiteral("Max issues returned (default 200); issue_count/summary stay exact, page with offset."));
+    properties.insert(QStringLiteral("limit"), limitProp);
+    QJsonObject offsetProp;
+    offsetProp.insert(QStringLiteral("type"), QStringLiteral("integer"));
+    offsetProp.insert(QStringLiteral("minimum"), 0);
+    offsetProp.insert(QStringLiteral("description"), QStringLiteral("Issues page offset (default 0); see next_offset."));
+    properties.insert(QStringLiteral("offset"), offsetProp);
     QJsonObject checks;
     checks.insert(QStringLiteral("type"), QStringLiteral("array"));
     QJsonObject items;

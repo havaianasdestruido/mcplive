@@ -25,12 +25,14 @@
 #include <QRegularExpression>
 #include <QString>
 #include <QStringList>
-#include <QTextStream>
+#include <QTemporaryFile>
 #include <QUuid>
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <memory>
+#include <vector>
 
 namespace Mcp {
 namespace {
@@ -65,8 +67,11 @@ ResolvedTimeline resolveTimeline(const QJsonObject &args)
         }
     } else {
         uuid = out.doc->activeUuid;
-        if (uuid.isNull() && !out.doc->getTimelinesUuids().isEmpty()) {
-            uuid = out.doc->getTimelinesUuids().first();
+        if (uuid.isNull()) {
+            const QList<QUuid> all = out.doc->getTimelinesUuids();
+            if (!all.isEmpty()) {
+                uuid = all.first();
+            }
         }
     }
     if (uuid.isNull()) {
@@ -86,9 +91,14 @@ double fps()
     return f > 0 ? f : 25.0;
 }
 
+int framesOf(const GenTime &time, double fpsValue)
+{
+    return time.frames(fpsValue);
+}
+
 int framesOf(const GenTime &time)
 {
-    return time.frames(fps());
+    return framesOf(time, fps());
 }
 
 GenTime timeOf(int frame)
@@ -148,10 +158,12 @@ bool parseCueId(const QJsonObject &args, int &sessionId, ToolResult &error)
     return true;
 }
 
-QJsonObject cueJson(const std::shared_ptr<SubtitleModel> &subs, int id)
+// knownLayer/knownStart let list pass values it already computed for
+// sorting instead of paying two more model lookups per cue.
+QJsonObject cueJson(const std::shared_ptr<SubtitleModel> &subs, int id, int knownLayer = -1, int knownStart = -1)
 {
-    const int layer = subs->getLayerForId(id);
-    const int start = framesOf(subs->getStartPosForId(id));
+    const int layer = knownLayer >= 0 ? knownLayer : subs->getLayerForId(id);
+    const int start = knownStart >= 0 ? knownStart : framesOf(subs->getStartPosForId(id));
     const int end = subs->getSubtitleEnd(id);
     QJsonObject cue;
     cue.insert(QStringLiteral("id"), cueId(id));
@@ -181,37 +193,88 @@ QJsonObject styleJson(const QString &name, const SubtitleStyle &style)
     return out;
 }
 
-QString timestamp(int frame, bool vtt)
+// Append "HH:MM:SS,mmm" (or .mmm for VTT) without QString::arg
+// allocations (a16). qint64 total kept: frame up to the schema maximum
+// (100M) at low fps is >24 days, overflowing an int millisecond total.
+void appendTimestamp(QString &out, int frame, bool vtt, double fpsValue)
 {
-    const double seconds = frame / fps();
-    const int totalMs = static_cast<int>(std::llround(seconds * 1000.0));
-    const int h = totalMs / 3600000;
-    const int m = (totalMs / 60000) % 60;
-    const int s = (totalMs / 1000) % 60;
-    const int ms = totalMs % 1000;
-    return QStringLiteral("%1:%2:%3%4%5")
-        .arg(h, 2, 10, QLatin1Char('0'))
-        .arg(m, 2, 10, QLatin1Char('0'))
-        .arg(s, 2, 10, QLatin1Char('0'))
-        .arg(vtt ? QStringLiteral(".") : QStringLiteral(","))
-        .arg(ms, 3, 10, QLatin1Char('0'));
+    const qint64 totalMs = frame <= 0 ? 0 : std::llround(frame / fpsValue * 1000.0);
+    char buf[32];
+    const int len = std::snprintf(buf, sizeof(buf), "%02lld:%02lld:%02lld%c%03lld",
+                                  static_cast<long long>(totalMs / 3600000),
+                                  static_cast<long long>((totalMs / 60000) % 60),
+                                  static_cast<long long>((totalMs / 1000) % 60), vtt ? '.' : ',',
+                                  static_cast<long long>(totalMs % 1000));
+    out.append(QLatin1String(buf, len));
 }
+
+constexpr int kMaxFrame = 100000000; // matches the input schema
+constexpr int kMaxCueChars = 4000;   // same bound as ai_translate segments
 
 /** Validate start/end/text shared by add/update. Teaches ranges. */
 bool validateCue(int start, int end, const QString &text, ToolResult &error)
 {
-    if (start < 0) {
-        error = ToolResult::error(QStringLiteral("start_frame must be >= 0 (got %1). Frames are integers at the project fps; omit nothing, pass e.g. start_frame 0.").arg(start));
+    if (start < 0 || start > kMaxFrame) {
+        error = ToolResult::error(
+            QStringLiteral("start_frame must be 0..%1 (got %2). Frames are integers at the project fps, e.g. start_frame 0.").arg(kMaxFrame).arg(start));
         return false;
     }
-    if (end <= start) {
-        error = ToolResult::error(QStringLiteral("end_frame (%1) must be greater than start_frame (%2); a cue needs at least 1 frame, typically 25-75 frames (1-3 s).").arg(end).arg(start));
+    if (end <= start || end > kMaxFrame) {
+        error = ToolResult::error(
+            QStringLiteral("end_frame (%1) must be greater than start_frame (%2) and at most %3; a cue needs at least 1 frame, typically 25-75 frames (1-3 s).")
+                .arg(end)
+                .arg(start)
+                .arg(kMaxFrame));
         return false;
     }
     if (text.trimmed().isEmpty()) {
         error = ToolResult::error(QStringLiteral("text must not be empty. Pass the cue text, e.g. \"Hello world\" (use \\n for a second line)."));
         return false;
     }
+    for (const QChar ch : text) {
+        if (ch.category() == QChar::Other_Control && ch != QLatin1Char('\n') && ch != QLatin1Char('\t')) {
+            error = ToolResult::error(QStringLiteral("text must not contain control characters (only line breaks). Remove them and retry."));
+            return false;
+        }
+    }
+    if (text.size() > kMaxCueChars) {
+        error = ToolResult::error(
+            QStringLiteral("text is %1 chars (max %2 per cue). Split it into shorter cues.").arg(text.size()).arg(kMaxCueChars));
+        return false;
+    }
+    return true;
+}
+
+/**
+ * Style/font names are written verbatim into the ASS file
+ * ("Style: name,font,..." and "Dialogue: ...,style,..."), so a comma
+ * shifts every following field and a newline injects whole extra
+ * style/dialogue lines into the burn-in file. Reject both.
+ */
+bool validateAssName(const QString &field, const QString &name, ToolResult &error)
+{
+    if (name.trimmed().isEmpty() || name.contains(QLatin1Char(',')) || name.contains(QLatin1Char('%')) || name.contains(QLatin1Char('\n')) || name.contains(QLatin1Char('\r'))) {
+        error = ToolResult::error(
+            QStringLiteral("%1 must be a non-empty name without commas, % or line breaks (got '%2'), e.g. \"Default\" or \"Arial\".").arg(field, name));
+        return false;
+    }
+    return true;
+}
+
+/** Strict integer argument: JSON 1.9 or "12" must not silently truncate. */
+bool intArg(const QJsonObject &args, const QString &field, int fallback, int &value, ToolResult &error)
+{
+    if (!args.contains(field)) {
+        value = fallback;
+        return true;
+    }
+    const QJsonValue raw = args.value(field);
+    const double number = raw.toDouble();
+    if (!raw.isDouble() || !std::isfinite(number) || std::floor(number) != number || number < -2147483648.0 || number > 2147483647.0) {
+        error = ToolResult::error(QStringLiteral("%1 must be an integer (got %2).").arg(field, raw.toVariant().toString()));
+        return false;
+    }
+    value = static_cast<int>(number);
     return true;
 }
 
@@ -238,30 +301,44 @@ ToolResult listAction(const QJsonObject &args)
     QJsonArray cues;
     QJsonArray styles;
     if (subs) {
-        std::vector<int> ids;
-        for (int id : subs->getAllSubIds()) {
-            ids.push_back(id);
-        }
-        std::sort(ids.begin(), ids.end(), [&subs](int a, int b) {
-            const int la = subs->getLayerForId(a);
-            const int lb = subs->getLayerForId(b);
-            if (la != lb) {
-                return la < lb;
-            }
-            return framesOf(subs->getStartPosForId(a)) < framesOf(subs->getStartPosForId(b));
-        });
+        // The model map is already ordered by (layer, start) -- the
+        // exact listing order -- so a page is a map walk plus id
+        // resolution for the window only (a16 subtitleWindow, already
+        // in the model; the rejected hunk was its first caller).
+        const double fpsValue = fps();
         const int limit = qBound(1, args.value(QStringLiteral("limit")).toInt(500), 5000);
-        const int offset = qMax(0, args.value(QStringLiteral("cursor")).toString().toInt());
-        for (int i = offset; i < static_cast<int>(ids.size()) && cues.size() < limit; ++i) {
-            cues.append(cueJson(subs, ids[static_cast<size_t>(i)]));
+        const int count = subs->count();
+        // Clamp before adding: a cursor near INT_MAX must not overflow.
+        const int offset = qBound(0, args.value(QStringLiteral("cursor")).toString().toInt(), count);
+        for (const auto &ref : subs->subtitleWindow(offset, limit)) {
+            const int start = framesOf(ref.start, fpsValue);
+            const int end = framesOf(ref.event->endTime(), fpsValue);
+            QJsonObject cue;
+            cue.insert(QStringLiteral("id"), cueId(ref.id));
+            cue.insert(QStringLiteral("layer"), ref.layer);
+            cue.insert(QStringLiteral("start_frame"), start);
+            cue.insert(QStringLiteral("end_frame"), end);
+            cue.insert(QStringLiteral("duration_frames"), end - start);
+            cue.insert(QStringLiteral("text"), ref.event->text());
+            cue.insert(QStringLiteral("style_name"), ref.event->styleName());
+            cues.append(cue);
         }
-        if (offset + cues.size() < static_cast<int>(ids.size())) {
+        if (offset + cues.size() < count) {
             out.insert(QStringLiteral("next_cursor"), QString::number(offset + cues.size()));
         }
-        out.insert(QStringLiteral("count"), static_cast<int>(ids.size()));
-        for (const auto &pair : subs->getAllSubtitleStyles()) {
+        out.insert(QStringLiteral("count"), count);
+        // Styles ride along on every page; cap them so a pathological
+        // ASS import (thousands of styles) cannot bloat every listing.
+        constexpr int kMaxStylesListed = 500;
+        const auto &allStyles = subs->getAllSubtitleStyles();
+        for (const auto &pair : allStyles) {
+            if (styles.size() >= kMaxStylesListed) {
+                break;
+            }
             styles.append(styleJson(pair.first, pair.second));
         }
+        out.insert(QStringLiteral("styles_count"), static_cast<int>(allStyles.size()));
+        out.insert(QStringLiteral("styles_truncated"), static_cast<int>(allStyles.size()) > styles.size());
         out.insert(QStringLiteral("max_layer"), subs->getMaxLayer());
         out.insert(QStringLiteral("locked"), subs->isLocked());
     } else {
@@ -275,11 +352,13 @@ ToolResult listAction(const QJsonObject &args)
     return ToolResult::ok(out);
 }
 
-ToolResult exportAction(const QJsonObject &args)
+ToolResult exportAction(const QJsonObject &args, bool dryRun)
 {
-    if (permissionMode() == PermissionMode::ReadOnly) {
-        return ToolResult::error(QStringLiteral("Permission mode is read-only; export writes a file. Switch the GUI permission mode to edit/full or unset MCPLIVE_MCP_PERMISSIONS, then retry."));
-    }
+    // Routed through runMutation by subtitlesTool: permission gate
+    // (read-only refusal, allowed roots, confirm_token when overwriting
+    // an existing file), audit log and revision stamp. The old direct
+    // path checked read-only by hand and overwrote files with no
+    // confirmation at all.
     const ResolvedTimeline timeline = resolveTimeline(args);
     if (!timeline.model) {
         return ToolResult::error(timeline.error);
@@ -299,12 +378,38 @@ ToolResult exportAction(const QJsonObject &args)
     if (format != QLatin1String("srt") && format != QLatin1String("vtt")) {
         return ToolResult::error(QStringLiteral("format must be \"srt\" or \"vtt\" (got '%1'); or end path with .srt/.vtt and omit format.").arg(format.isEmpty() ? path : format));
     }
+    // sec-a3: an explicit format used to let the path be anything
+    // (~/.bashrc, an autostart .desktop, a .py in the user scripts
+    // folder) with cue text as content. The extension must match.
+    if (!path.endsWith(QLatin1Char('.') + format, Qt::CaseInsensitive)) {
+        return ToolResult::error(QStringLiteral("Export path must end in .%1: %2. Pick a subtitle file name.").arg(format, path));
+    }
+    const QFileInfo destInfo(path);
+    if (destInfo.exists() && !destInfo.isFile()) {
+        return ToolResult::error(QStringLiteral("Path '%1' is not a regular file; export to a plain .%2 path.").arg(path, format));
+    }
+    if (!destInfo.absoluteDir().exists()) {
+        return ToolResult::error(QStringLiteral("Destination folder does not exist: %1. Create it first or pick another path.").arg(destInfo.absoluteDir().absolutePath()));
+    }
+    if (QFileInfo(path).isSymLink()) {
+        return ToolResult::error(QStringLiteral("Refusing to export over the symbolic link %1 (target %2). Pass the real target path or remove the link.")
+                                     .arg(path, QFileInfo(path).symLinkTarget()));
+    }
     if (!pathAllowed(path, true)) {
         return ToolResult::error(QStringLiteral("Path '%1' is outside the allowed write roots. Export under the project/home directory or extend MCPLIVE_MCP_ROOTS.").arg(path));
     }
-    const bool dryRun = args.value(QStringLiteral("dry_run")).toBool(false);
+    // dryRun comes from runMutation (parsed/validated there); do not
+    // re-read args here -- redeclaring the parameter name in the
+    // outermost block is ill-formed, and it could disagree with the gate.
     const auto subs = ensureSubs(timeline, false);
-    const int count = subs ? subs->count() : 0;
+    int count = 0;
+    if (subs) {
+        for (const auto &item : subs->subtitleList()) {
+            if (item.second.isDialogue()) {
+                ++count;
+            }
+        }
+    }
     QJsonObject out;
     out.insert(QStringLiteral("action"), QStringLiteral("export"));
     out.insert(QStringLiteral("path"), path);
@@ -318,38 +423,78 @@ ToolResult exportAction(const QJsonObject &args)
     if (QFileInfo::exists(path) && !args.value(QStringLiteral("overwrite")).toBool(false)) {
         return ToolResult::error(QStringLiteral("'%1' already exists. Pass overwrite:true to replace it, or choose another path.").arg(path));
     }
-    QFile file(path);
-    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text)) {
+    // Write a temp sibling and commit atomically (commitTempFile):
+    // opening dest directly followed symlinks and truncated a file
+    // created after the exists() check above.
+    QTemporaryFile file(destInfo.absoluteDir().filePath(QStringLiteral(".mcplive-subs-XXXXXX")));
+    file.setAutoRemove(false);
+    if (!file.open()) {
         return ToolResult::error(QStringLiteral("Cannot write '%1': %2. Check the directory exists and is writable.").arg(path, file.errorString()));
     }
-    QTextStream stream(&file);
-    stream.setEncoding(QStringConverter::Utf8);
     const bool vtt = format == QLatin1String("vtt");
+    // Build in one reserved buffer and write once (a16); chronological
+    // order, dialogue-only and text sanitising kept from the integrated
+    // version, as is the atomic temp-file commit below.
+    QString content;
+    content.reserve(qMin<qsizetype>(qsizetype(count) * 64, qsizetype(64) * 1024 * 1024));
     if (vtt) {
-        stream << "WEBVTT\n\n";
+        content += QStringLiteral("WEBVTT\n\n");
     }
     int index = 1;
     if (subs) {
-        auto all = subs->getAllSubtitles();
-        std::sort(all.begin(), all.end(), [](const auto &a, const auto &b) {
-            if (a.first.first != b.first.first) {
-                return a.first.first < b.first.first;
+        // Sort pointers into the ordered map instead of copying every
+        // event: chronological order (layer as tiebreak), since
+        // SRT/VTT players and re-import expect cues in time order.
+        std::vector<const std::pair<const std::pair<int, GenTime>, SubtitleEvent> *> all;
+        all.reserve(subs->subtitleList().size());
+        for (const auto &item : subs->subtitleList()) {
+            if (item.second.isDialogue()) {
+                all.push_back(&item);
             }
-            return a.first.second < b.first.second;
+        }
+        std::sort(all.begin(), all.end(), [](const auto *a, const auto *b) {
+            if (a->first.second != b->first.second) {
+                return a->first.second < b->first.second;
+            }
+            return a->first.first < b->first.first;
         });
-        for (const auto &item : all) {
-            const int start = framesOf(item.first.second);
-            const int end = framesOf(item.second.endTime());
+        const double fpsValue = fps();
+        for (const auto *item : all) {
+            const int start = framesOf(item->first.second, fpsValue);
+            const int end = framesOf(item->second.endTime(), fpsValue);
             if (!vtt) {
-                stream << index++ << "\n";
+                content += QString::number(index++);
+                content += QLatin1Char('\n');
             }
-            stream << timestamp(start, vtt) << " --> " << timestamp(end, vtt) << "\n";
-            QString text = item.second.text();
-            text.replace(QStringLiteral("\\N"), QStringLiteral("\n"));
-            stream << text.trimmed() << "\n\n";
+            appendTimestamp(content, start, vtt, fpsValue);
+            content += QStringLiteral(" --> ");
+            appendTimestamp(content, end, vtt, fpsValue);
+            content += QLatin1Char('\n');
+            QString text = item->second.text();
+            if (text.contains(QLatin1String("\\N"))) {
+                text.replace(QStringLiteral("\\N"), QStringLiteral("\n"));
+            }
+            text = text.trimmed();
+            // A blank line would split the cue on re-import; a literal
+            // "-->" is invalid inside a WebVTT cue payload.
+            text.replace(QRegularExpression(QStringLiteral("\n[ \t]*\n+")), QStringLiteral("\n"));
+            if (vtt) {
+                text.replace(QLatin1String("-->"), QLatin1String("--&gt;"));
+            }
+            content += text;
+            content += QStringLiteral("\n\n");
         }
     }
+    const QByteArray bytes = content.toUtf8();
+    if (file.write(bytes) != bytes.size()) {
+        return ToolResult::error(QStringLiteral("Could not write '%1': %2. Check free disk space and retry.").arg(path, file.errorString()));
+    }
     file.close();
+    QString commitError;
+    if (!commitTempFile(file.fileName(), destInfo.absoluteFilePath(),
+                        args.value(QStringLiteral("overwrite")).toBool(false), commitError)) {
+        return ToolResult::error(commitError);
+    }
     out.insert(QStringLiteral("dry_run"), false);
     out.insert(QStringLiteral("bytes"), static_cast<qint64>(QFileInfo(path).size()));
     return ToolResult::ok(out);
@@ -365,13 +510,17 @@ ToolResult mutation(const QJsonObject &args, const QString &action, bool dryRun)
     out.insert(QStringLiteral("action"), action);
 
     if (action == QLatin1String("add")) {
-        const int start = args.value(QStringLiteral("start_frame")).toInt(-1);
-        const int end = args.value(QStringLiteral("end_frame")).toInt(-1);
-        const QString text = args.value(QStringLiteral("text")).toString();
-        const int layer = args.value(QStringLiteral("layer")).toInt(0);
-        const QString styleName = args.value(QStringLiteral("style_name")).toString(QStringLiteral("Default"));
+        int start = -1;
+        int end = -1;
+        int layer = 0;
         ToolResult error;
-        if (!validateCue(start, end, text, error)) {
+        if (!intArg(args, QStringLiteral("start_frame"), -1, start, error) || !intArg(args, QStringLiteral("end_frame"), -1, end, error)
+            || !intArg(args, QStringLiteral("layer"), 0, layer, error)) {
+            return error;
+        }
+        const QString text = args.value(QStringLiteral("text")).toString();
+        const QString styleName = args.value(QStringLiteral("style_name")).toString(QStringLiteral("Default")).trimmed();
+        if (!validateCue(start, end, text, error) || !validateAssName(QStringLiteral("style_name"), styleName, error)) {
             return error;
         }
         if (layer < 0 || layer > 16) {
@@ -389,7 +538,8 @@ ToolResult mutation(const QJsonObject &args, const QString &action, bool dryRun)
                                                                 {QStringLiteral("style_name"), styleName}});
             return ToolResult::ok(out);
         }
-        if (layer > subs->getMaxLayer()) {
+        const int oldMaxLayer = subs->getMaxLayer();
+        if (layer > oldMaxLayer) {
             subs->setMaxLayer(layer);
         }
         const auto before = subs->getAllSubIds();
@@ -397,6 +547,9 @@ ToolResult mutation(const QJsonObject &args, const QString &action, bool dryRun)
         Fun redo = []() { return true; };
         const SubtitleEvent event(true, timeOf(end), styleName, QString(), 0, 0, 0, QString(), text);
         if (!subs->addSubtitle({layer, timeOf(start)}, event, undo, redo)) {
+            if (subs->getMaxLayer() != oldMaxLayer) {
+                subs->setMaxLayer(oldMaxLayer); // failed add leaves no trace
+            }
             return ToolResult::error(QStringLiteral("Could not add cue at frame %1 layer %2: another cue already starts there, or the track is locked. Re-list with subtitles action list and pick a free start_frame/layer.").arg(start).arg(layer));
         }
         pCore->pushUndo(undo, redo, QStringLiteral("Add subtitle"));
@@ -404,6 +557,7 @@ ToolResult mutation(const QJsonObject &args, const QString &action, bool dryRun)
         for (int id : subs->getAllSubIds()) {
             if (before.count(id) == 0) {
                 newId = id;
+                break; // one cue was added; no need to scan the rest
             }
         }
         out.insert(QStringLiteral("subtitle"), newId >= 0 ? cueJson(subs, newId) : QJsonObject());
@@ -425,11 +579,12 @@ ToolResult mutation(const QJsonObject &args, const QString &action, bool dryRun)
             return ToolResult::error(QStringLiteral("The subtitle track is locked. Unlock it in the GUI, then retry."));
         }
         const int oldLayer = subs->getLayerForId(id);
-        const int oldStart = framesOf(subs->getStartPosForId(id));
-        const SubtitleEvent oldEvent = subs->getSubtitle(oldLayer, subs->getStartPosForId(id));
-        if (dryRun) {
+        const GenTime oldPos = subs->getStartPosForId(id);
+        const int oldStart = framesOf(oldPos);
+        const SubtitleEvent oldEvent = subs->getSubtitle(oldLayer, oldPos);
+        if (dryRun && action == QLatin1String("remove")) {
             out.insert(QStringLiteral("subtitle"), cueJson(subs, id));
-            out.insert(action == QLatin1String("remove") ? QStringLiteral("would_remove") : QStringLiteral("would_update"), true);
+            out.insert(QStringLiteral("would_remove"), true);
             return ToolResult::ok(out);
         }
         if (action == QLatin1String("remove")) {
@@ -444,27 +599,52 @@ ToolResult mutation(const QJsonObject &args, const QString &action, bool dryRun)
             return ToolResult::ok(out);
         }
         // update: remove + re-add under the same id, one undo step.
-        const int newStart = args.contains(QStringLiteral("start_frame")) ? args.value(QStringLiteral("start_frame")).toInt() : oldStart;
-        const int newEnd = args.contains(QStringLiteral("end_frame")) ? args.value(QStringLiteral("end_frame")).toInt() : framesOf(oldEvent.endTime());
+        // Validation runs before the dry_run return so a preview cannot
+        // succeed for values the real call would reject.
+        int newStart = oldStart;
+        int newEnd = framesOf(oldEvent.endTime());
+        int newLayer = oldLayer;
+        if (!intArg(args, QStringLiteral("start_frame"), oldStart, newStart, error)
+            || !intArg(args, QStringLiteral("end_frame"), newEnd, newEnd, error)
+            || !intArg(args, QStringLiteral("layer"), oldLayer, newLayer, error)) {
+            return error;
+        }
         const QString newText = args.contains(QStringLiteral("text")) ? args.value(QStringLiteral("text")).toString() : oldEvent.text();
-        const int newLayer = args.contains(QStringLiteral("layer")) ? args.value(QStringLiteral("layer")).toInt() : oldLayer;
-        const QString newStyle = args.contains(QStringLiteral("style_name")) ? args.value(QStringLiteral("style_name")).toString() : oldEvent.styleName();
-        if (!validateCue(newStart, newEnd, newText, error)) {
+        const QString newStyle = args.contains(QStringLiteral("style_name")) ? args.value(QStringLiteral("style_name")).toString().trimmed()
+                                                                              : oldEvent.styleName();
+        if (!validateCue(newStart, newEnd, newText, error) || !validateAssName(QStringLiteral("style_name"), newStyle, error)) {
             return error;
         }
         if (newLayer < 0 || newLayer > 16) {
             return ToolResult::error(QStringLiteral("layer must be 0..16 (got %1).").arg(newLayer));
         }
+        if (dryRun) {
+            out.insert(QStringLiteral("subtitle"), cueJson(subs, id));
+            out.insert(QStringLiteral("would_update"),
+                       QJsonObject{{QStringLiteral("start_frame"), newStart},
+                                   {QStringLiteral("end_frame"), newEnd},
+                                   {QStringLiteral("layer"), newLayer},
+                                   {QStringLiteral("text"), newText},
+                                   {QStringLiteral("style_name"), newStyle}});
+            return ToolResult::ok(out);
+        }
         SubtitleEvent newEvent = oldEvent;
         newEvent.setEndTime(timeOf(newEnd));
         newEvent.setText(newText);
         newEvent.setStyleName(newStyle);
-        if (newLayer > subs->getMaxLayer()) {
+        const int oldMaxLayer = subs->getMaxLayer();
+        if (newLayer > oldMaxLayer) {
             subs->setMaxLayer(newLayer);
         }
         if (!subs->removeSubtitle(id) || !subs->addSubtitle(id, {newLayer, timeOf(newStart)}, newEvent)) {
-            // Best-effort restore; runMutation rollback also covers via undo below if pushed.
-            subs->addSubtitle(id, {oldLayer, timeOf(oldStart)}, oldEvent);
+            // Restore the original cue and layer count; nothing was
+            // pushed to undo yet, so runMutation rollback cannot do it.
+            if (!subs->hasSubtitle(id)) {
+                subs->addSubtitle(id, {oldLayer, timeOf(oldStart)}, oldEvent);
+            }
+            if (subs->getMaxLayer() != oldMaxLayer) {
+                subs->setMaxLayer(oldMaxLayer);
+            }
             return ToolResult::error(QStringLiteral("Could not update %1: target start_frame %2 layer %3 may already hold a cue. Re-list and pick a free position.").arg(cueId(id)).arg(newStart).arg(newLayer));
         }
         Fun undo = [subs, id, oldLayer, oldStart, oldEvent, newLayer, newStart]() {
@@ -500,11 +680,14 @@ ToolResult mutation(const QJsonObject &args, const QString &action, bool dryRun)
         if (dryRun) {
             QFile file(path);
             int cues = 0;
-            if (file.open(QIODevice::ReadOnly | QIODevice::Text)) {
-                const QString content = QString::fromUtf8(file.readAll());
-                cues = content.count(QStringLiteral("-->"));
+            if (file.open(QIODevice::ReadOnly)) {
+                // Count on raw bytes: decoding the whole file to UTF-16
+                // (plus a regex compile+scan for .ass) just to estimate a
+                // cue count doubled the file in memory for a dry run.
+                const QByteArray content = file.readAll();
+                cues = static_cast<int>(content.count("-->"));
                 if (cues == 0) {
-                    cues = content.count(QRegularExpression(QStringLiteral("^Dialogue:"), QRegularExpression::MultilineOption));
+                    cues = static_cast<int>(content.count("\nDialogue:")) + (content.startsWith("Dialogue:") ? 1 : 0);
                 }
             }
             out.insert(QStringLiteral("would_import"), QJsonObject{{QStringLiteral("path"), path},
@@ -517,7 +700,9 @@ ToolResult mutation(const QJsonObject &args, const QString &action, bool dryRun)
             return ToolResult::error(QStringLiteral("The subtitle track is locked. Unlock it in the GUI, then retry."));
         }
         const int before = subs->count();
-        subs->importSubtitle(path, offset, true, static_cast<float>(fps()), static_cast<float>(fps()));
+        bool encodingConfident = false;
+        const QByteArray encoding = SubtitleModel::guessFileEncoding(path, &encodingConfident);
+        subs->importSubtitle(path, offset, true, static_cast<float>(fps()), static_cast<float>(fps()), encoding.isEmpty() ? QByteArray("UTF-8") : encoding);
         const int added = subs->count() - before;
         if (added <= 0) {
             return ToolResult::error(QStringLiteral("No cues were imported from '%1': the file may be empty, malformed, or every cue collides with an existing start. Validate it is SRT/WebVTT with '-->' timing lines, or import into an empty sequence.").arg(path));
@@ -530,8 +715,9 @@ ToolResult mutation(const QJsonObject &args, const QString &action, bool dryRun)
 
     if (action == QLatin1String("style")) {
         const QString name = args.value(QStringLiteral("style_name")).toString(QStringLiteral("Default")).trimmed();
-        if (name.isEmpty()) {
-            return ToolResult::error(QStringLiteral("style_name must not be empty; omit it for \"Default\" or pass a name from subtitles action list styles."));
+        ToolResult nameError;
+        if (!validateAssName(QStringLiteral("style_name"), name, nameError)) {
+            return nameError;
         }
         auto subs = ensureSubs(timeline, !dryRun);
         SubtitleStyle style;
@@ -548,8 +734,9 @@ ToolResult mutation(const QJsonObject &args, const QString &action, bool dryRun)
         // Validate + apply fields, teaching ranges.
         if (args.contains(QStringLiteral("font_name"))) {
             const QString font = args.value(QStringLiteral("font_name")).toString().trimmed();
-            if (font.isEmpty()) {
-                return ToolResult::error(QStringLiteral("font_name must not be empty, e.g. \"Arial\" or \"DejaVu Sans\"."));
+            if (font.isEmpty() || font.size() > 100 || font.contains(QLatin1Char(',')) || font.contains(QLatin1Char('\n')) || font.contains(QLatin1Char('\r'))) {
+                return ToolResult::error(
+                    QStringLiteral("font_name must be a font family name of 1-100 characters without commas or line breaks, e.g. \"Arial\" or \"DejaVu Sans\"."));
             }
             style.setFontName(font);
         }
@@ -565,8 +752,11 @@ ToolResult mutation(const QJsonObject &args, const QString &action, bool dryRun)
                 return ToolResult::ok({});
             }
             const QString text = args.value(field).toString().trimmed();
+            static const QRegularExpression hexColor(QStringLiteral("^#[0-9A-Fa-f]{6}$"));
             const QColor color(text);
-            if (!color.isValid() || !text.startsWith(QLatin1Char('#'))) {
+            if (!color.isValid() || !hexColor.match(text).hasMatch()) {
+                // #RGB / #RRGGBBAA were accepted before and their alpha /
+                // shorthand silently changed meaning in style output.
                 return ToolResult::error(QStringLiteral("%1 must be a hex color like \"#FFFFFF\" (got '%2').").arg(field, text));
             }
             setter(color);
@@ -585,26 +775,45 @@ ToolResult mutation(const QJsonObject &args, const QString &action, bool dryRun)
             return colorError;
         }
         if (args.contains(QStringLiteral("bold"))) {
+            if (!args.value(QStringLiteral("bold")).isBool()) {
+                return ToolResult::error(QStringLiteral("bold must be true or false."));
+            }
             style.setBold(args.value(QStringLiteral("bold")).toBool());
         }
         if (args.contains(QStringLiteral("italic"))) {
+            if (!args.value(QStringLiteral("italic")).isBool()) {
+                return ToolResult::error(QStringLiteral("italic must be true or false."));
+            }
             style.setItalic(args.value(QStringLiteral("italic")).toBool());
         }
         if (args.contains(QStringLiteral("alignment"))) {
-            const int alignment = args.value(QStringLiteral("alignment")).toInt();
+            int parsed = 0;
+            ToolResult intError;
+            if (!intArg(args, QStringLiteral("alignment"), 0, parsed, intError)) {
+                return intError;
+            }
+            const int alignment = parsed;
             if (alignment < 1 || alignment > 9) {
                 return ToolResult::error(QStringLiteral("alignment must be 1..9 (ASS numpad layout; got %1). 2 = bottom-center (default), 8 = top-center, 5 = center.").arg(alignment));
             }
             style.setAlignment(alignment);
         }
         if (args.contains(QStringLiteral("margin_v"))) {
-            const int margin = args.value(QStringLiteral("margin_v")).toInt();
+            int parsed = 0;
+            ToolResult intError;
+            if (!intArg(args, QStringLiteral("margin_v"), 0, parsed, intError)) {
+                return intError;
+            }
+            const int margin = parsed;
             if (margin < 0 || margin > 500) {
                 return ToolResult::error(QStringLiteral("margin_v must be 0..500 px (got %1); default 40.").arg(margin));
             }
             style.setMarginV(margin);
         }
         if (args.contains(QStringLiteral("outline"))) {
+            if (!args.value(QStringLiteral("outline")).isDouble()) {
+                return ToolResult::error(QStringLiteral("outline must be a number 0..20, e.g. 2."));
+            }
             const double outline = args.value(QStringLiteral("outline")).toDouble();
             if (outline < 0 || outline > 20) {
                 return ToolResult::error(QStringLiteral("outline must be 0..20 (got %1); default 1, 2-3 reads well on bright video.").arg(outline));
@@ -645,7 +854,7 @@ ToolResult subtitlesTool(const QJsonObject &args)
         return listAction(args);
     }
     if (action == QLatin1String("export")) {
-        return exportAction(args);
+        return runMutation(QStringLiteral("subtitles_export"), args, [args](bool dryRun) { return exportAction(args, dryRun); });
     }
     return runMutation(QStringLiteral("subtitles_") + action, args, [args, action](bool dryRun) { return mutation(args, action, dryRun); });
 }
@@ -658,27 +867,50 @@ void registerSubtitlesWriteTools(ToolRegistry &registry)
     properties.insert(QStringLiteral("action"),
                       enumProp({QStringLiteral("list"), QStringLiteral("add"), QStringLiteral("update"), QStringLiteral("remove"), QStringLiteral("import"),
                                 QStringLiteral("export"), QStringLiteral("style"), QStringLiteral("from_transcription")},
-                               QStringLiteral("list: cues + styles (paginated). add: start_frame/end_frame/text. update/remove: subtitle_id. import/export: path (.srt/.vtt). "
+                               QStringLiteral("list: cues (paginated) + styles (capped at 500, see styles_count/styles_truncated). add: start_frame/end_frame/text; a cue already "
+                                              "starting at the same layer+start_frame is rejected. update/remove: subtitle_id (remove needs confirm_token). import: path "
+                                              "(.srt/.vtt/.ass/.sbv). export: path (.srt/.vtt, chronological; overwriting needs overwrite:true + confirm_token). "
                                               "style: style_name + style fields. from_transcription: Phase 6, errors clearly.")));
     properties.insert(QStringLiteral("sequence_id"), prop(QStringLiteral("string"), QStringLiteral("sequence:<uuid>; omit for the active sequence.")));
     properties.insert(QStringLiteral("subtitle_id"), prop(QStringLiteral("string"), QStringLiteral("subtitle:<id> from list/add. Required for update/remove.")));
     properties.insert(QStringLiteral("start_frame"), intProp(QStringLiteral("Cue start in frames (>= 0) for add/update."), 0, 100000000));
     properties.insert(QStringLiteral("end_frame"), intProp(QStringLiteral("Cue end in frames (> start_frame) for add/update."), 0, 100000000));
-    properties.insert(QStringLiteral("text"), prop(QStringLiteral("string"), QStringLiteral("Cue text for add/update; \\n for a second line.")));
+    QJsonObject textProp = prop(QStringLiteral("string"),
+                                QStringLiteral("Cue text for add/update: non-empty, up to 4000 characters, no control characters; \\n for a second line (blank lines are collapsed on export)."));
+    textProp.insert(QStringLiteral("maxLength"), 4000);
+    properties.insert(QStringLiteral("text"), textProp);
     properties.insert(QStringLiteral("layer"), intProp(QStringLiteral("Subtitle layer 0..16 (0 = main) for add/update."), 0, 16));
-    properties.insert(QStringLiteral("path"), prop(QStringLiteral("string"), QStringLiteral("File path for import (.srt/.vtt/.ass/.sbv) or export (.srt/.vtt), inside allowed roots.")));
+    properties.insert(QStringLiteral("path"), prop(QStringLiteral("string"), QStringLiteral("File path for import (.srt/.vtt/.ass/.sbv, extension case-insensitive) or export (.srt/.vtt only), inside allowed roots.")));
     properties.insert(QStringLiteral("format"), enumProp({QStringLiteral("srt"), QStringLiteral("vtt")}, QStringLiteral("Export format; omit to infer from path extension.")));
-    properties.insert(QStringLiteral("overwrite"), prop(QStringLiteral("boolean"), QStringLiteral("Export: replace existing file (default false).")));
-    properties.insert(QStringLiteral("offset_frames"), intProp(QStringLiteral("Import: shift all cues by this many frames (may be negative)."), -1000000, 1000000));
-    properties.insert(QStringLiteral("style_name"), prop(QStringLiteral("string"), QStringLiteral("Style name for add/update/style (default \"Default\").")));
-    properties.insert(QStringLiteral("font_name"), prop(QStringLiteral("string"), QStringLiteral("Style: font family, e.g. \"Arial\".")));
+    properties.insert(QStringLiteral("overwrite"),
+                      prop(QStringLiteral("boolean"),
+                           QStringLiteral("Export: must be true to replace an existing file (default false = error if it exists); replacing also needs confirm_token from a first call. dry_run reports would_overwrite without consuming a token.")));
+    properties.insert(QStringLiteral("offset_frames"),
+                      intProp(QStringLiteral("Import: shift all cues by this many frames, -1000000..1000000 (may be negative)."), -1000000, 1000000));
+    QJsonObject styleName = prop(QStringLiteral("string"),
+                                 QStringLiteral("Style name for add/update/style (default \"Default\"): non-empty, no commas, % or line breaks (written verbatim into the ASS file)."));
+    styleName.insert(QStringLiteral("pattern"), QStringLiteral("^[^,%\\r\\n]+$"));
+    properties.insert(QStringLiteral("style_name"), styleName);
+    QJsonObject fontName = prop(QStringLiteral("string"),
+                                QStringLiteral("Style: font family, e.g. \"Arial\": 1-100 characters, no commas or line breaks."));
+    fontName.insert(QStringLiteral("pattern"), QStringLiteral("^[^,\\r\\n]+$"));
+    fontName.insert(QStringLiteral("maxLength"), 100);
+    properties.insert(QStringLiteral("font_name"), fontName);
     QJsonObject fontSize = prop(QStringLiteral("number"), QStringLiteral("Style: font size 4..200 (default 60, typical 40-70 at 1080p)."));
     fontSize.insert(QStringLiteral("minimum"), 4);
     fontSize.insert(QStringLiteral("maximum"), 200);
     properties.insert(QStringLiteral("font_size"), fontSize);
-    properties.insert(QStringLiteral("primary_color"), prop(QStringLiteral("string"), QStringLiteral("Style: text color hex, e.g. \"#FFFFFF\".")));
-    properties.insert(QStringLiteral("outline_color"), prop(QStringLiteral("string"), QStringLiteral("Style: outline color hex, e.g. \"#000000\".")));
-    properties.insert(QStringLiteral("back_color"), prop(QStringLiteral("string"), QStringLiteral("Style: background/shadow color hex.")));
+    const auto colorProp = [](const QString &description) {
+        QJsonObject color = prop(QStringLiteral("string"), description);
+        color.insert(QStringLiteral("pattern"), QStringLiteral("^#[0-9A-Fa-f]{6}$"));
+        return color;
+    };
+    properties.insert(QStringLiteral("primary_color"),
+                      colorProp(QStringLiteral("Style: text color, exactly \"#RRGGBB\" (no #RGB shorthand, no alpha), e.g. \"#FFFFFF\".")));
+    properties.insert(QStringLiteral("outline_color"),
+                      colorProp(QStringLiteral("Style: outline color, exactly \"#RRGGBB\" (no #RGB shorthand, no alpha), e.g. \"#000000\".")));
+    properties.insert(QStringLiteral("back_color"),
+                      colorProp(QStringLiteral("Style: background/shadow color, exactly \"#RRGGBB\" (no #RGB shorthand, no alpha).")));
     properties.insert(QStringLiteral("bold"), prop(QStringLiteral("boolean"), QStringLiteral("Style: bold text.")));
     properties.insert(QStringLiteral("italic"), prop(QStringLiteral("boolean"), QStringLiteral("Style: italic text.")));
     properties.insert(QStringLiteral("alignment"), intProp(QStringLiteral("Style: ASS alignment 1..9 (2 bottom-center default, 8 top-center, 5 center)."), 1, 9));
@@ -693,12 +925,25 @@ void registerSubtitlesWriteTools(ToolRegistry &registry)
     ToolDef def;
     def.name = QStringLiteral("subtitles");
     def.title = QStringLiteral("Subtitles");
-    def.description = QStringLiteral("List/import/export SRT+WebVTT subtitles, add/update/remove cues by frame, and edit basic style (font, size, colors, alignment). "
-                                     "Mutations are one undo step; dry_run previews; remove needs confirm_token from a first call.");
+    def.description = QStringLiteral("List subtitles, import SRT/WebVTT/ASS/SBV, export SRT/WebVTT (chronological, escaped), add/update/remove cues by frame, and edit "
+                                     "basic style (font, size, #RRGGBB colors, alignment). Mutations are one undo step; dry_run validates and previews without "
+                                     "applying or consuming a confirm_token; remove and export-overwrite need confirm_token from a first call.");
     def.inputSchema = mutationArgsSchema(properties, {QStringLiteral("action")});
     def.annotations.insert(QStringLiteral("readOnlyHint"), false);
     def.annotations.insert(QStringLiteral("destructiveHint"), true);
-    def.handler = [](const QJsonObject &args) { return subtitlesTool(args); };
+    def.handler = [](const QJsonObject &args) {
+        // export writes a file outside runMutation, so it needs the
+        // central gate itself (allowed roots, overwrite confirmation,
+        // audit); other actions are gated by runMutation.
+        if (args.value(QStringLiteral("action")).toString() == QLatin1String("export")) {
+            ToolResult error;
+            if (!checkPermission(QStringLiteral("subtitles"), args, error)) { auditLog(QStringLiteral("subtitles"), args, false); return error; }
+            ToolResult result = subtitlesTool(args);
+            auditLog(QStringLiteral("subtitles"), args, !result.isError);
+            return result;
+        }
+        return subtitlesTool(args);
+    };
     registry.addTool(def);
 }
 

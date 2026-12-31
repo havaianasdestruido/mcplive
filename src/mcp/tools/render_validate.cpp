@@ -12,11 +12,13 @@
 #include "renderpresets/renderpresetmodel.hpp"
 #include "renderpresets/renderpresetrepository.hpp"
 
+#include <QElapsedTimer>
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonValue>
+#include <QMap>
 #include <QProcess>
 #include <QRegularExpression>
 #include <QString>
@@ -24,6 +26,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <tuple>
 
 namespace Mcp {
 namespace {
@@ -120,15 +123,33 @@ ToolResult renderValidate(const QJsonObject &args)
                           QStringLiteral("ffprobe was not found on PATH; render_validate needs ffprobe (ships with ffmpeg). Install ffmpeg and retry — "
                                          "do not trust an unverified render."));
     }
-    if (!probe.waitForFinished(kProbeTimeoutMs)) {
-        probe.kill();
-        probe.waitForFinished(5000);
-        return codedError(QStringLiteral("timeout"),
-                          QStringLiteral("ffprobe timed out after %1s on %2. The file may be truncated or on a slow mount; check it manually.")
-                              .arg(kProbeTimeoutMs / 1000)
-                              .arg(path));
+    // Drain stdout while waiting: waitForFinished without reading
+    // deadlocks when ffprobe JSON (many streams/metadata) fills the
+    // pipe buffer; cap what we keep.
+    QByteArray probeOut;
+    {
+        QElapsedTimer deadline;
+        deadline.start();
+        while (!probe.waitForFinished(100)) {
+            probeOut.append(probe.readAllStandardOutput());
+            if (probeOut.size() > 4 * 1024 * 1024) {
+                probe.kill();
+                probe.waitForFinished(5000);
+                return codedError(QStringLiteral("unprobeable"),
+                                  QStringLiteral("ffprobe output for %1 exceeded 4 MiB (absurd stream/metadata count); refusing to parse it.").arg(path));
+            }
+            if (deadline.elapsed() > kProbeTimeoutMs) {
+                probe.kill();
+                probe.waitForFinished(5000);
+                return codedError(QStringLiteral("timeout"),
+                                  QStringLiteral("ffprobe timed out after %1s on %2. The file may be truncated or on a slow mount; check it manually.")
+                                      .arg(kProbeTimeoutMs / 1000)
+                                      .arg(path));
+            }
+        }
+        probeOut.append(probe.readAllStandardOutput());
     }
-    const QJsonDocument doc = QJsonDocument::fromJson(probe.readAllStandardOutput());
+    const QJsonDocument doc = QJsonDocument::fromJson(probeOut);
     if (!doc.isObject()) {
         issues.append(issue(QStringLiteral("unprobeable"), QStringLiteral("error"),
                             QStringLiteral("ffprobe could not parse %1 as media. It is likely truncated/corrupt; re-render and validate again.").arg(path)));
@@ -145,7 +166,11 @@ ToolResult renderValidate(const QJsonObject &args)
 
     QJsonArray streams;
     bool hasVideo = false;
+    bool hasAlpha = false;
     bool hasAudio = false;
+    QString audioCodec;
+    int audioSampleRate = 0;
+    int audioChannels = 0;
     int width = 0;
     int height = 0;
     double streamFps = 0;
@@ -160,12 +185,22 @@ ToolResult renderValidate(const QJsonObject &args)
             hasVideo = true;
             width = stream.value(QStringLiteral("width")).toInt();
             height = stream.value(QStringLiteral("height")).toInt();
+            const QString pixFmt = stream.value(QStringLiteral("pix_fmt")).toString();
+            entry.insert(QStringLiteral("pix_fmt"), pixFmt);
+            const bool streamAlpha = pixFmt.startsWith(QLatin1String("yuva")) || pixFmt == QLatin1String("argb")
+                || pixFmt == QLatin1String("bgra") || pixFmt == QLatin1String("rgba")
+                || stream.value(QStringLiteral("tags")).toObject().value(QStringLiteral("alpha_mode")).toString() == QLatin1String("1");
+            hasAlpha = hasAlpha || streamAlpha;
+            entry.insert(QStringLiteral("has_alpha"), streamAlpha);
             entry.insert(QStringLiteral("width"), width);
             entry.insert(QStringLiteral("height"), height);
             const QString rate = stream.value(QStringLiteral("avg_frame_rate")).toString();
             const QStringList parts = rate.split(QLatin1Char('/'));
             if (parts.size() == 2 && parts.at(1).toDouble() > 0) {
-                streamFps = parts.at(0).toDouble() / parts.at(1).toDouble();
+                const double parsed = parts.at(0).toDouble() / parts.at(1).toDouble();
+                if (std::isfinite(parsed) && parsed > 0 && parsed <= 1000) {
+                    streamFps = parsed;
+                }
             }
             if (streamFps > 0) {
                 entry.insert(QStringLiteral("fps"), streamFps);
@@ -174,6 +209,17 @@ ToolResult renderValidate(const QJsonObject &args)
             hasAudio = true;
             entry.insert(QStringLiteral("sample_rate"), stream.value(QStringLiteral("sample_rate")).toString().toInt());
             entry.insert(QStringLiteral("channels"), stream.value(QStringLiteral("channels")).toInt());
+            if (stream.contains(QStringLiteral("channel_layout"))) {
+                entry.insert(QStringLiteral("channel_layout"), stream.value(QStringLiteral("channel_layout")).toString());
+            }
+            if (stream.contains(QStringLiteral("bit_rate"))) {
+                entry.insert(QStringLiteral("bit_rate"), stream.value(QStringLiteral("bit_rate")).toString().toLongLong());
+            }
+            if (audioCodec.isEmpty()) {
+                audioCodec = stream.value(QStringLiteral("codec_name")).toString();
+                audioSampleRate = stream.value(QStringLiteral("sample_rate")).toString().toInt();
+                audioChannels = stream.value(QStringLiteral("channels")).toInt();
+            }
         }
         streams.append(entry);
     }
@@ -183,10 +229,14 @@ ToolResult renderValidate(const QJsonObject &args)
                                 .arg(path)));
     }
 
-    const double durationSeconds = format.value(QStringLiteral("duration")).toString().toDouble();
+    double durationSeconds = format.value(QStringLiteral("duration")).toString().toDouble();
+    if (!std::isfinite(durationSeconds) || durationSeconds < 0) {
+        durationSeconds = 0;
+    }
     const Fps fps = projectFps();
     const double fpsForFrames = streamFps > 0 ? streamFps : fps.value();
-    const int durationFrames = int(std::llround(durationSeconds * fpsForFrames));
+    const double framesExact = durationSeconds * fpsForFrames;
+    const int durationFrames = framesExact > 2147483647.0 ? 2147483647 : int(std::llround(framesExact));
     if (durationSeconds <= 0 && !streams.isEmpty()) {
         issues.append(issue(QStringLiteral("no_duration"), QStringLiteral("error"),
                             QStringLiteral("%1 reports zero duration. It is likely truncated; re-render and validate again.").arg(path)));
@@ -195,7 +245,7 @@ ToolResult renderValidate(const QJsonObject &args)
     const QJsonObject expected = args.value(QStringLiteral("expected")).toObject();
     if (!expected.isEmpty()) {
         if (expected.contains(QStringLiteral("duration_frames"))) {
-            const int want = expected.value(QStringLiteral("duration_frames")).toInt();
+            const int want = qMax(0, expected.value(QStringLiteral("duration_frames")).toInt());
             const int tolerance = std::max(2, want / 100);
             if (std::abs(durationFrames - want) > tolerance) {
                 issues.append(issue(QStringLiteral("duration_mismatch"), QStringLiteral("error"),
@@ -224,6 +274,49 @@ ToolResult renderValidate(const QJsonObject &args)
                                                "timeline audio is not muted, then re-render.")
                                     .arg(path)));
         }
+        if (expected.contains(QStringLiteral("has_alpha")) && expected.value(QStringLiteral("has_alpha")).toBool() != hasAlpha) {
+            issues.append(issue(QStringLiteral("alpha_mismatch"), QStringLiteral("error"),
+                                expected.value(QStringLiteral("has_alpha")).toBool()
+                                    ? QStringLiteral("Expected an alpha channel but %1 has none (transparency flattened). Re-render with export.alpha=true and an alpha codec (libvpx-vp9 WebM / prores_ks 4444), not yuv420p.").arg(path)
+                                    : QStringLiteral("Expected no alpha channel but %1 has one. Re-render without export.alpha.").arg(path)));
+        }
+        // Audio shape expectations: a render that silently resampled
+        // (opus 44100 -> 48000), downmixed (5.1 -> stereo) or swapped
+        // codec used to validate ok as long as some audio existed.
+        // Encoder names normalize to ffprobe codec_name (libopus ->
+        // opus, libmp3lame -> mp3, libvorbis/vorbis -> vorbis).
+        if (expected.contains(QStringLiteral("audio_codec"))) {
+            QString want = expected.value(QStringLiteral("audio_codec")).toString().trimmed().toLower();
+            static const QMap<QString, QString> encoderToCodec = {
+                {QStringLiteral("libopus"), QStringLiteral("opus")},
+                {QStringLiteral("libmp3lame"), QStringLiteral("mp3")},
+                {QStringLiteral("libvorbis"), QStringLiteral("vorbis")},
+                {QStringLiteral("libfaac"), QStringLiteral("aac")},
+            };
+            want = encoderToCodec.value(want, want);
+            if (want.isEmpty() || want != audioCodec) {
+                issues.append(issue(QStringLiteral("audio_codec_mismatch"), QStringLiteral("error"),
+                                    QStringLiteral("Audio codec is '%1' but '%2' was expected. Check export.audio_codec / the preset acodec and re-render.")
+                                        .arg(audioCodec.isEmpty() ? QStringLiteral("(none)") : audioCodec, want)));
+            }
+        }
+        for (const auto &[field, actual, unit] :
+             {std::tuple{QStringLiteral("sample_rate"), audioSampleRate, QStringLiteral("Hz")},
+              std::tuple{QStringLiteral("channels"), audioChannels, QStringLiteral("channel(s)")}}) {
+            if (!expected.contains(field)) {
+                continue;
+            }
+            const QJsonValue raw = expected.value(field);
+            if (!raw.isDouble() || raw.toDouble() != std::floor(raw.toDouble()) || raw.toInt() <= 0) {
+                issues.append(issue(QStringLiteral("invalid_expected"), QStringLiteral("error"),
+                                    QStringLiteral("expected.%1 must be a positive integer; got %2.")
+                                        .arg(field, QString::fromUtf8(QJsonDocument(QJsonArray{raw}).toJson(QJsonDocument::Compact)))));
+            } else if (raw.toInt() != actual) {
+                issues.append(issue(field + QStringLiteral("_mismatch"), QStringLiteral("error"),
+                                    QStringLiteral("Audio %1 is %2 %3 but %4 was expected. The encoder resampled/downmixed or the export shape was not honored; check export.sample_rate/channels against the codec limits and re-render.")
+                                        .arg(field).arg(actual).arg(unit).arg(raw.toInt())));
+            }
+        }
         if (expected.value(QStringLiteral("has_video")).toBool(false) && !hasVideo) {
             issues.append(issue(QStringLiteral("missing_video"), QStringLiteral("error"),
                                 QStringLiteral("Expected a video stream but %1 has none. Check the preset has a video codec (vcodec), then re-render.")
@@ -250,6 +343,7 @@ ToolResult renderValidate(const QJsonObject &args)
         out.insert(QStringLiteral("fps"), streamFps);
     }
     out.insert(QStringLiteral("has_video"), hasVideo);
+    out.insert(QStringLiteral("has_alpha"), hasAlpha);
     out.insert(QStringLiteral("has_audio"), hasAudio);
     out.insert(QStringLiteral("streams"), streams);
     out.insert(QStringLiteral("issues"), issues);
@@ -434,15 +528,25 @@ bool validatePresetParams(const QMap<QString, QString> &params, QString &error)
                         .arg(it.key(), value);
             return false;
         }
-        if (value.startsWith(QLatin1Char('/')) || value.startsWith(QLatin1Char('~')) || value.contains(QStringLiteral("../")) ||
-            value.contains(QStringLiteral("..\\")) || scheme.match(value).hasMatch() || drive.match(value).hasMatch()) {
+        // Dotted keys (consumer.target) and UNC/file: values bypassed
+        // the plain forbidden-key and scheme:// checks.
+        const QString lastKeyPart = key.section(QLatin1Char('.'), -1);
+        if (forbidden.contains(lastKeyPart) || key.contains(QLatin1Char(' '))) {
+            error = QStringLiteral("Preset parameter '%1=%2' can redirect render output and is refused.").arg(it.key(), value);
+            return false;
+        }
+        if (value.startsWith(QLatin1Char('/')) || value.startsWith(QLatin1Char('~')) || value.startsWith(QLatin1Char('\\')) ||
+            value.contains(QStringLiteral("../")) || value.contains(QStringLiteral("..\\")) || scheme.match(value).hasMatch() ||
+            drive.match(value).hasMatch() || value.startsWith(QLatin1String("file:"), Qt::CaseInsensitive)) {
             error = QStringLiteral("Preset parameter '%1' embeds a path or URL ('%2'), which can redirect output. Remove it or replace it with a "
                                    "plain codec/quality value; paths come from the render tool only.")
                         .arg(it.key(), value);
             return false;
         }
         if (value.contains(QLatin1Char(';')) || value.contains(QLatin1Char('|')) || value.contains(QLatin1Char('&')) ||
-            value.contains(QLatin1Char('$')) || value.contains(QLatin1Char('`')) || value.contains(QLatin1Char('\n'))) {
+            value.contains(QLatin1Char('$')) || value.contains(QLatin1Char('`')) || value.contains(QLatin1Char('\n')) ||
+            value.contains(QLatin1Char('\r')) || value.contains(QLatin1Char('<')) || value.contains(QLatin1Char('>')) ||
+            value.contains(QLatin1Char('\"')) || value.contains(QLatin1Char('\''))) {
             error = QStringLiteral("Preset parameter '%1' contains shell metacharacters ('%2') and is refused. Use a plain value (codec, bitrate, "
                                    "quality) without ; | & $ ` or newlines.")
                         .arg(it.key(), value);
@@ -481,7 +585,11 @@ void registerRenderValidateTools(ToolRegistry &registry)
         expectedProps.insert(QStringLiteral("width"), prop(QStringLiteral("integer"), QStringLiteral("Expected video width in pixels.")));
         expectedProps.insert(QStringLiteral("height"), prop(QStringLiteral("integer"), QStringLiteral("Expected video height in pixels.")));
         expectedProps.insert(QStringLiteral("has_audio"), prop(QStringLiteral("boolean"), QStringLiteral("Require an audio stream.")));
+        expectedProps.insert(QStringLiteral("audio_codec"), prop(QStringLiteral("string"), QStringLiteral("Expected audio codec (aac, libopus/opus, libmp3lame/mp3, flac, pcm_s16le, ac3, alac...).")));
+        expectedProps.insert(QStringLiteral("sample_rate"), prop(QStringLiteral("integer"), QStringLiteral("Expected audio sample rate Hz (e.g. 48000).")));
+        expectedProps.insert(QStringLiteral("channels"), prop(QStringLiteral("integer"), QStringLiteral("Expected audio channel count (2 stereo, 6 for 5.1).")));
         expectedProps.insert(QStringLiteral("has_video"), prop(QStringLiteral("boolean"), QStringLiteral("Require a video stream.")));
+        expectedProps.insert(QStringLiteral("has_alpha"), prop(QStringLiteral("boolean"), QStringLiteral("Require (true) or forbid (false) an alpha channel.")));
         QJsonObject properties;
         properties.insert(QStringLiteral("path"), prop(QStringLiteral("string"), QStringLiteral("Rendered file to verify (inside allowed roots).")));
         properties.insert(QStringLiteral("expected"), schemaOf(expectedProps, {}));

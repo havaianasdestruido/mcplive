@@ -18,7 +18,12 @@ ScopeWidget::ScopeWidget(QWidget *parent)
 {
 }
 
-ScopeWidget::~ScopeWidget() = default;
+ScopeWidget::~ScopeWidget()
+{
+    // refreshInThread() runs refreshScope() on a pool thread with a raw
+    // `this`; destroying the widget mid-refresh is a use-after-free.
+    m_future.waitForFinished();
+}
 
 void ScopeWidget::onNewFrame(const SharedFrame &frame)
 {
@@ -36,23 +41,23 @@ void ScopeWidget::requestRefresh()
     if (m_future.isFinished()) {
         m_future = QtConcurrent::run(&ScopeWidget::refreshInThread, this);
     } else {
-        m_refreshPending = true;
+        m_refreshPending.store(true);
     }
 }
 
 void ScopeWidget::refreshInThread()
 {
-    if (m_size.isEmpty() && !pCore->audioMixerVisible) {
-        return;
-    }
-
     m_mutex.lock();
     QSize size = m_size;
     bool full = m_forceRefresh;
     m_forceRefresh = false;
     m_mutex.unlock();
 
-    m_refreshPending = false;
+    m_refreshPending.store(false);
+    if (size.isEmpty() && !pCore->audioMixerVisible) {
+        QMetaObject::invokeMethod(this, "onRefreshThreadComplete", Qt::QueuedConnection);
+        return;
+    }
     refreshScope(size, full);
     // Tell the GUI thread that the refresh is complete.
     QMetaObject::invokeMethod(this, "onRefreshThreadComplete", Qt::QueuedConnection);
@@ -61,7 +66,7 @@ void ScopeWidget::refreshInThread()
 void ScopeWidget::onRefreshThreadComplete()
 {
     update();
-    if (m_refreshPending) {
+    if (m_refreshPending.exchange(false)) {
         requestRefresh();
     }
 }

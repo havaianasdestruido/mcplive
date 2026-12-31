@@ -17,6 +17,7 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include <QDialog>
 #include <QDomDocument>
 #include <QFuture>
+#include <atomic>
 #include <memory>
 
 class KJob;
@@ -78,7 +79,7 @@ private:
     QString m_archiveName;
     QDomDocument m_doc;
     QTemporaryFile *m_temp;
-    bool m_abortArchive;
+    std::atomic_bool m_abortArchive;
     QFuture<void> m_archiveThread;
     QStringList m_foldersList;
     QMap<QString, QString> m_filesList;
@@ -86,6 +87,9 @@ private:
     bool m_extractMode;
     QUrl m_extractUrl;
     QString m_projectFileName;
+    QString m_extractDestination;
+    qint64 m_archiveUncompressedSize{-1};
+    std::atomic_bool m_extracting{false};
     QTimer *m_progressTimer;
     KArchive *m_archive;
     int m_missingClips;

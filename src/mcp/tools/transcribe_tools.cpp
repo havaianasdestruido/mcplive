@@ -20,6 +20,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QHash>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -35,9 +36,11 @@
 #include <QString>
 #include <QStringList>
 #include <QTemporaryDir>
+#include <QTextStream>
 #include <QTimer>
 #include <QUuid>
 
+#include <algorithm>
 #include <cmath>
 #include <memory>
 #include <vector>
@@ -51,6 +54,20 @@ constexpr int kExtractTimeoutMs = 300000;    // ffmpeg audio extraction
 constexpr int kTranscribeTimeoutMs = 3600000; // recognizer: 1 h ceiling
 constexpr int kMaxSegments = 20000;
 constexpr int kMaxJobsKept = 32;
+constexpr int kMaxActiveJobs = 4;              // recognizers are CPU/RAM heavy
+constexpr qint64 kMaxResultBytes = 64 * 1024 * 1024; // recognizer SRT/JSON cap
+constexpr qint64 kMaxWavBytes = 2LL * 1024 * 1024 * 1024; // extracted audio cap
+constexpr double kMaxSegmentSeconds = 7.0 * 24.0 * 3600.0;
+
+/** Concurrent transcriptions allowed (recognizers are CPU/GPU-heavy;
+ *  render caps itself the same way). Env override for farms. (a20:
+ *  definition was in the rejected hunk, call site integrated.) */
+int maxConcurrentTranscriptions()
+{
+    bool ok = false;
+    const int value = qEnvironmentVariableIntValue("MCPLIVE_MCP_AUDIO_MAX_CONCURRENT", &ok);
+    return ok ? qBound(1, value, 8) : 2;
+}
 
 ToolResult codedError(const QString &code, const QString &message, QJsonObject extra = {})
 {
@@ -71,7 +88,13 @@ struct Fps {
     int num = 25;
     int den = 1;
     double value() const { return den > 0 ? double(num) / double(den) : 25.0; }
-    int frames(double seconds) const { return int(std::llround(seconds * value())); }
+    int frames(double seconds) const
+    {
+        // Clamp before llround/cast: a recognizer emitting 1e308
+        // seconds made this overflow (UB) instead of an error.
+        const double clamped = std::isfinite(seconds) ? qBound(0.0, seconds, kMaxSegmentSeconds) : 0.0;
+        return int(std::llround(clamped * qBound(1.0, value(), 240.0)));
+    }
     QJsonObject json() const
     {
         QJsonObject fps;
@@ -134,7 +157,7 @@ Source resolveSource(const QJsonObject &args)
                                       QStringLiteral("Media file not found: %1. Check the path (media_probe can verify a file) and retry.").arg(path));
             return source;
         }
-        source.path = path;
+        source.path = QFileInfo(path).absoluteFilePath();
         source.ok = true;
         return source;
     }
@@ -148,12 +171,39 @@ Source resolveSource(const QJsonObject &args)
     const QString bare = binId.startsWith(QLatin1String("bin:")) ? binId.mid(4) : binId;
     std::shared_ptr<ProjectClip> clip = model->getClipByBinID(bare);
     if (!clip) {
+        // bin:<uuid> never matches the numeric bin id, so this is the
+        // common path: cache uuid -> bin id instead of scanning the
+        // whole bin (with a string normalization per clip) per call.
+        // A cache miss or a stale hit rebuilds the map once, so new
+        // or deleted clips are picked up. GUI-thread only.
         const QString wanted = normalizeUuidString(bare);
-        for (const QString &id : model->getAllClipIds()) {
-            auto candidate = model->getClipByBinID(id);
-            if (candidate && normalizeUuidString(candidate->getControlUuid()) == wanted) {
-                clip = candidate;
-                break;
+        static QHash<QString, QString> uuidToBinId;
+        static const void *cachedModel = nullptr;
+        if (cachedModel != model.get()) {
+            uuidToBinId.clear();
+            cachedModel = model.get();
+        }
+        const auto cached = uuidToBinId.constFind(wanted);
+        if (cached != uuidToBinId.constEnd()) {
+            clip = model->getClipByBinID(cached.value());
+            if (clip && normalizeUuidString(clip->getControlUuid()) != wanted) {
+                clip.reset(); // bin id was recycled; fall through to rebuild
+            }
+        }
+        if (!clip) {
+            uuidToBinId.clear();
+            for (const QString &id : model->getAllClipIds()) {
+                auto candidate = model->getClipByBinID(id);
+                if (!candidate) {
+                    continue;
+                }
+                const QString uuid = normalizeUuidString(candidate->getControlUuid());
+                if (!uuid.isEmpty()) {
+                    uuidToBinId.insert(uuid, id);
+                    if (uuid == wanted) {
+                        clip = candidate;
+                    }
+                }
             }
         }
     }
@@ -167,12 +217,27 @@ Source resolveSource(const QJsonObject &args)
     source.path = clip->url();
     const QString controlUuid = normalizeUuidString(clip->getControlUuid());
     source.binId = QString(QLatin1String("bin:") + (controlUuid.isEmpty() ? clip->clipId() : controlUuid));
-    if (source.path.isEmpty() || !QFileInfo::exists(source.path)) {
+    // A bin clip URL comes from the project file, which may be
+    // untrusted: never hand ffmpeg a protocol ("http://...",
+    // "concat:...", "pipe:...") or a non-file. Local media the user
+    // already put in the bin stays allowed wherever it lives.
+    const bool windowsDrive = source.path.size() > 2 && source.path.at(1) == QLatin1Char(':') && source.path.at(0).isLetter() &&
+                              (source.path.at(2) == QLatin1Char('/') || source.path.at(2) == QLatin1Char('\\'));
+    if (!windowsDrive && source.path.contains(QLatin1Char(':')) &&
+        (source.path.indexOf(QLatin1Char('/')) < 0 || source.path.indexOf(QLatin1Char(':')) < source.path.indexOf(QLatin1Char('/')))) {
+        source.error = codedError(QStringLiteral("missing_media"),
+                                  QStringLiteral("Bin clip %1 does not point at a local file (%2), so it cannot be transcribed. "
+                                                 "Download/import the media as a local file first, then retry.")
+                                      .arg(source.binId, source.path));
+        return source;
+    }
+    if (source.path.isEmpty() || !QFileInfo(source.path).isFile()) {
         source.error = codedError(QStringLiteral("missing_media"),
                                   QStringLiteral("Bin clip %1 source file is missing on disk (%2). Relink it first (media_relink), then transcribe.")
                                       .arg(source.binId, source.path));
         return source;
     }
+    source.path = QFileInfo(source.path).absoluteFilePath();
     source.ok = true;
     return source;
 }
@@ -189,11 +254,23 @@ struct Backend {
     bool available = false;
     QString detail; // why available / what is missing
     QString program;
+    QString script;      // kdenlive-* subtitle script, probed once here
+    QString modelFolder; // kdenlive-vosk model directory
     QStringList models; // installed model names, when enumerable
 };
 
-std::vector<Backend> detectBackends()
+// Probing constructs both Python interfaces, lists model folders
+// and scans PATH for three executables. Cache for start (the
+// "backends" action passes useCache=false and refreshes), so a
+// burst of transcribe starts does not re-probe every time.
+std::vector<Backend> detectBackends(bool useCache = false)
 {
+    static std::vector<Backend> cached;
+    static qint64 cachedAtMs = -1;
+    const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+    if (useCache && cachedAtMs >= 0 && nowMs - cachedAtMs < 30000) {
+        return cached;
+    }
     std::vector<Backend> out;
     {
         Backend b;
@@ -203,6 +280,7 @@ std::vector<Backend> detectBackends()
         const QString python = stt.venvPythonExecs().python;
         b.models = stt.getInstalledModels();
         b.program = python;
+        b.script = script;
         if (script.isEmpty() || !QFileInfo::exists(script)) {
             b.detail = QStringLiteral("whispertosrt.py script not found in app data");
         } else if (python.isEmpty() || !QFileInfo::exists(python)) {
@@ -223,6 +301,8 @@ std::vector<Backend> detectBackends()
         const QString python = stt.venvPythonExecs().python;
         b.models = stt.getInstalledModels();
         b.program = python;
+        b.script = script;
+        b.modelFolder = stt.modelFolder();
         if (script.isEmpty() || !QFileInfo::exists(script)) {
             b.detail = QStringLiteral("vosk speech.py script not found in app data");
         } else if (python.isEmpty() || !QFileInfo::exists(python)) {
@@ -255,6 +335,8 @@ std::vector<Backend> detectBackends()
         b.detail = b.available ? b.program : QStringLiteral("whisper CLI not on PATH (pip install openai-whisper)");
         out.push_back(b);
     }
+    cached = out;
+    cachedAtMs = nowMs;
     return out;
 }
 
@@ -277,7 +359,8 @@ QJsonArray backendsJson(const std::vector<Backend> &backends)
 QString noBackendMessage()
 {
     return QStringLiteral("No speech-to-text backend is installed/configured, so nothing was transcribed. Options: (1) Kdenlive Settings > Plugins > "
-                          "Speech to text: set up the Python venv and download a Whisper model (e.g. turbo) or a Vosk model; "
+                          "Speech to text: set up the Python venv and download a Whisper model (e.g. turbo) or a Vosk model, "
+                          "or programmatically via models download {model_id:\"whisper:turbo\"} (deps + model as one job); "
                           "(2) install whisper.cpp (whisper-cli on PATH) plus a ggml model file and pass it as \"model\" path or MCPLIVE_WHISPER_CPP_MODEL; "
                           "(3) pip install openai-whisper so `whisper` is on PATH. Call transcribe action \"backends\" to see what was detected.");
 }
@@ -305,6 +388,10 @@ struct Job {
     QString error;
     QString logTail;
     std::vector<Segment> segments;
+    QJsonArray segmentsJson; // built once on first "result" (immutable after done)
+    bool segmentsJsonBuilt = false;
+    QString ffmpegPath; // resolved once in startJob, reused by recognizer argv
+    bool segmentsTruncated = false; // recognizer produced more than kMaxSegments
     std::shared_ptr<QTemporaryDir> tmp;
     QProcess *process = nullptr;
     QTimer *timer = nullptr;
@@ -340,20 +427,40 @@ void pruneJobs()
     }
 }
 
-void appendLog(Job &job, const QString &chunk)
+void appendLog(Job &job, const QByteArray &rawChunk)
 {
-    job.logTail += chunk;
-    if (job.logTail.size() > 4000) {
-        job.logTail = job.logTail.right(4000);
-    }
-    // Whisper python prints tqdm percentages; surface the latest one.
-    static const QRegularExpression percent(QStringLiteral("(\\d{1,3})%"));
-    auto it = percent.globalMatch(chunk);
-    while (it.hasNext()) {
-        const int value = it.next().captured(1).toInt();
-        if (value >= 0 && value <= 100) {
-            job.progress = value / 100.0;
+    // A flooding recognizer/ffmpeg must not make the GUI thread
+    // scan megabytes per readyRead; only the tail is kept.
+    const QByteArray chunk = rawChunk.size() > 8000 ? rawChunk.right(8000) : rawChunk;
+    // Whisper python prints tqdm percentages many times a second.
+    // Scan the raw bytes for the last NN% instead of decoding to
+    // UTF-16 and running a regex globalMatch per chunk, and keep
+    // pure progress spam out of logTail: it evicted the real error
+    // text the tail exists for, and cost an append + trim per chunk.
+    for (int i = int(chunk.size()) - 1; i > 0; --i) {
+        if (chunk.at(i) != '%') {
+            continue;
         }
+        int value = 0;
+        int digits = 0;
+        int place = 1;
+        for (int j = i - 1; j >= 0 && digits < 3 && chunk.at(j) >= '0' && chunk.at(j) <= '9'; --j) {
+            value += (chunk.at(j) - '0') * place;
+            place *= 10;
+            ++digits;
+        }
+        if (digits > 0 && value <= 100) {
+            job.progress = value / 100.0;
+            break;
+        }
+    }
+    if (chunk.contains("%|") && !chunk.contains("Warning") && !chunk.contains("Error") && !chunk.contains("Traceback")) {
+        return;
+    }
+    // Trim with hysteresis so the 4k tail copy is amortized.
+    job.logTail += QString::fromUtf8(chunk);
+    if (job.logTail.size() > 8000) {
+        job.logTail = job.logTail.right(4000);
     }
 }
 
@@ -379,6 +486,10 @@ void requestCancel(const std::shared_ptr<Job> &job); // defined after finishJob
 
 void finishJob(const std::shared_ptr<Job> &job, const QString &state, const QString &error = QString())
 {
+    if (job->state == QLatin1String("done") || job->state == QLatin1String("error")
+        || job->state == QLatin1String("cancelled")) {
+        return; // terminal is final: a stale stage timer / late finished() must not resurrect it
+    }
     job->state = state;
     job->error = error;
     job->finishedMs = QDateTime::currentMSecsSinceEpoch();
@@ -435,54 +546,132 @@ void requestCancel(const std::shared_ptr<Job> &job)
 
 // ------------------------------------------------------------ SRT / JSON
 
-double srtTimeToSeconds(const QString &value)
+// QString::simplified() without the copy when the text is already
+// single-spaced (the recognizer common case).
+QString simplifiedFast(QString text)
 {
-    // 00:01:23,456 (comma or dot)
-    const QStringList parts = value.trimmed().split(QLatin1Char(':'));
-    if (parts.size() != 3) {
-        return -1;
+    bool clean = !text.isEmpty() && !text.front().isSpace() && !text.back().isSpace();
+    for (int i = 1; clean && i < text.size(); ++i) {
+        const QChar c = text.at(i);
+        if ((c.isSpace() && c != QLatin1Char(' ')) || (c == QLatin1Char(' ') && text.at(i - 1) == QLatin1Char(' '))) {
+            clean = false;
+        }
     }
-    const QStringList secParts = parts.at(2).split(QRegularExpression(QStringLiteral("[,.]")));
-    bool okH = false, okM = false, okS = false;
-    const int h = parts.at(0).toInt(&okH);
-    const int m = parts.at(1).toInt(&okM);
-    const double s = secParts.at(0).toDouble(&okS);
-    const double ms = secParts.size() > 1 ? secParts.at(1).leftJustified(3, QLatin1Char('0')).left(3).toDouble() / 1000.0 : 0;
-    if (!okH || !okM || !okS) {
-        return -1;
-    }
-    return h * 3600 + m * 60 + s + ms;
+    return clean ? text : text.simplified();
 }
 
-bool parseSrt(const QString &path, std::vector<Segment> &segments, QString &error)
+double srtTimeToSeconds(QStringView value)
+{
+    // HH:MM:SS,mmm (comma or dot, 1-3 ms digits), parsed in place:
+    // the old split(':') + regex split allocated several QStrings
+    // per cue, twice per timing line.
+    value = value.trimmed();
+    int pos = 0;
+    const auto number = [&value, &pos](int &out) {
+        if (pos >= value.size() || !value.at(pos).isDigit()) {
+            return false;
+        }
+        out = 0;
+        while (pos < value.size() && value.at(pos).isDigit()) {
+            out = out * 10 + value.at(pos).digitValue();
+            if (out > 1000000) {
+                return false; // overflow guard; flush() caps seconds too
+            }
+            ++pos;
+        }
+        return true;
+    };
+    int h = 0, m = 0, sec = 0, ms = 0;
+    if (!number(h) || pos >= value.size() || value.at(pos++) != QLatin1Char(':') || !number(m) || pos >= value.size()
+        || value.at(pos++) != QLatin1Char(':') || !number(sec)) {
+        return -1;
+    }
+    if (pos < value.size() && (value.at(pos) == QLatin1Char(',') || value.at(pos) == QLatin1Char('.'))) {
+        ++pos;
+        int digits = 0;
+        while (pos < value.size() && value.at(pos).isDigit() && digits < 3) {
+            ms = ms * 10 + value.at(pos).digitValue();
+            ++pos;
+            ++digits;
+        }
+        while (digits < 3) {
+            ms *= 10;
+            ++digits;
+        }
+    }
+    if (pos != value.size()) {
+        return -1;
+    }
+    return h * 3600 + m * 60 + sec + ms / 1000.0;
+}
+
+bool parseSrt(const QString &path, std::vector<Segment> &segments, QString &error, bool &truncated)
 {
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
         error = QStringLiteral("Recognizer produced no readable SRT at %1.").arg(path);
         return false;
     }
-    const QString content = QString::fromUtf8(file.readAll());
-    static const QRegularExpression timing(QStringLiteral(R"((\d{1,2}:\d{2}:\d{2}[,.]\d{1,3})\s*-->\s*(\d{1,2}:\d{2}:\d{2}[,.]\d{1,3}))"));
-    const QStringList blocks = content.split(QRegularExpression(QStringLiteral("\\n\\s*\\n")));
-    for (const QString &block : blocks) {
-        const auto match = timing.match(block);
-        if (!match.hasMatch()) {
+    if (file.size() > kMaxResultBytes) {
+        error = QStringLiteral("Recognizer SRT at %1 exceeds the %2-byte cap; refusing to parse it.").arg(path).arg(kMaxResultBytes);
+        return false;
+    }
+    // Stream line by line. Only lines containing "-->" can be timing
+    // lines, so text/cue-number lines skip the timing parse entirely
+    // (the old code ran a regex match on every line).
+    segments.reserve(size_t(std::min<qint64>(kMaxSegments, file.size() / 80 + 1)));
+    QTextStream in(&file);
+    in.setEncoding(QStringConverter::Utf8);
+    Segment current;
+    QString text;
+    int textLineCount = 0;
+    bool haveCurrent = false;
+    const auto flush = [&]() {
+        if (haveCurrent && current.startSeconds >= 0 && current.endSeconds > current.startSeconds
+            && current.endSeconds <= kMaxSegmentSeconds) {
+            current.text = simplifiedFast(text).left(4096);
+            if (!current.text.isEmpty()) {
+                if (int(segments.size()) < kMaxSegments) {
+                    segments.push_back(current);
+                } else {
+                    truncated = true;
+                }
+            }
+        }
+        haveCurrent = false;
+        text.clear();
+        textLineCount = 0;
+    };
+    while (!in.atEnd()) {
+        const QString line = in.readLine(8192);
+        const QStringView view(line);
+        if (view.trimmed().isEmpty()) {
+            flush();
             continue;
         }
-        Segment segment;
-        segment.startSeconds = srtTimeToSeconds(match.captured(1));
-        segment.endSeconds = srtTimeToSeconds(match.captured(2));
-        QStringList lines = block.mid(match.capturedEnd()).trimmed().split(QLatin1Char('\n'));
-        for (QString &line : lines) {
-            line = line.trimmed();
+        const int arrow = line.indexOf(QLatin1String("-->"));
+        if (arrow >= 0) {
+            const double start = srtTimeToSeconds(view.left(arrow));
+            const double end = srtTimeToSeconds(view.mid(arrow + 3));
+            if (start >= 0 && end >= 0) {
+                flush();
+                current = Segment{};
+                current.startSeconds = start;
+                current.endSeconds = end;
+                haveCurrent = true;
+                continue;
+            }
         }
-        lines.removeAll(QString());
-        segment.text = lines.join(QLatin1Char(' ')).simplified();
-        if (segment.startSeconds >= 0 && segment.endSeconds > segment.startSeconds && !segment.text.isEmpty()
-            && int(segments.size()) < kMaxSegments) {
-            segments.push_back(segment);
+        if (haveCurrent && textLineCount < 16) {
+            if (!text.isEmpty()) {
+                text += QLatin1Char(' ');
+            }
+            text += view.trimmed();
+            ++textLineCount;
         }
+        // Lines before the first timing line are cue numbers: skipped.
     }
+    flush();
     if (segments.empty()) {
         error = QStringLiteral("Recognizer finished but the SRT at %1 has no cues (silent audio, or wrong language/model?). "
                                "Try media_analyze silence to check there is speech, or pass an explicit \"language\".")
@@ -492,26 +681,36 @@ bool parseSrt(const QString &path, std::vector<Segment> &segments, QString &erro
     return true;
 }
 
-bool parseWhisperCppJson(const QString &path, std::vector<Segment> &segments, QString &language, QString &error)
+bool parseWhisperCppJson(const QString &path, std::vector<Segment> &segments, QString &language, QString &error, bool &truncated)
 {
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly)) {
         error = QStringLiteral("whisper.cpp produced no JSON at %1.").arg(path);
         return false;
     }
-    const QJsonDocument doc = QJsonDocument::fromJson(file.readAll());
+    if (file.size() > kMaxResultBytes) {
+        error = QStringLiteral("whisper.cpp JSON at %1 exceeds the %2-byte cap; refusing to parse it.").arg(path).arg(kMaxResultBytes);
+        return false;
+    }
+    const QJsonDocument doc = QJsonDocument::fromJson(file.read(kMaxResultBytes + 1));
     const QJsonObject root = doc.object();
     language = root.value(QStringLiteral("result")).toObject().value(QStringLiteral("language")).toString();
-    for (const QJsonValue &value : root.value(QStringLiteral("transcription")).toArray()) {
+    const QJsonArray entries = root.value(QStringLiteral("transcription")).toArray();
+    segments.reserve(size_t(std::min(kMaxSegments, int(entries.size()))));
+    for (const QJsonValue &value : entries) {
         const QJsonObject entry = value.toObject();
         const QJsonObject offsets = entry.value(QStringLiteral("offsets")).toObject();
         Segment segment;
         segment.startSeconds = offsets.value(QStringLiteral("from")).toDouble(-1) / 1000.0;
         segment.endSeconds = offsets.value(QStringLiteral("to")).toDouble(-1) / 1000.0;
-        segment.text = entry.value(QStringLiteral("text")).toString().simplified();
+        segment.text = simplifiedFast(entry.value(QStringLiteral("text")).toString()).left(4096);
         if (segment.startSeconds >= 0 && segment.endSeconds > segment.startSeconds && !segment.text.isEmpty()
-            && int(segments.size()) < kMaxSegments) {
-            segments.push_back(segment);
+            && std::isfinite(segment.endSeconds) && segment.endSeconds <= kMaxSegmentSeconds) {
+            if (int(segments.size()) < kMaxSegments) {
+                segments.push_back(segment);
+            } else {
+                truncated = true;
+            }
         }
     }
     if (segments.empty()) {
@@ -521,24 +720,34 @@ bool parseWhisperCppJson(const QString &path, std::vector<Segment> &segments, QS
     return true;
 }
 
-bool parseOpenAiWhisperJson(const QString &path, std::vector<Segment> &segments, QString &language, QString &error)
+bool parseOpenAiWhisperJson(const QString &path, std::vector<Segment> &segments, QString &language, QString &error, bool &truncated)
 {
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly)) {
         error = QStringLiteral("whisper CLI produced no JSON at %1.").arg(path);
         return false;
     }
-    const QJsonObject root = QJsonDocument::fromJson(file.readAll()).object();
+    if (file.size() > kMaxResultBytes) {
+        error = QStringLiteral("whisper CLI JSON at %1 exceeds the %2-byte cap; refusing to parse it.").arg(path).arg(kMaxResultBytes);
+        return false;
+    }
+    const QJsonObject root = QJsonDocument::fromJson(file.read(kMaxResultBytes + 1)).object();
     language = root.value(QStringLiteral("language")).toString();
-    for (const QJsonValue &value : root.value(QStringLiteral("segments")).toArray()) {
+    const QJsonArray entries = root.value(QStringLiteral("segments")).toArray();
+    segments.reserve(size_t(std::min(kMaxSegments, int(entries.size()))));
+    for (const QJsonValue &value : entries) {
         const QJsonObject entry = value.toObject();
         Segment segment;
         segment.startSeconds = entry.value(QStringLiteral("start")).toDouble(-1);
         segment.endSeconds = entry.value(QStringLiteral("end")).toDouble(-1);
-        segment.text = entry.value(QStringLiteral("text")).toString().simplified();
+        segment.text = simplifiedFast(entry.value(QStringLiteral("text")).toString()).left(4096);
         if (segment.startSeconds >= 0 && segment.endSeconds > segment.startSeconds && !segment.text.isEmpty()
-            && int(segments.size()) < kMaxSegments) {
-            segments.push_back(segment);
+            && std::isfinite(segment.endSeconds) && segment.endSeconds <= kMaxSegmentSeconds) {
+            if (int(segments.size()) < kMaxSegments) {
+                segments.push_back(segment);
+            } else {
+                truncated = true;
+            }
         }
     }
     if (segments.empty()) {
@@ -565,21 +774,42 @@ void startProcess(const std::shared_ptr<Job> &job, const QString &program, const
                   const std::function<void(int, QProcess::ExitStatus)> &onFinished)
 {
     auto *process = new QProcess();
+    // Retire the previous stage's timer/process handles first. The
+    // extraction timer (5 min) used to stay armed after ffmpeg
+    // finished and runRecognizer replaced job->timer: at 5 minutes
+    // it fired, marked the job timed out and deleteLater()'d the
+    // *recognizer* process -- every transcription longer than
+    // 5 minutes failed.
+    if (job->timer) {
+        job->timer->stop();
+        job->timer->deleteLater();
+        job->timer = nullptr;
+    }
+    if (job->process && job->process != process) {
+        job->process->deleteLater();
+    }
     job->process = process;
     process->setProcessChannelMode(QProcess::MergedChannels);
     QObject::connect(process, &QProcess::readyReadStandardOutput, process, [job, process]() {
-        appendLog(*job, QString::fromUtf8(process->readAllStandardOutput()));
+        if (job->process != process) {
+            return; // stale stage output
+        }
+        appendLog(*job, process->readAllStandardOutput()); // appendLog takes raw bytes, decodes itself
         mirrorProgress(job);
     });
     QObject::connect(process, static_cast<void (QProcess::*)(int, QProcess::ExitStatus)>(&QProcess::finished), process,
-                     [job, onFinished](int exitCode, QProcess::ExitStatus status) {
-                         if (job->state == QLatin1String("cancelled")) {
-                             return;
+                     [job, process, onFinished](int exitCode, QProcess::ExitStatus status) {
+                         if (job->process == process && job->timer) {
+                             job->timer->stop(); // this stage is done; its deadline dies with it
+                         }
+                         if (job->process != process || job->state == QLatin1String("cancelled")
+                             || job->state == QLatin1String("error") || job->state == QLatin1String("done")) {
+                             return; // stale stage, or terminal is final
                          }
                          onFinished(exitCode, status);
                      });
-    QObject::connect(process, &QProcess::errorOccurred, process, [job](QProcess::ProcessError error) {
-        if (error == QProcess::FailedToStart && job->state != QLatin1String("cancelled")) {
+    QObject::connect(process, &QProcess::errorOccurred, process, [job, process](QProcess::ProcessError error) {
+        if (job->process == process && error == QProcess::FailedToStart && job->state != QLatin1String("cancelled")) {
             finishJob(job, QStringLiteral("error"),
                       QStringLiteral("Failed to start recognizer process. Check the backend install (transcribe action \"backends\"). Log: %1")
                           .arg(job->logTail.right(500)));
@@ -588,7 +818,10 @@ void startProcess(const std::shared_ptr<Job> &job, const QString &program, const
     auto *timer = new QTimer();
     job->timer = timer;
     timer->setSingleShot(true);
-    QObject::connect(timer, &QTimer::timeout, timer, [job, process]() {
+    QObject::connect(timer, &QTimer::timeout, timer, [job, process, timer]() {
+        if (job->timer != timer || job->process != process) {
+            return; // stale deadline from a previous stage
+        }
         process->kill();
         finishJob(job, QStringLiteral("error"),
                   QStringLiteral("Transcription timed out and was killed. Try a smaller model (e.g. base/tiny) or a shorter clip. Log tail: %1")
@@ -611,11 +844,13 @@ void runRecognizer(const std::shared_ptr<Job> &job, const Backend &backend, cons
     int kind = 0; // 0 srt, 1 whisper.cpp json, 2 openai json
 
     if (backend.id == QLatin1String("kdenlive-whisper")) {
-        SpeechToTextWhisper stt;
-        program = stt.venvPythonExecs().python;
+        // Program/script/ffmpeg were probed once in detectBackends /
+        // startJob; reconstructing the Python interface and rescanning
+        // PATH here repeated that filesystem work per job.
+        program = backend.program;
         // Same argv as SpeechDialog; whispertosrt.py writes <audio-base>.srt
         // next to the audio file.
-        arguments = {stt.subtitleScript(), wavPath, job->model, QStringLiteral("ffmpeg_path=%1").arg(ffmpegProgram())};
+        arguments = {backend.script, wavPath, job->model, QStringLiteral("ffmpeg_path=%1").arg(job->ffmpegPath)};
         if (!KdenliveSettings::whisperDevice().isEmpty()) {
             arguments << QStringLiteral("device=%1").arg(KdenliveSettings::whisperDevice());
         }
@@ -627,15 +862,14 @@ void runRecognizer(const std::shared_ptr<Job> &job, const Backend &backend, cons
         }
         resultPath = QDir(tmpDir).absoluteFilePath(base + QStringLiteral(".srt"));
     } else if (backend.id == QLatin1String("kdenlive-vosk")) {
-        SpeechToTextVosk stt;
-        program = stt.venvPythonExecs().python;
+        program = backend.program;
         resultPath = QDir(tmpDir).absoluteFilePath(base + QStringLiteral(".srt"));
-        arguments = {stt.subtitleScript(),
-                     QStringLiteral("--model_directory=%1").arg(stt.modelFolder()),
+        arguments = {backend.script,
+                     QStringLiteral("--model_directory=%1").arg(backend.modelFolder),
                      QStringLiteral("--model=%1").arg(job->model),
                      QStringLiteral("--src=%1").arg(wavPath),
                      QStringLiteral("--output=%1").arg(resultPath),
-                     QStringLiteral("--ffmpeg_path=%1").arg(ffmpegProgram())};
+                     QStringLiteral("--ffmpeg_path=%1").arg(job->ffmpegPath)};
     } else if (backend.id == QLatin1String("whisper-cpp")) {
         program = backend.program;
         const QString outBase = QDir(tmpDir).absoluteFilePath(base);
@@ -666,11 +900,11 @@ void runRecognizer(const std::shared_ptr<Job> &job, const Backend &backend, cons
         QString error;
         bool ok = false;
         if (kind == 0) {
-            ok = parseSrt(resultPath, job->segments, error);
+            ok = parseSrt(resultPath, job->segments, error, job->segmentsTruncated);
         } else if (kind == 1) {
-            ok = parseWhisperCppJson(resultPath, job->segments, job->detectedLanguage, error);
+            ok = parseWhisperCppJson(resultPath, job->segments, job->detectedLanguage, error, job->segmentsTruncated);
         } else {
-            ok = parseOpenAiWhisperJson(resultPath, job->segments, job->detectedLanguage, error);
+            ok = parseOpenAiWhisperJson(resultPath, job->segments, job->detectedLanguage, error, job->segmentsTruncated);
         }
         if (!ok) {
             finishJob(job, QStringLiteral("error"), error);
@@ -684,7 +918,12 @@ void runRecognizer(const std::shared_ptr<Job> &job, const Backend &backend, cons
 
 bool validToken(const QString &value, const QString &pattern)
 {
-    return QRegularExpression(pattern).match(value).hasMatch();
+    static QHash<QString, QRegularExpression> cache;
+    auto it = cache.find(pattern);
+    if (it == cache.end()) {
+        it = cache.insert(pattern, QRegularExpression(pattern));
+    }
+    return it->match(value).hasMatch();
 }
 
 ToolResult startJob(const QJsonObject &args)
@@ -692,6 +931,22 @@ ToolResult startJob(const QJsonObject &args)
     const Source source = resolveSource(args);
     if (!source.ok) {
         return source.error;
+    }
+    {
+        int active = 0;
+        for (const auto &existing : jobs()) {
+            if (existing->state == QLatin1String("extracting") || existing->state == QLatin1String("running") ||
+                existing->state == QLatin1String("queued")) {
+                ++active;
+            }
+        }
+        if (active >= kMaxActiveJobs) {
+            return codedError(QStringLiteral("busy"),
+                              QStringLiteral("%1 transcriptions are already running. Wait for one to finish (transcribe action \"status\") "
+                                             "or cancel it, then start another; recognizers are CPU/RAM heavy and unbounded parallelism "
+                                             "can OOM the editor.")
+                                  .arg(active));
+        }
     }
     QString language = args.value(QStringLiteral("language")).toString().trimmed();
     QString model = args.value(QStringLiteral("model")).toString().trimmed();
@@ -702,7 +957,7 @@ ToolResult startJob(const QJsonObject &args)
                               .arg(language));
     }
 
-    const std::vector<Backend> backends = detectBackends();
+    const std::vector<Backend> backends = detectBackends(true);
     const Backend *chosen = nullptr;
     if (!wantedBackend.isEmpty()) {
         for (const Backend &b : backends) {
@@ -809,6 +1064,7 @@ ToolResult startJob(const QJsonObject &args)
     job->sourcePath = source.path;
     job->binId = source.binId;
     job->fps = projectFps();
+    job->ffmpegPath = ffmpeg;
     job->startedMs = QDateTime::currentMSecsSinceEpoch();
     job->tmp = std::make_shared<QTemporaryDir>();
     if (!job->tmp->isValid()) {
@@ -823,7 +1079,8 @@ ToolResult startJob(const QJsonObject &args)
             detail.insert(QStringLiteral("bin_id"), job->binId);
         }
         std::weak_ptr<Job> weak = job;
-        job->id = JobRegistry::instance().create(QStringLiteral("transcription"), detail, [weak]() {
+        QString capError;
+        job->id = JobRegistry::instance().createCapped(QStringLiteral("transcription"), detail, [weak]() {
             auto locked = weak.lock();
             if (!locked) {
                 return;
@@ -834,7 +1091,10 @@ ToolResult startJob(const QJsonObject &args)
             } else {
                 requestCancel(locked);
             }
-        });
+        }, maxConcurrentTranscriptions(), capError);
+        if (job->id.isEmpty()) {
+            return codedError(QStringLiteral("too_many_jobs"), capError);
+        }
     }
     jobs().insert(job->id, job);
     pruneJobs();
@@ -844,8 +1104,11 @@ ToolResult startJob(const QJsonObject &args)
     job->state = QStringLiteral("extracting");
     JobRegistry::instance().markRunning(job->id, QStringLiteral("extracting audio (ffmpeg)"));
     startProcess(job, ffmpeg,
+                 // -fs bounds the extracted WAV: a hostile/huge input
+                 // (or a looped stream) must not fill the temp disk.
                  {QStringLiteral("-hide_banner"), QStringLiteral("-nostats"), QStringLiteral("-y"), QStringLiteral("-i"), source.path,
                   QStringLiteral("-vn"), QStringLiteral("-ac"), QStringLiteral("1"), QStringLiteral("-ar"), QStringLiteral("16000"),
+                  QStringLiteral("-fs"), QString::number(kMaxWavBytes),
                   wavPath},
                  kExtractTimeoutMs, [job, backendCopy, wavPath](int exitCode, QProcess::ExitStatus status) {
                      if (status == QProcess::CrashExit || exitCode != 0 || !QFileInfo::exists(wavPath)) {
@@ -854,6 +1117,13 @@ ToolResult startJob(const QJsonObject &args)
                                        .arg(job->sourcePath)
                                        .arg(exitCode)
                                        .arg(job->logTail.right(500)));
+                         return;
+                     }
+                     if (QFileInfo(wavPath).size() >= kMaxWavBytes) {
+                         finishJob(job, QStringLiteral("error"),
+                                   QStringLiteral("Extracted audio hit the %1-byte cap, so the source is too long to transcribe in one job. "
+                                                  "Split the media and transcribe the parts.")
+                                       .arg(kMaxWavBytes));
                          return;
                      }
                      runRecognizer(job, backendCopy, wavPath);
@@ -910,6 +1180,9 @@ QJsonObject jobStatusJson(const Job &job)
                double((job.finishedMs > 0 ? job.finishedMs : QDateTime::currentMSecsSinceEpoch()) - job.startedMs) / 1000.0);
     if (job.state == QLatin1String("done")) {
         out.insert(QStringLiteral("segment_count"), int(job.segments.size()));
+        if (job.segmentsTruncated) {
+            out.insert(QStringLiteral("segments_truncated"), true);
+        }
     }
     if (!job.error.isEmpty()) {
         out.insert(QStringLiteral("error"), job.error);
@@ -973,16 +1246,28 @@ ToolResult transcribe(const QJsonObject &args)
                                   .arg(job->id, job->state),
                               jobStatusJson(*job));
         }
-        QJsonArray segments;
-        for (const Segment &segment : job->segments) {
-            QJsonObject entry;
-            entry.insert(QStringLiteral("start_frame"), job->fps.frames(segment.startSeconds));
-            entry.insert(QStringLiteral("end_frame"), job->fps.frames(segment.endSeconds));
-            entry.insert(QStringLiteral("start_seconds"), segment.startSeconds);
-            entry.insert(QStringLiteral("end_seconds"), segment.endSeconds);
-            entry.insert(QStringLiteral("text"), segment.text);
-            segments.append(entry);
+        // Segments and fps are immutable once done; rebuilding up to
+        // 20k QJsonObjects on every "result" poll was pure overhead.
+        // QJsonArray copy is implicit-shared, so reuse is ~free.
+        if (!job->segmentsJsonBuilt) {
+                QJsonArray segments;
+            for (const Segment &segment : job->segments) {
+                QJsonObject entry;
+                const int startFrame = job->fps.frames(segment.startSeconds);
+                // Sub-frame segments rounded to end == start, which every
+                // subtitle consumer then rejects; guarantee at least 1 frame.
+                const int endFrame = qMax(startFrame + 1, job->fps.frames(segment.endSeconds));
+                entry.insert(QStringLiteral("start_frame"), startFrame);
+                entry.insert(QStringLiteral("end_frame"), endFrame);
+                entry.insert(QStringLiteral("start_seconds"), segment.startSeconds);
+                entry.insert(QStringLiteral("end_seconds"), segment.endSeconds);
+                entry.insert(QStringLiteral("text"), segment.text);
+                segments.append(entry);
+            }
+            job->segmentsJson = segments;
+            job->segmentsJsonBuilt = true;
         }
+        const QJsonArray &segments = job->segmentsJson;
         QJsonObject out = jobStatusJson(*job);
         out.insert(QStringLiteral("action"), action);
         out.insert(QStringLiteral("fps"), job->fps.json());

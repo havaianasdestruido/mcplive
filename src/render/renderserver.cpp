@@ -8,8 +8,17 @@
 #include "mainwindow.h"
 #include <KLocalizedString>
 #include <QCoreApplication>
+#include <QDateTime>
 #include <QJsonArray>
 #include <QJsonDocument>
+
+namespace
+{
+// The renderer connects right after launch; an abort clicked in that
+// window is delivered on registration. Older requests are dropped so
+// they cannot abort a future job that happens to write the same file.
+constexpr qint64 PendingAbortWindowMs = 30000;
+} // namespace
 
 RenderServer::RenderServer(QObject *parent)
     : QObject(parent)
@@ -55,11 +64,17 @@ QList<QByteArray> RenderServer::takeMessages(QByteArray &buffer)
     // The jobs send indented JSON objects (QJsonDocument::toJson()), so a message ends with a line containing only "}"
     QList<QByteArray> messages;
     const QByteArray end("\n}\n");
-    int ix = buffer.indexOf(end);
+    // Scan with an offset and drop the consumed prefix once, instead of
+    // memmoving the remaining buffer for every message in a burst
+    int offset = 0;
+    int ix = buffer.indexOf(end, offset);
     while (ix >= 0) {
-        messages << buffer.left(ix + end.size());
-        buffer.remove(0, ix + end.size());
-        ix = buffer.indexOf(end);
+        messages << buffer.mid(offset, ix + end.size() - offset);
+        offset = ix + end.size();
+        ix = buffer.indexOf(end, offset);
+    }
+    if (offset > 0) {
+        buffer.remove(0, offset);
     }
     return messages;
 }
@@ -78,6 +93,18 @@ void RenderServer::readMessages(QLocalSocket *socket)
     QByteArray &buffer = m_buffers[socket];
     buffer.append(socket->readAll());
     const QList<QByteArray> messages = takeMessages(buffer);
+    // After a GUI stall the socket can deliver a backlog of progress ticks
+    // at once; only the newest one per job is worth a UI repaint. Hold a
+    // progress message back until a non-progress message (or the end of
+    // the batch) proves it is the latest.
+    QJsonObject pendingProgress;
+    bool hasPendingProgress = false;
+    auto flushProgress = [&]() {
+        if (hasPendingProgress) {
+            handleJson(pendingProgress, socket);
+            hasPendingProgress = false;
+        }
+    };
     for (const QByteArray &message : messages) {
         QJsonParseError error;
         const QJsonObject json = QJsonDocument::fromJson(message, &error).object();
@@ -86,14 +113,49 @@ void RenderServer::readMessages(QLocalSocket *socket)
             qWarning() << "RenderServer received error: " << error.errorString() << message;
             continue;
         }
+        if (json.contains(QLatin1String("setRenderingProgress")) && !json.contains(QLatin1String("setRenderingFinished"))) {
+            // Register the socket immediately (abort must work even if the
+            // progress itself is coalesced away), defer only the emission
+            if (json.contains(QLatin1String("url"))) {
+                registerJobSocket(json.value(QLatin1String("url")).toString(), socket);
+            }
+            pendingProgress = json;
+            hasPendingProgress = true;
+            continue;
+        }
+        flushProgress();
         handleJson(json, socket);
+    }
+    flushProgress();
+    // A job that never sends the "\n}\n" terminator (crashed mid-message,
+    // or a hostile local client) would grow the residual buffer without
+    // bound. Cap only the unterminated remainder, after processing any
+    // complete messages, so a legitimate burst larger than the cap is
+    // not dropped.
+    if (buffer.size() > 16 * 1024 * 1024) {
+        qWarning() << "RenderServer: dropping oversized unterminated message from render job";
+        buffer.clear();
+        socket->disconnectFromServer();
+    }
+}
+
+void RenderServer::registerJobSocket(const QString &url, QLocalSocket *socket)
+{
+    if (url.isEmpty() || !socket) {
+        return;
+    }
+    m_jobSocket[url] = socket;
+    const qint64 requestedMs = m_pendingAborts.take(url);
+    if (requestedMs > 0 && QDateTime::currentMSecsSinceEpoch() - requestedMs <= PendingAbortWindowMs) {
+        socket->write("abort");
+        socket->flush();
     }
 }
 
 void RenderServer::handleJson(const QJsonObject &json, QLocalSocket *socket)
 {
     if (json.contains("url")) {
-        m_jobSocket[json.value("url").toString()] = socket;
+        registerJobSocket(json.value("url").toString(), socket);
     }
     if (json.contains("setRenderingProgress")) {
         const QJsonObject obj = json.value("setRenderingProgress").toObject();
@@ -110,6 +172,7 @@ void RenderServer::handleJson(const QJsonObject &json, QLocalSocket *socket)
         const auto error = obj.value("error").toString();
         Q_EMIT setRenderingFinished(url, status, error);
         m_jobSocket.remove(url);
+        m_pendingAborts.remove(url);
     }
 }
 
@@ -119,7 +182,12 @@ void RenderServer::abortJob(const QString &job)
         m_jobSocket[job]->write("abort");
         m_jobSocket[job]->flush();
     } else {
-        pCore->displayMessage(i18n("Can't open communication with render job %1", job), ErrorMessage);
+        // The renderer may not have connected/registered yet (abort
+        // clicked right after start). Remember the request and deliver
+        // it on registration instead of dropping the cancellation and
+        // letting the render run to completion.
+        m_pendingAborts.insert(job, QDateTime::currentMSecsSinceEpoch());
+        qWarning() << "Render job" << job << "not registered yet; abort will be sent when it connects";
     }
 }
 

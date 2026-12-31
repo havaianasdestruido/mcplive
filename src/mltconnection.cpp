@@ -110,7 +110,9 @@ MltConnection::MltConnection(const QString &mltPath)
     for (int i = 0; i < nb_producers; ++i) {
         producersList << producers->get_name(i);
     }
-    KdenliveSettings::setProducerslist(producersList);
+    if (KdenliveSettings::producerslist() != producersList) {
+        KdenliveSettings::setProducerslist(producersList);
+    }
     mlt_log_set_level(MLT_LOG_ERROR);
     mlt_log_set_callback(mlt_log_handler);
     refreshLumas();
@@ -343,10 +345,14 @@ void MltConnection::locateMeltAndProfilesPath(const QString &mltPath)
 #endif
 
     profilePath = locateMltProfilePath(libName, mltPath);
-    KdenliveSettings::setMltpath(profilePath);
+    if (KdenliveSettings::mltpath() != profilePath) {
+        KdenliveSettings::setMltpath(profilePath);
+    }
 
     QString meltPath = locateMeltExe(profilePath);
-    KdenliveSettings::setMeltpath(meltPath);
+    if (KdenliveSettings::meltpath() != meltPath) {
+        KdenliveSettings::setMeltpath(meltPath);
+    }
 
     if (!meltPath.isEmpty() && (profilePath.isEmpty() || !QFile::exists(profilePath))) {
         profilePath = QDir::cleanPath(meltPath + QStringLiteral("/../../share/%1/profiles").arg(libName));
@@ -431,20 +437,11 @@ void MltConnection::refreshLumas()
     for (const QString &folder : std::as_const(customLumas)) {
         QDir topDir(folder);
         QStringList folders = topDir.entryList(QDir::AllDirs | QDir::NoDotAndDotDot);
-        QString format;
         for (const QString &f : std::as_const(folders)) {
             QStringList imagefiles;
-            QDir dir(topDir.absoluteFilePath(f));
-            QStringList filenames;
-            QDirIterator it(dir.absolutePath(), fileFilters, QDir::Files, QDirIterator::Subdirectories);
+            QDirIterator it(topDir.absoluteFilePath(f), fileFilters, QDir::Files, QDirIterator::Subdirectories);
             while (it.hasNext()) {
-                filenames.append(it.next());
-            }
-            if (MainWindow::m_lumaFiles.contains(format)) {
-                imagefiles = MainWindow::m_lumaFiles.value(format);
-            }
-            for (const QString &fname : std::as_const(filenames)) {
-                imagefiles.append(dir.absoluteFilePath(fname));
+                imagefiles.append(it.next());
             }
             if (f == QLatin1String("HD")) {
                 hdLumas << imagefiles;
@@ -483,5 +480,18 @@ void MltConnection::refreshLumas()
     MainWindow::m_lumaFiles.insert(QStringLiteral("16_9"), hdLumas);
     MainWindow::m_lumaFiles.insert(QStringLiteral("PAL"), sdLumas);
     allImagefiles.removeDuplicates();
-    (void)QtConcurrent::run(&Core::buildLumaThumbs, pCore.get(), allImagefiles);
+    if (pCore->guiReady()) {
+        (void)QtConcurrent::run(&Core::buildLumaThumbs, pCore.get(), allImagefiles);
+    } else {
+        // Only one deferred launch, however often refreshLumas() runs
+        // before the GUI is ready; the file list barely changes between
+        // those calls and the merge keeps the first thumb per file.
+        static bool thumbsDeferred = false;
+        if (!thumbsDeferred) {
+            thumbsDeferred = true;
+            QObject::connect(
+                pCore.get(), &Core::GUISetupDone, pCore.get(),
+                [allImagefiles]() { (void)QtConcurrent::run(&Core::buildLumaThumbs, pCore.get(), allImagefiles); }, Qt::SingleShotConnection);
+        }
+    }
 }

@@ -12,6 +12,7 @@
 #include "core.h"
 #include "definitions.h"
 #include "doc/kdenlivedoc.h"
+#include "mcp/ids.h"
 #include "mcp/permissions.h"
 #include "mcp/tools/toolregistry.h"
 #include "mcp/transaction.h"
@@ -54,6 +55,55 @@ KdenliveDoc *currentDoc()
 ProjectManager *projectManager()
 {
     return pCore ? pCore->projectManager() : nullptr;
+}
+
+// A full save re-serializes the whole MLT graph to XML, re-parses it
+// as QDom, copies the previous file into .backup and rewrites the
+// project file (ProjectManager::writeProjectFile), even when nothing
+// changed since the last save through this tool. Remember that save
+// so a repeat with the same document, revision, active sequence and
+// untouched file on disk can answer "unchanged" instead. The revision
+// bumps on every undo-stack change and id mint, so any edit, undo or
+// lazy id backfill invalidates the memo; force:true bypasses it
+// (e.g. to persist GUI-only state such as dock layout).
+struct SaveMemo {
+    QUuid docUuid;
+    QString path;
+    quint64 revision = 0;
+    QUuid activeUuid;
+    qint64 size = -1;
+    QDateTime modified;
+    QString idMap; // mcp_id_map property as saved (see saveMemoMatches)
+    bool valid = false;
+};
+
+SaveMemo &saveMemo()
+{
+    static SaveMemo memo;
+    return memo;
+}
+
+void rememberSave(KdenliveDoc *doc, const QString &path)
+{
+    const QFileInfo info(path);
+    saveMemo() = {doc->uuid(), path, currentRevision(), doc->activeUuid, info.size(), info.lastModified(),
+                  doc->getDocumentProperty(QLatin1String("mcp_id_map")), true};
+}
+
+bool saveMemoMatches(KdenliveDoc *doc, const QString &path)
+{
+    const SaveMemo &memo = saveMemo();
+    // Exposing an existing id can change mcp_id_map without bumping
+    // the revision, and its refresh may already have flushed at the
+    // end of that mutation: compare the property itself (integration
+    // fix on a15, whose flush-result check missed that case).
+    if (!memo.valid || memo.docUuid != doc->uuid() || memo.path != path || memo.revision != currentRevision() ||
+        memo.activeUuid != doc->activeUuid || doc->isModified() ||
+        memo.idMap != doc->getDocumentProperty(QLatin1String("mcp_id_map"))) {
+        return false;
+    }
+    const QFileInfo info(path);
+    return info.exists() && info.size() == memo.size && info.lastModified() == memo.modified;
 }
 
 QJsonObject projectSummary(KdenliveDoc *doc)
@@ -104,14 +154,38 @@ bool hasConfirmToken(const QJsonObject &args)
     return !args.value(QStringLiteral("confirm_token")).toString().isEmpty() || elicitationConfirmedForCurrentCall();
 }
 
+// sec-a3: for destructive shapes the central gate does not classify
+// (project open/new discarding unsaved changes), token *presence* is
+// not confirmation -- any string used to pass. Consume the bound token
+// here. Action "close" is classified destructive centrally, so the
+// gate already consumed the token before this handler ran; consuming
+// again would always fail.
+bool discardConfirmed(const QJsonObject &args)
+{
+    if (elicitationConfirmedForCurrentCall()) {
+        return true;
+    }
+    const QString token = args.value(QStringLiteral("confirm_token")).toString();
+    if (token.isEmpty()) {
+        return false;
+    }
+    if (args.value(QStringLiteral("action")).toString() == QLatin1String("close")) {
+        return true; // validated+consumed by checkPermission
+    }
+    QString reason;
+    return consumeBoundConfirmToken(token, QStringLiteral("project"), args, reason);
+}
+
 // Destructive gate: first call (no token) returns an error carrying a
 // fresh confirm_token plus a human summary; the caller repeats the
 // exact call with the token to proceed. Token validation itself is
 // the permission gate's job (permissions.h, run inside runMutation).
-ToolResult confirmRequired(const QString &tool, const QString &summaryText, QJsonObject summary)
+ToolResult confirmRequired(const QString &tool, const QJsonObject &args, const QString &summaryText, QJsonObject summary)
 {
     summary.insert(QStringLiteral("requires_confirmation"), true);
-    summary.insert(QStringLiteral("confirm_token"), issueConfirmToken(tool, summary));
+    // Bound to the exact call (sec-a3): an unbound token could be
+    // replayed against different arguments of the same tool.
+    summary.insert(QStringLiteral("confirm_token"), issueBoundConfirmToken(tool, args, summary));
     summary.insert(QStringLiteral("summary"), summaryText);
     return ToolResult::error(summaryText + QStringLiteral(" Repeat the same call with the returned confirm_token to proceed."), summary);
 }
@@ -141,10 +215,10 @@ ToolResult closeOpenDocument(const QString &tool, const QJsonObject &args, bool 
     if (doc == nullptr) {
         return ToolResult::ok({});
     }
-    if (doc->isModified() && !hasConfirmToken(args)) {
+    if (doc->isModified() && !discardConfirmed(args)) {
         QJsonObject summary = projectSummary(doc);
         summary.insert(QStringLiteral("action"), QStringLiteral("discard_unsaved_changes"));
-        return confirmRequired(tool,
+        return confirmRequired(tool, args,
                                QStringLiteral("The open project \"%1\" has unsaved changes that would be discarded.").arg(doc->projectName()),
                                summary);
     }
@@ -245,35 +319,68 @@ ToolResult projectSave(const QJsonObject &args, bool dryRun, bool saveAs)
             QStringLiteral("This project has never been saved, so it has no path yet. Use action \"save_as\" with a \"path\"."));
     }
     path = absolutePath(path);
+    // sec-a3: save_as to an arbitrary name (~/.bashrc, a .desktop
+    // autostart file, a script in the user scripts folder) turned the
+    // project XML into a planted file. Require the project extension
+    // and refuse symlinks, whose target the confirmation never names.
+    if (saveAs && !path.endsWith(QLatin1String(".kdenlive"), Qt::CaseInsensitive)) {
+        return ToolResult::error(QStringLiteral("save_as path must end in .kdenlive: %1. Pick a project file name.").arg(path));
+    }
     if (!pathAllowed(path, true)) {
         return pathNotAllowed(path, true);
     }
     const QFileInfo info(path);
+    if (info.isSymLink()) {
+        return ToolResult::error(QStringLiteral("Refusing to save over the symbolic link %1 (target %2). Pass the real target path or remove the link.")
+                                     .arg(path, info.symLinkTarget()));
+    }
     if (!info.absoluteDir().exists()) {
         return ToolResult::error(QStringLiteral("Destination folder does not exist: %1. Create it first or pick another path.")
                                      .arg(info.absoluteDir().absolutePath()));
     }
     const bool overwritesOther = info.exists() && QFileInfo(currentPath).absoluteFilePath() != path;
-    if (overwritesOther && !hasConfirmToken(args)) {
+    // save_as is classified destructive centrally (gate consumed the
+    // token); plain save with an explicit different path is not, so
+    // validate the bound token here instead of trusting its presence.
+    bool overwriteConfirmed = hasConfirmToken(args);
+    if (overwritesOther && !saveAs && overwriteConfirmed && !elicitationConfirmedForCurrentCall()) {
+        QString reason;
+        overwriteConfirmed = consumeBoundConfirmToken(args.value(QStringLiteral("confirm_token")).toString(),
+                                                       QStringLiteral("project"), args, reason);
+    }
+    if (overwritesOther && !overwriteConfirmed) {
         QJsonObject summary;
         summary.insert(QStringLiteral("action"), QStringLiteral("overwrite_file"));
         summary.insert(QStringLiteral("path"), path);
         summary.insert(QStringLiteral("existing_size_bytes"), double(info.size()));
         summary.insert(QStringLiteral("existing_modified"), info.lastModified().toString(Qt::ISODate));
-        return confirmRequired(QStringLiteral("project"),
+        return confirmRequired(QStringLiteral("project"), args,
                                QStringLiteral("Saving would overwrite the existing file %1.").arg(path), summary);
     }
     QJsonObject result;
     result.insert(QStringLiteral("action"), saveAs ? QStringLiteral("save_as") : QStringLiteral("save"));
     result.insert(QStringLiteral("path"), path);
     result.insert(QStringLiteral("overwrites_existing"), info.exists());
+    const bool force = args.value(QStringLiteral("force")).toBool(false);
     if (dryRun) {
+        result.insert(QStringLiteral("unchanged"), !saveAs && !force && path == currentPath && saveMemoMatches(doc, path));
+        return ToolResult::ok(result);
+    }
+    // Persist any lazily minted/exposed ids in this save; if the map
+    // actually changed, the file on disk is stale even at the same
+    // revision (exposing an existing id does not bump it).
+    const bool idMapChanged = flushPersistentIdMap();
+    if (!saveAs && !force && path == currentPath && !idMapChanged && saveMemoMatches(doc, path)) {
+        result.insert(QStringLiteral("unchanged"), true);
+        result.insert(QStringLiteral("project"), projectSummary(doc));
+        result.insert(QStringLiteral("size_bytes"), double(info.size()));
         return ToolResult::ok(result);
     }
     QString error;
     if (!projectManager()->saveHeadless(path, true, false, &error)) {
         return ToolResult::error(error.isEmpty() ? QStringLiteral("Saving failed: %1").arg(path) : error, result);
     }
+    rememberSave(doc, path);
     result.insert(QStringLiteral("project"), projectSummary(currentDoc()));
     result.insert(QStringLiteral("size_bytes"), double(QFileInfo(path).size()));
     return ToolResult::ok(result);
@@ -397,26 +504,53 @@ ToolResult snapshotCreate(const QJsonObject &args, bool dryRun)
     }
     fileName += QStringLiteral(".kdenlive");
     QDir dir = snapshotDir(doc);
-    const QString path = dir.absoluteFilePath(fileName);
+    QString path = dir.absoluteFilePath(fileName);
     if (!pathAllowed(path, true)) {
         return pathNotAllowed(path, true);
     }
     QJsonObject result;
     result.insert(QStringLiteral("action"), QStringLiteral("create"));
-    result.insert(QStringLiteral("snapshot"), snapshotEntry(QFileInfo(path)));
     result.insert(QStringLiteral("note"),
                   QStringLiteral("Snapshot is a copy; the open project keeps its path and modified state."));
     if (dryRun) {
+        result.insert(QStringLiteral("snapshot"), snapshotEntry(QFileInfo(path)));
+        return ToolResult::ok(result);
+    }
+    // Same label at the same revision/active sequence as the previous
+    // snapshot: its file already holds exactly this state, so skip the
+    // full XML serialization a snapshot otherwise costs.
+    struct SnapshotMemo {
+        QUuid docUuid;
+        QString label;
+        quint64 revision = 0;
+        QUuid activeUuid;
+        QString path;
+        QString idMap;
+    };
+    static SnapshotMemo memo;
+    const bool idMapChanged = flushPersistentIdMap();
+    if (!idMapChanged && memo.docUuid == doc->uuid() && memo.label == label && memo.revision == currentRevision() &&
+        memo.activeUuid == doc->activeUuid && memo.idMap == doc->getDocumentProperty(QLatin1String("mcp_id_map")) &&
+        QFileInfo::exists(memo.path)) {
+        result.insert(QStringLiteral("snapshot"), snapshotEntry(QFileInfo(memo.path)));
+        result.insert(QStringLiteral("deduplicated"), true);
         return ToolResult::ok(result);
     }
     if (!dir.mkpath(QStringLiteral("."))) {
         return ToolResult::error(QStringLiteral("Could not create the snapshot folder: %1").arg(dir.absolutePath()));
     }
+    // The stamp has one-second resolution; a second snapshot in the
+    // same second used to fail on saveHeadless(overwrite=false).
+    for (int suffix = 2; QFileInfo::exists(path); ++suffix) {
+        path = dir.absoluteFilePath(fileName.chopped(9) + QLatin1Char('-') + QString::number(suffix) + QStringLiteral(".kdenlive"));
+    }
     QString error;
     // saveACopy=true: document URL/modified state stay untouched.
     if (!projectManager()->saveHeadless(path, false, true, &error)) {
+        result.insert(QStringLiteral("snapshot"), snapshotEntry(QFileInfo(path)));
         return ToolResult::error(error.isEmpty() ? QStringLiteral("Snapshot failed: %1").arg(path) : error, result);
     }
+    memo = {doc->uuid(), label, currentRevision(), doc->activeUuid, path, doc->getDocumentProperty(QLatin1String("mcp_id_map"))};
     result.insert(QStringLiteral("snapshot"), snapshotEntry(QFileInfo(path)));
     return ToolResult::ok(result);
 }
@@ -479,7 +613,7 @@ ToolResult snapshotRestore(const QJsonObject &args, bool dryRun)
         summary.insert(QStringLiteral("action"), QStringLiteral("restore_snapshot"));
         summary.insert(QStringLiteral("snapshot"), snapshotEntry(QFileInfo(snapshotPath)));
         summary.insert(QStringLiteral("project"), projectSummary(doc));
-        return confirmRequired(QStringLiteral("snapshot"),
+        return confirmRequired(QStringLiteral("snapshot"), args,
                                QStringLiteral("Restoring %1 replaces the current project file %2 and discards unsaved changes.")
                                    .arg(QFileInfo(snapshotPath).fileName(), projectPath),
                                summary);
@@ -495,11 +629,18 @@ ToolResult snapshotRestore(const QJsonObject &args, bool dryRun)
         return ToolResult::error(QStringLiteral("Could not close the current project before restoring. Save it first, then retry."));
     }
     // Replace the project file with the snapshot, then reopen it.
-    QFile::remove(projectPath + QStringLiteral(".pre-restore"));
-    QFile::copy(projectPath, projectPath + QStringLiteral(".pre-restore"));
-    QFile::remove(projectPath);
+    // The previous file becomes .pre-restore by rename (same folder):
+    // one full-file copy less than copy+remove, and no window where
+    // the only copy of the previous state is half-written. The
+    // snapshot itself is still copied so it survives the restore.
+    const QString preRestore = projectPath + QStringLiteral(".pre-restore");
+    QFile::remove(preRestore);
+    if (!QFile::rename(projectPath, preRestore)) {
+        return ToolResult::error(QStringLiteral("Could not move %1 aside before restoring; nothing was changed.").arg(projectPath), result);
+    }
     if (!QFile::copy(snapshotPath, projectPath)) {
-        QFile::copy(projectPath + QStringLiteral(".pre-restore"), projectPath);
+        QFile::remove(projectPath); // drop any partial copy
+        QFile::rename(preRestore, projectPath);
         return ToolResult::error(QStringLiteral("Could not copy the snapshot over %1; the previous file was kept.").arg(projectPath), result);
     }
     QString error;
@@ -527,7 +668,7 @@ ToolResult snapshotDelete(const QJsonObject &args, bool dryRun)
         QJsonObject summary;
         summary.insert(QStringLiteral("action"), QStringLiteral("delete_snapshot"));
         summary.insert(QStringLiteral("snapshot"), snapshotEntry(QFileInfo(snapshotPath)));
-        return confirmRequired(QStringLiteral("snapshot"),
+        return confirmRequired(QStringLiteral("snapshot"), args,
                                QStringLiteral("Deleting snapshot %1 cannot be undone.").arg(QFileInfo(snapshotPath).fileName()), summary);
     }
     QJsonObject result;
@@ -640,6 +781,9 @@ void registerProjectWriteTools(ToolRegistry &registry)
         properties.insert(QStringLiteral("video_tracks"), intProp(QStringLiteral("Video tracks for a new project."), 1, 32));
         properties.insert(QStringLiteral("audio_tracks"), intProp(QStringLiteral("Audio tracks for a new project."), 1, 32));
         properties.insert(QStringLiteral("save"), boolProp(QStringLiteral("For close: save before closing instead of discarding.")));
+        properties.insert(QStringLiteral("force"),
+                          boolProp(QStringLiteral("For save: rewrite the file even when nothing changed since the last save "
+                                                  "(a repeat save otherwise returns unchanged:true without re-serializing).")));
         def.inputSchema = mutationArgsSchema(properties, {QStringLiteral("action")});
         def.annotations = writeAnnotations(true);
         def.handler = [](const QJsonObject &args) { return projectWriteTool(args); };

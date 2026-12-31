@@ -7,14 +7,19 @@
 
 #pragma once
 
+#include <QHash>
 #include <QObject>
 #include <QProgressDialog>
+
+#include <memory>
 
 #include <opentimelineio/clip.h>
 #include <opentimelineio/timeline.h>
 #include <opentimelineio/track.h>
 
 class CommentedTime;
+class MarkerListModel;
+class ProjectClip;
 class TimelineItemModel;
 class TrackModel;
 
@@ -59,6 +64,12 @@ private:
         int pos = 0;
         int in = 0;
         int out = 0;
+        // Captured in the ordering pass so the emit pass does not repeat
+        // getMixInfo/getClipPtr per clip.
+        bool hasStartMix = false;
+        int transitionIn = 0;
+        int transitionOut = 0;
+        std::shared_ptr<MarkerListModel> markerModel;
     };
     void exportClip(const std::shared_ptr<TimelineItemModel> &, const ClipData &, OTIO_NS::SerializableObject::Retainer<OTIO_NS::Track> &);
     void exportMarker(const CommentedTime &, const OTIO_NS::TimeRange &, const OTIO_NS::SerializableObject::Retainer<OTIO_NS::Item> &);
@@ -68,5 +79,8 @@ private:
     double projectFps() const;
 
     int m_exportingProgress = 0;
+    double m_fps = 24.0;
+    // Bin clips repeat across slices; resolve each bin id once per export.
+    QHash<QString, std::shared_ptr<ProjectClip>> m_binClipCache;
     QProgressDialog *m_exportingDialog = nullptr;
 };

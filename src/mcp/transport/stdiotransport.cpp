@@ -12,10 +12,13 @@
 #include <QtGlobal>
 
 #ifdef Q_OS_WIN
+#include <QCoreApplication>
 #include <QMetaObject>
 #include <QPointer>
 #include <atomic>
+#include <chrono>
 #include <cstdio>
+#include <cstring>
 #include <iostream>
 #include <memory>
 #include <string>
@@ -40,6 +43,7 @@ const int kReadChunkSize = 64 * 1024;
 #ifdef Q_OS_WIN
 struct StdioTransport::ReaderState {
     std::atomic<bool> alive{true};
+    std::atomic<int> queued{0}; // lines posted but not yet processed
 };
 #endif
 
@@ -79,31 +83,82 @@ void StdioTransport::start()
     ReaderState *state = m_readerState;
     QPointer<StdioTransport> self(this);
     std::thread([self, state]() {
-        std::string line;
-        while (state->alive.load() && std::getline(std::cin, line)) {
-            const QByteArray bytes(line.data(), static_cast<int>(line.size()));
-            if (!state->alive.load() || !self) {
+        // Chunked reads with the same line cap as POSIX: std::getline
+        // accumulated an unbounded line before processLine() could
+        // reject it, so one endless line exhausted memory.
+        // Post through QCoreApplication, never check the QPointer from
+        // this reader thread: QPointer is not thread-safe and checking
+        // it races the destructor on the main thread (crash c04). The
+        // lambda runs on the main thread, where the check is safe.
+        // Bound the queue too: lines posted while the handler is busy
+        // were unbounded (state->queued existed but was never used).
+        auto deliver = [self, state](const QByteArray &bytes, bool eof) {
+            while (state->alive.load() && state->queued.load() > 64) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            }
+            if (!state->alive.load()) {
                 return;
             }
+            state->queued.fetch_add(1);
             QMetaObject::invokeMethod(
-                self.data(),
-                [self, bytes]() {
-                    if (self) {
+                QCoreApplication::instance(),
+                [self, state, bytes, eof]() {
+                    state->queued.fetch_sub(1);
+                    if (!self) {
+                        return;
+                    }
+                    if (eof) {
+                        self->finishEof();
+                    } else {
                         self->processLine(bytes);
                     }
                 },
                 Qt::QueuedConnection);
-        }
-        if (state->alive.load() && self) {
-            QMetaObject::invokeMethod(
-                self.data(),
-                [self]() {
-                    if (self) {
-                        self->finishEof();
+        };
+        QByteArray pending;
+        bool discarding = false;
+        char chunk[64 * 1024];
+        for (;;) {
+            const std::size_t count = std::fread(chunk, 1, sizeof(chunk), stdin);
+            if (count == 0) {
+                break;
+            }
+            qsizetype offset = 0;
+            while (offset < static_cast<qsizetype>(count)) {
+                const QByteArrayView view(chunk + offset, static_cast<qsizetype>(count) - offset);
+                const qsizetype newline = view.indexOf('\n');
+                if (discarding) {
+                    if (newline < 0) {
+                        offset = static_cast<qsizetype>(count);
+                    } else {
+                        discarding = false;
+                        offset += newline + 1;
                     }
-                },
-                Qt::QueuedConnection);
+                    continue;
+                }
+                if (newline < 0) {
+                    pending.append(view);
+                    offset = static_cast<qsizetype>(count);
+                    if (pending.size() > kMaxLineSize) {
+                        deliver(pending, false); // processLine answers -32700
+                        pending.clear();
+                        discarding = true;
+                    }
+                } else {
+                    pending.append(view.left(newline));
+                    deliver(pending, false);
+                    pending.clear();
+                    offset += newline + 1;
+                }
+            }
+            if (!state->alive.load()) {
+                return;
+            }
         }
+        if (!discarding && !pending.isEmpty()) {
+            deliver(pending, false); // final line without trailing newline
+        }
+        deliver(QByteArray(), true); // EOF, same queue/accounting
     }).detach();
 #else
     // A client that goes away must not kill us with SIGPIPE on the next
@@ -138,13 +193,12 @@ void StdioTransport::onStdinReadable()
         if (count > 0) {
             if (m_discardingOversizedLine) {
                 // Drop everything up to and including the next newline.
-                const QByteArray data(chunk, static_cast<int>(count));
-                const int newline = data.indexOf('\n');
+                const qsizetype newline = QByteArrayView(chunk, count).indexOf('\n');
                 if (newline < 0) {
                     continue;
                 }
                 m_discardingOversizedLine = false;
-                m_buffer.append(data.mid(newline + 1));
+                m_buffer.append(chunk + newline + 1, static_cast<int>(count - newline - 1));
             } else {
                 m_buffer.append(chunk, static_cast<int>(count));
             }
@@ -174,28 +228,43 @@ void StdioTransport::onStdinReadable()
 
 void StdioTransport::processBuffer()
 {
+    // Consume by offset and remove once at the end: left()+remove(0,n)
+    // per line memmoved the whole remainder for every pipelined message
+    // (quadratic in one read chunk) and indexOf rescanned from 0.
+    qsizetype consumed = 0;
     for (;;) {
-        const int newline = m_buffer.indexOf('\n');
+        const qsizetype newline = m_buffer.indexOf('\n', qMax(consumed, m_scanOffset));
         if (newline < 0) {
-            if (m_buffer.size() > kMaxLineSize) {
+            m_scanOffset = m_buffer.size();
+            if (m_buffer.size() - consumed > kMaxLineSize) {
                 sendError(-32700, QStringLiteral("Parse error"),
                           QStringLiteral("line exceeds maximum size of %1 bytes").arg(kMaxLineSize));
                 m_buffer.clear();
+                m_scanOffset = 0;
                 m_discardingOversizedLine = true;
+                return;
             }
-            return;
+            break;
         }
-        const QByteArray line = m_buffer.left(newline);
-        m_buffer.remove(0, newline + 1);
+        const QByteArray line = m_buffer.mid(consumed, newline - consumed);
+        consumed = newline + 1;
+        m_scanOffset = consumed;
         if (line.size() > kMaxLineSize) {
             sendError(-32700, QStringLiteral("Parse error"),
                       QStringLiteral("line exceeds maximum size of %1 bytes").arg(kMaxLineSize));
+            if (m_closed) {
+                return; // finishEof() already cleared m_buffer
+            }
             continue;
         }
         processLine(line);
         if (m_closed) {
-            return;
+            return; // finishEof() already cleared m_buffer
         }
+    }
+    if (consumed > 0) {
+        m_buffer.remove(0, consumed);
+        m_scanOffset -= consumed;
     }
 }
 
@@ -258,8 +327,12 @@ void StdioTransport::sendError(int code, const QString &message, const QString &
 void StdioTransport::sendMessage(const QJsonObject &message)
 {
     QByteArray line = QJsonDocument(message).toJson(QJsonDocument::Compact);
-    line.append('\n');
-    if (!writeAll(line) && !m_closed) {
+    // append() reallocates+copies the whole line when toJson() left no
+    // spare capacity (multi-MB for image results); write the newline
+    // separately in that case. Same thread, so no interleaving.
+    const bool written = line.capacity() > line.size() ? writeAll(line.append('\n'))
+                                                       : (writeAll(line) && writeAll(QByteArrayLiteral("\n")));
+    if (!written && !m_closed) {
         // Broken pipe etc.: the client is gone. Report closure once,
         // through the same path as stdin EOF, but do not treat a buffered
         // partial line as a final message.
@@ -315,9 +388,11 @@ void StdioTransport::finishEof(bool processPendingLine)
     if (processPendingLine && !m_buffer.isEmpty() && !m_discardingOversizedLine) {
         const QByteArray line = m_buffer;
         m_buffer.clear();
+        m_scanOffset = 0;
         processLine(line);
     } else {
         m_buffer.clear();
+        m_scanOffset = 0;
     }
     Q_EMIT closed();
 }

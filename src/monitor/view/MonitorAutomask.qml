@@ -149,7 +149,6 @@ Item {
                 property real xPos: 0
                 property real yPos: 0
                 onPressed: mouse => {
-                    console.log('GOT FRAME HEIGHT: ', frame.height)
                     if (root.maskMode != K.MaskModeType.MaskPreview) {
                         shiftClick = mouse.modifiers & Qt.ShiftModifier
                         ctrlClick = mouse.modifiers & Qt.ControlModifier
@@ -197,7 +196,6 @@ Item {
                     }
                 }
                 onReleased: mouse => {
-                    console.log("Monitor SCENE RELEASED...")
                     if (root.maskMode == 2) {
                         mouse.accepted = false
                         handleEvent = false

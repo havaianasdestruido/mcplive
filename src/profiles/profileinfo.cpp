@@ -10,52 +10,70 @@
 #include <cmath>
 #include <mlt++/MltProfile.h>
 
+namespace {
+// Denominators come from profile files / project XML; a 0 there was an
+// integer division by zero (SIGFPE) in every function below, and
+// numerator*100 could overflow int. -1 marks a degenerate ratio so two
+// corrupt profiles do not compare equal/compatible by both being 0.
+qint64 scaledRatio(int numerator, int denominator)
+{
+    return denominator > 0 ? qint64(numerator) * 100 / denominator : -1;
+}
+// Rational comparison with a small tolerance: scaledRatio truncation
+// makes 24000/1001 (23.976) equal to 2397/100 (23.97).
+bool ratioMatches(int numA, int denA, int numB, int denB)
+{
+    if (denA <= 0 || denB <= 0) {
+        return false;
+    }
+    return std::fabs(double(numA) / denA - double(numB) / denB) < 0.001;
+}
+} // namespace
+
 bool ProfileInfo::operator==(const ProfileInfo &other) const
 {
-    int fps = frame_rate_num() * 100 / frame_rate_den();
-    int sar = sample_aspect_num() * 100 / sample_aspect_den();
-    int dar = display_aspect_num() * 100 / display_aspect_den();
-    return other.frame_rate_num() * 100 / other.frame_rate_den() == fps && other.width() == width() && other.height() == height() &&
-           other.progressive() == progressive() && (progressive() ? true : other.bottom_field_first() == bottom_field_first()) &&
-           other.sample_aspect_num() * 100 / other.sample_aspect_den() == sar && other.display_aspect_num() * 100 / other.display_aspect_den() == dar &&
+    const qint64 fps = scaledRatio(frame_rate_num(), frame_rate_den());
+    const qint64 sar = scaledRatio(sample_aspect_num(), sample_aspect_den());
+    const qint64 dar = scaledRatio(display_aspect_num(), display_aspect_den());
+    if (fps < 0 || sar < 0 || dar < 0) {
+        return false;
+    }
+    return ratioMatches(frame_rate_num(), frame_rate_den(), other.frame_rate_num(), other.frame_rate_den()) && other.width() == width() &&
+           other.height() == height() && other.progressive() == progressive() &&
+           (progressive() ? true : other.bottom_field_first() == bottom_field_first()) &&
+           ratioMatches(sample_aspect_num(), sample_aspect_den(), other.sample_aspect_num(), other.sample_aspect_den()) &&
+           ratioMatches(display_aspect_num(), display_aspect_den(), other.display_aspect_num(), other.display_aspect_den()) &&
            other.colorspace() == colorspace();
 }
 
 bool ProfileInfo::isCompatible(std::unique_ptr<ProfileInfo> &other) const
 {
-    return frame_rate_num() * 100 / frame_rate_den() == other->frame_rate_num() * 100 / other->frame_rate_den();
+    return ratioMatches(frame_rate_num(), frame_rate_den(), other->frame_rate_num(), other->frame_rate_den());
 }
 
 bool ProfileInfo::isCompatible(Mlt::Profile *other) const
 {
-    return frame_rate_num() * 100 / frame_rate_den() == other->frame_rate_num() * 100 / other->frame_rate_den();
+    return ratioMatches(frame_rate_num(), frame_rate_den(), other->frame_rate_num(), other->frame_rate_den());
 }
 
 bool ProfileInfo::hasValidFps() const
 {
-    double fps = double(frame_rate_num()) / frame_rate_den();
-    double fps_int;
-    double fps_frac = std::modf(fps, &fps_int);
-    if (fps_frac > 0.) {
-        // Check for 23.98, 29.97, 59.94
-        bool validFps = false;
-        if (qFuzzyCompare(fps_int, 23.0)) {
-            if (qFuzzyCompare(fps, 23.98)) {
-                validFps = true;
-            }
-        } else if (qFuzzyCompare(fps_int, 29.0)) {
-            if (qFuzzyCompare(fps, 29.97)) {
-                validFps = true;
-            }
-        } else if (qFuzzyCompare(fps_int, 59.0)) {
-            if (qFuzzyCompare(fps, 59.94)) {
-                validFps = true;
-            }
-        }
-        return validFps;
+    if (frame_rate_den() <= 0 || frame_rate_num() <= 0) {
+        return false;
     }
+    const double fps = double(frame_rate_num()) / frame_rate_den();
+    // Standard rational rates. Comparing against the decimal spellings
+    // (23.98/29.97/59.94) with qFuzzyCompare rejected every real NTSC
+    // profile: 24000/1001 = 23.976024... is not fuzzy-equal to 23.98.
+    for (double standard : {24000.0 / 1001.0, 30000.0 / 1001.0, 48000.0 / 1001.0, 60000.0 / 1001.0, 120000.0 / 1001.0}) {
+        if (std::fabs(fps - standard) < 0.01) {
+            return true;
+        }
+    }
+    double fps_int;
+    const double fps_frac = std::modf(fps, &fps_int);
     // Integer fps
-    return true;
+    return fps_frac == 0.;
 }
 
 const QString ProfileInfo::descriptiveString() const
@@ -65,10 +83,10 @@ const QString ProfileInfo::descriptiveString() const
         data.append(QLatin1Char(' '));
     }
     QString fps_str;
-    if (frame_rate_num() % frame_rate_den() == 0) {
+    if (frame_rate_den() > 0 && frame_rate_num() % frame_rate_den() == 0) {
         fps_str = QString::number(frame_rate_num() / frame_rate_den());
     } else {
-        fps_str = QString::number(double(frame_rate_num()) / frame_rate_den(), 'f', 2);
+        fps_str = QString::number(frame_rate_den() > 0 ? double(frame_rate_num()) / frame_rate_den() : 0., 'f', 2);
     }
     data.append(QStringLiteral("(%1x%2, %3fps)").arg(width()).arg(height()).arg(fps_str));
     return data;
@@ -77,10 +95,10 @@ const QString ProfileInfo::descriptiveString() const
 const QString ProfileInfo::dialogDescriptiveString() const
 {
     QString text;
-    if (frame_rate_num() % frame_rate_den() == 0) {
+    if (frame_rate_den() > 0 && frame_rate_num() % frame_rate_den() == 0) {
         text = QString::number(frame_rate_num() / frame_rate_den());
     } else {
-        text = QString::number(frame_rate_num() / frame_rate_den(), 'f', 2);
+        text = QString::number(frame_rate_den() > 0 ? double(frame_rate_num()) / frame_rate_den() : 0., 'f', 2);
     }
     text.append(i18nc("frames per second", "fps"));
     if (!progressive()) {

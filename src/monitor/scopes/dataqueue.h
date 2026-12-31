@@ -106,28 +106,33 @@ template <class T> DataQueue<T>::~DataQueue() = default;
 
 template <class T> void DataQueue<T>::push(const T &item)
 {
-    m_mutex.lock();
-    if (m_queue.size() == m_maxSize) {
+    QMutexLocker locker(&m_mutex);
+    if (m_maxSize <= 0) {
+        return;
+    }
+    if (m_queue.size() >= m_maxSize) {
         switch (m_mode) {
         case OverflowModeDiscardOldest:
             m_queue.removeFirst();
             m_queue.append(item);
             break;
         case OverflowModeDiscardNewest:
-            // This item is the newest so discard it and exit
-            break;
+            return;
         case OverflowModeWait:
-            m_notFullCondition.wait(&m_mutex);
+            // Loop: a wakeup does not guarantee room (spurious wakeup,
+            // clear() waking everyone, several producers racing).
+            while (m_queue.size() >= m_maxSize) {
+                m_notFullCondition.wait(&m_mutex);
+            }
             m_queue.append(item);
             break;
         }
     } else {
         m_queue.append(item);
-        if (m_queue.size() == 1) {
-            m_notEmptyCondition.wakeOne();
-        }
     }
-    m_mutex.unlock();
+    if (m_queue.size() == 1) {
+        m_notEmptyCondition.wakeOne();
+    }
 }
 
 template <class T> T DataQueue<T>::pop()

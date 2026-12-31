@@ -57,6 +57,9 @@ bool SharedFrame::is_valid() const
 
 Mlt::Frame SharedFrame::clone(bool audio, bool image, bool alpha) const
 {
+    if (!is_valid()) {
+        return Mlt::Frame(mlt_frame_init(nullptr));
+    }
     // TODO: Consider moving this implementation into MLT.
     // It could be added to mlt_frame as an alternative to:
     // mlt_frame mlt_frame_clone( mlt_frame self, int is_deep );
@@ -127,27 +130,27 @@ Mlt::Frame SharedFrame::clone(bool audio, bool image, bool alpha) const
 
 int SharedFrame::get_int(const char *name) const
 {
-    return d->f.get_int(name);
+    return d ? d->f.get_int(name) : 0;
 }
 
 int64_t SharedFrame::get_int64(const char *name) const
 {
-    return d->f.get_int64(name);
+    return d ? d->f.get_int64(name) : 0;
 }
 
 double SharedFrame::get_double(const char *name) const
 {
-    return d->f.get_double(name);
+    return d ? d->f.get_double(name) : 0.0;
 }
 
 char *SharedFrame::get(const char *name) const
 {
-    return d->f.get(name);
+    return d ? d->f.get(name) : nullptr;
 }
 
 int SharedFrame::get_position() const
 {
-    return d->f.get_position();
+    return d ? d->f.get_position() : 0;
 }
 
 mlt_image_format SharedFrame::get_image_format() const
@@ -167,6 +170,9 @@ int SharedFrame::get_image_height() const
 
 const uint8_t *SharedFrame::get_image(mlt_image_format format) const
 {
+    if (!d) {
+        return nullptr;
+    }
     mlt_image_format native_format = get_image_format();
     int width = get_image_width();
     int height = get_image_height();
@@ -177,7 +183,11 @@ const uint8_t *SharedFrame::get_image(mlt_image_format format) const
     }
 
     if (format == native_format) {
-        // Native format is requested. Return frame image.
+        // Native format is requested. Return frame image. Take the same
+        // lock as the conversion path: get_image() mutates frame
+        // properties, so native and converted requests must not race.
+        auto *nonConstData = const_cast<FrameData *>(d.data());
+        std::lock_guard<std::mutex> lock(nonConstData->m);
         image = static_cast<uint8_t *>(d->f.get_image(format, width, height, 0));
     } else {
         // Non-native format is requested. Return a cached converted image.
@@ -186,7 +196,7 @@ const uint8_t *SharedFrame::get_image(mlt_image_format format) const
         // under lock.
         auto *nonConstData = const_cast<FrameData *>(d.data());
 
-        nonConstData->m.lock();
+        std::unique_lock<std::mutex> lock(nonConstData->m);
 
         auto *cacheFrame = static_cast<Mlt::Frame *>(nonConstData->f.get_data(formatName));
         if (cacheFrame == nullptr) {
@@ -209,8 +219,6 @@ const uint8_t *SharedFrame::get_image(mlt_image_format format) const
         // Get the image from the cache frame.
         // This will cause a conversion if it was just created.
         image = static_cast<uint8_t *>(cacheFrame->get_image(format, width, height, 0));
-
-        nonConstData->m.unlock();
     }
     return image;
 }
@@ -237,6 +245,9 @@ int SharedFrame::get_audio_samples() const
 
 const void *SharedFrame::get_audio(mlt_audio_format format) const
 {
+    if (!d) {
+        return nullptr;
+    }
     if (format == mlt_audio_none) {
         format = get_audio_format();
     }

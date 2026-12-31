@@ -10,6 +10,7 @@
 
 #include <functional>
 #include <optional>
+#include <unordered_map>
 #include <vector>
 
 namespace Mcp
@@ -96,9 +97,16 @@ public:
     // enum, minimum/maximum quando presentes) e chama o handler.
     // Retorna nullopt se a tool não existe; erro de validação vira ToolResult isError.
     std::optional<ToolResult> callTool(const QString &name, const QJsonObject &args) const;
+    // Validation only (hostile-argument caps + inputSchema), no handler
+    // call. Returns nullopt when the tool exists and args are valid, or
+    // the isError ToolResult callTool would have returned. The MRTR
+    // confirmation path uses this so consent is never requested for a
+    // call that schema validation would reject anyway.
+    std::optional<ToolResult> validateArguments(const QString &name, const QJsonObject &args) const;
 
 private:
     std::vector<ToolDef> m_tools;
+    std::unordered_map<QString, std::size_t> m_toolIndex; // name -> m_tools slot
     std::vector<ResourceDef> m_resources;
     std::vector<ResourceTemplateDef> m_resourceTemplates;
 };

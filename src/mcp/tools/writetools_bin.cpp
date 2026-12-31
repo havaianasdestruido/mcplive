@@ -25,6 +25,7 @@
 #include <QCoreApplication>
 #include <QDir>
 #include <QElapsedTimer>
+#include <QSet>
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonObject>
@@ -150,7 +151,7 @@ bool confirmationGate(const QString &tool, const QJsonObject &args, bool dryRun,
     }
     QJsonObject out = summary;
     out.insert(QStringLiteral("confirmation_required"), true);
-    out.insert(QStringLiteral("confirm_token"), issueConfirmToken(tool, summary));
+    out.insert(QStringLiteral("confirm_token"), issueBoundConfirmToken(tool, args, summary));
     out.insert(QStringLiteral("hint"),
                QStringLiteral("Nothing was changed. Repeat the exact same call with this confirm_token to perform the deletion."));
     result = ToolResult::ok(out);
@@ -399,6 +400,7 @@ ToolResult sequencesActivate(const QJsonObject &args)
         }
         const QUuid previous = doc->activeUuid;
         pCore->projectManager()->setActiveTimeline(uuid);
+        bumpDocumentRevision(); // no undo push: revision must still move
         // Activation is view state, not a document edit: no undo step of
         // its own beyond the (empty) transaction macro.
         QJsonObject result;
@@ -466,6 +468,7 @@ ToolResult sequencesDelete(const QJsonObject &args)
             pCore->projectManager()->setActiveTimeline(doc->uuid());
         }
         doc->setModified(true);
+        bumpDocumentRevision(); // deletion pushes no undo command
         QJsonObject result = summary;
         result.insert(QStringLiteral("deleted"), true);
         result.insert(QStringLiteral("active_sequence_id"), QString(QLatin1String("sequence:") + uuidString(doc->activeUuid)));
@@ -517,7 +520,14 @@ ToolResult sequencesTool(const QJsonObject &args)
 
 QString binClipWireId(const std::shared_ptr<ProjectClip> &clip)
 {
-    const QString controlUuid = normalizeUuidString(clip->getControlUuid());
+    // getControlUuid() is QUuid::toString(): braced, lower-case. Strip the
+    // braces with one allocation instead of normalizeUuidString()'s
+    // trimmed()+mid()+toLower() chain; fall back for any other shape.
+    const QString raw = clip->getControlUuid();
+    if (raw.size() > 2 && raw.startsWith(QLatin1Char('{')) && raw.endsWith(QLatin1Char('}'))) {
+        return QString(QLatin1String("bin:") + raw.mid(1, raw.size() - 2));
+    }
+    const QString controlUuid = normalizeUuidString(raw);
     return QString(QLatin1String("bin:") + (controlUuid.isEmpty() ? clip->clipId() : controlUuid));
 }
 
@@ -580,17 +590,26 @@ std::shared_ptr<AbstractProjectItem> resolveBinItem(const QString &rawId)
         return model->getFolderByBinId(stripKindPrefix(rawId, QStringLiteral("folder")));
     }
     const QString bare = stripKindPrefix(rawId, QStringLiteral("bin"));
-    if (auto item = model->getItemByBinId(bare)) {
-        return item;
-    }
-    // Persistent form: bin:<control_uuid> — scan clips for the uuid.
-    const QString wanted = normalizeUuidString(bare);
-    for (const QString &binId : model->getAllClipIds()) {
-        if (auto clip = model->getClipByBinID(binId)) {
-            if (normalizeUuidString(clip->getControlUuid()) == wanted) {
-                return clip;
+    // The two id shapes never cross-match: a session id is numeric and a
+    // control uuid is not. getItemByBinId()/getFolderByBinId() are linear
+    // scans over every bin item, and the uuid scan below is linear over
+    // every clip, so only run the scan that can possibly match. (The
+    // common case -- bin:<uuid> from bin_list -- used to pay a full
+    // getItemByBinId() scan that could never hit, then the uuid scan.)
+    if (!QUuid(bare).isNull()) {
+        // Persistent form: bin:<control_uuid>. getControlUuid() returns
+        // the braced lower-case form, so compare against one pre-built
+        // braced string instead of normalizing (3 allocations) per clip.
+        const QString wanted = QLatin1Char('{') + normalizeUuidString(bare) + QLatin1Char('}');
+        for (const QString &binId : model->getAllClipIds()) {
+            if (auto clip = model->getClipByBinID(binId)) {
+                if (clip->getControlUuid() == wanted) {
+                    return clip;
+                }
             }
         }
+    } else if (auto item = model->getItemByBinId(bare)) {
+        return item;
     }
     if (const auto resolved = resolveId(rawId); resolved && resolved->sessionId >= 0) {
         return model->getItemByBinId(QString::number(resolved->sessionId));
@@ -626,28 +645,66 @@ bool resolveFolderId(const QJsonObject &args, QString &folderId, ToolResult &err
 // bin_import
 // ---------------------------------------------------------------------------
 
-struct ImportPlan {
-    QStringList files; // absolute file paths to import
-    QStringList foldersToCreate; // relative folder paths (for directories)
-    QJsonArray rejected; // {path, reason}
+struct ImportFile {
+    QString path; // absolute file path to import
+    QString folderRel; // relative folder it was found in ("" = target folder)
 };
 
-void collectImportPath(const QFileInfo &info, bool recursive, const QString &relativeDir, ImportPlan &plan)
+struct ImportPlan {
+    std::vector<ImportFile> files;
+    QStringList foldersToCreate; // relative folder paths (for directories)
+    QJsonArray rejected; // {path, reason}
+    QSet<QString> seenFiles; // dedupe within one call (overlapping paths)
+    QSet<QString> seenFolders;
+    int duplicatesSkipped = 0;
+};
+
+void collectImportPath(const QFileInfo &info, bool recursive, const QString &relativeDir, ImportPlan &plan, int depth = 0)
 {
+    // sec-a3: the central gate checks only the top-level "paths"
+    // entries. Children must be re-checked: a symlinked folder or file
+    // inside an allowed folder used to import (and probe) media from
+    // outside the roots, and a symlink cycle recursed without bound.
+    if (depth > 32 || plan.files.size() >= 10000) {
+        return;
+    }
+    if (info.isSymLink() && !pathAllowed(info.absoluteFilePath(), false)) {
+        QJsonObject entry;
+        entry.insert(QStringLiteral("path"), info.absoluteFilePath());
+        entry.insert(QStringLiteral("reason"), QStringLiteral("symlink target is outside the allowed roots"));
+        plan.rejected.append(entry);
+        return;
+    }
     if (info.isDir()) {
+        if (info.isSymLink() && depth > 0) {
+            return; // never descend into a symlinked folder (cycle/escape)
+        }
         const QString rel = relativeDir.isEmpty() ? info.fileName() : relativeDir + QLatin1Char('/') + info.fileName();
-        plan.foldersToCreate.append(rel);
+        if (!plan.seenFolders.contains(rel)) {
+            plan.seenFolders.insert(rel);
+            plan.foldersToCreate.append(rel);
+        }
         const QDir dir(info.absoluteFilePath());
         const QFileInfoList entries = dir.entryInfoList(QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name);
         for (const QFileInfo &entry : entries) {
             if (entry.isDir() && !recursive) {
                 continue;
             }
-            collectImportPath(entry, recursive, rel, plan);
+            collectImportPath(entry, recursive, rel, plan, depth + 1);
         }
         return;
     }
-    plan.files.append(info.absoluteFilePath());
+    // Overlapping arguments (a folder plus a file inside it, the same
+    // folder twice, ...) used to import -- and probe -- the same file
+    // once per occurrence. The duplicate check against the bin below
+    // only covers top-level file arguments, never folder contents.
+    const QString absolute = info.absoluteFilePath();
+    if (plan.seenFiles.contains(absolute)) {
+        ++plan.duplicatesSkipped;
+        return;
+    }
+    plan.seenFiles.insert(absolute);
+    plan.files.push_back({absolute, relativeDir});
 }
 
 ToolResult binImportTool(const QJsonObject &args)
@@ -684,17 +741,19 @@ ToolResult binImportTool(const QJsonObject &args)
                 reject(QStringLiteral("path does not exist"));
                 continue;
             }
-            if (!pathAllowed(info.absoluteFilePath(), false)) {
-                reject(QStringLiteral("outside allowed roots (MCPLIVE_MCP_ROOTS); move the file under an allowed root or extend the roots"));
-                continue;
-            }
+            // No pathAllowed() re-check here: runMutation's central
+            // checkPermission() already canonicalized every "paths"
+            // entry against the same read roots before this handler ran
+            // (an outside-roots path rejects the whole call there), so
+            // repeating it per path only re-paid the realpath of the
+            // path and of every configured root.
             if (!info.isDir() && pCore->projectItemModel()->urlExists(info.absoluteFilePath())) {
                 reject(QStringLiteral("already in the project bin (duplicate import refused; delete the existing clip first if you really want a second copy)"));
                 continue;
             }
             collectImportPath(info, recursive, QString(), plan);
         }
-        if (plan.files.isEmpty() && plan.foldersToCreate.isEmpty()) {
+        if (plan.files.empty() && plan.foldersToCreate.isEmpty()) {
             QJsonObject structured;
             structured.insert(QStringLiteral("code"), QStringLiteral("nothing_to_import"));
             structured.insert(QStringLiteral("rejected"), plan.rejected);
@@ -704,9 +763,10 @@ ToolResult binImportTool(const QJsonObject &args)
             QJsonObject result;
             result.insert(QStringLiteral("action"), QStringLiteral("import"));
             QJsonArray files;
-            for (const QString &file : plan.files) {
-                files.append(file);
+            for (const ImportFile &file : plan.files) {
+                files.append(file.path);
             }
+            result.insert(QStringLiteral("duplicates_skipped"), plan.duplicatesSkipped);
             result.insert(QStringLiteral("files"), files);
             QJsonArray folders;
             for (const QString &folder : plan.foldersToCreate) {
@@ -735,22 +795,18 @@ ToolResult binImportTool(const QJsonObject &args)
             }
         }
 
-        // Map each file to its recreated folder by matching the longest
-        // imported-directory prefix of its path.
+        // Each file already knows the relative folder it was collected
+        // from, so mapping it to the recreated bin folder is one hash
+        // lookup. (This used to scan every recreated folder per file,
+        // building a "/<rel>/" marker string and substring-searching the
+        // file path for each pair: O(files x folders) allocations, and
+        // a same-named suffix elsewhere in the path could win. Phase 21
+        // a11; supersedes the a02 precomputed-marker version.)
         QStringList importedBinIds;
         QJsonArray failures = plan.rejected;
-        for (const QString &file : plan.files) {
-            QString targetFolder = folderId;
-            int bestMatch = -1;
-            for (auto it = folderIds.constBegin(); it != folderIds.constEnd(); ++it) {
-                // Relative folder path's last component chain appears in
-                // the file path; match on the full relative suffix.
-                const QString marker = QLatin1Char('/') + it.key() + QLatin1Char('/');
-                if (file.contains(marker) && int(it.key().size()) > bestMatch) {
-                    bestMatch = int(it.key().size());
-                    targetFolder = it.value();
-                }
-            }
+        for (const ImportFile &importFile : plan.files) {
+            const QString &file = importFile.path;
+            const QString targetFolder = importFile.folderRel.isEmpty() ? folderId : folderIds.value(importFile.folderRel, folderId);
             // createClipFromFile with updateShouldCheckProfile=false is
             // headless-safe; createClipsFromList is not (Bin widget +
             // duplicate dialog), so files are imported one by one.
@@ -777,37 +833,67 @@ ToolResult binImportTool(const QJsonObject &args)
         // Wait for loading to settle (probe jobs run on worker threads;
         // pump events so completion callbacks land). Bounded by wait_ms;
         // clips still loading are reported explicitly, never hidden.
+        // Resolve the clips once; polling then reads the cached status
+        // flag instead of a locked hash lookup + id parse per clip per
+        // poll iteration.
+        std::vector<std::shared_ptr<ProjectClip>> importedClips;
+        importedClips.reserve(size_t(importedBinIds.size()));
+        for (const QString &binId : importedBinIds) {
+            if (auto clip = model->getClipByBinID(binId)) {
+                importedClips.push_back(clip);
+            } else {
+                // Clip creation returned an id but the clip never appeared
+                // in the model (unreadable/corrupt media). Never report
+                // this as a silent success with imported=[] rejected=[].
+                QJsonObject entry;
+                entry.insert(QStringLiteral("bin_id"), binId);
+                entry.insert(QStringLiteral("reason"),
+                             QStringLiteral("clip creation failed (unsupported or unreadable media?) \u2014 probe it with media_probe"));
+                failures.append(entry);
+            }
+        }
+        if (importedClips.empty()) {
+            QJsonObject structured;
+            structured.insert(QStringLiteral("code"), QStringLiteral("import_failed"));
+            structured.insert(QStringLiteral("rejected"), failures);
+            return ToolResult::error(QStringLiteral("No clip could be imported. See \"rejected\" for per-path reasons."), structured);
+        }
+        // Drop settled clips from the pending list so each poll only
+        // re-checks what is still loading (same pattern as OTIO
+        // import): allSettled() rescanned every imported clip every
+        // ~10 ms, so a 1,000-file import settling over seconds paid
+        // hundreds of thousands of redundant status checks on the
+        // GUI thread, competing with the probe callbacks it pumps.
+        std::vector<std::shared_ptr<ProjectClip>> pending = importedClips;
         QElapsedTimer timer;
         timer.start();
-        auto allSettled = [&]() {
-            for (const QString &binId : importedBinIds) {
-                auto clip = model->getClipByBinID(binId);
-                if (clip && clip->clipStatus() == FileStatus::StatusWaiting) {
-                    return false;
-                }
+        while (!pending.empty() && timer.elapsed() < waitMs) {
+            pending.erase(std::remove_if(pending.begin(), pending.end(),
+                                         [](const std::shared_ptr<ProjectClip> &clip) {
+                                             return clip->clipStatus() != FileStatus::StatusWaiting;
+                                         }),
+                          pending.end());
+            if (pending.empty()) {
+                break;
             }
-            return true;
-        };
-        while (!allSettled() && timer.elapsed() < waitMs) {
             QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
             QThread::msleep(10);
         }
 
         QJsonArray imported;
         int loading = 0;
-        for (const QString &binId : importedBinIds) {
-            if (auto clip = model->getClipByBinID(binId)) {
-                if (clip->clipStatus() == FileStatus::StatusWaiting) {
-                    ++loading;
-                }
-                imported.append(binItemObject(clip));
+        for (const auto &clip : importedClips) {
+            if (clip->clipStatus() == FileStatus::StatusWaiting) {
+                ++loading;
             }
+            imported.append(binItemObject(clip));
         }
         QJsonObject result;
         result.insert(QStringLiteral("action"), QStringLiteral("import"));
         result.insert(QStringLiteral("imported"), imported);
         result.insert(QStringLiteral("imported_count"), int(imported.size()));
         result.insert(QStringLiteral("loading_count"), loading);
+        result.insert(QStringLiteral("duplicates_skipped"), plan.duplicatesSkipped);
         result.insert(QStringLiteral("rejected"), failures);
         if (loading > 0) {
             result.insert(QStringLiteral("hint"),

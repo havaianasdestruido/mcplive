@@ -38,9 +38,11 @@ QString prefixedId(const char *kind, int sessionId)
 
 /** Display id: persistent UUID form when the entity already has one
  *  (Phase 2), session form otherwise. Reads never mint. */
-QString displayId(const char *kind, int sessionId)
+QString displayId(const std::shared_ptr<TimelineItemModel> &model, const char *kind, int sessionId)
 {
-    const QString uuid = existingPersistentId(QLatin1String(kind), sessionId);
+    // Model-hint overload: the no-model form rebuilds the loaded
+    // timelines list per call, i.e. once per serialized clip.
+    const QString uuid = existingPersistentId(model, QLatin1String(kind), sessionId);
     return uuid.isEmpty() ? prefixedId(kind, sessionId) : QString(QLatin1String(kind) + QLatin1Char(':') + uuid);
 }
 
@@ -48,7 +50,7 @@ QString displayId(const char *kind, int sessionId)
  *  integer. Returns -1 when unparsable. */
 int parsePrefixedId(const QString &text, const char *expectedKind)
 {
-    QString number = text.trimmed();
+    QStringView number = QStringView(text).trimmed();
     const int colon = number.indexOf(QLatin1Char(':'));
     if (colon >= 0) {
         if (expectedKind != nullptr && number.left(colon) != QLatin1String(expectedKind)) {
@@ -100,7 +102,7 @@ ResolvedTimeline resolveTimeline(const QJsonObject &args)
         }
         out.uuid = QUuid(uuidText);
         if (out.uuid.isNull()) {
-            out.error = QStringLiteral("sequence_id '%1' is not a valid sequence id. Use the form sequence:<uuid> as returned by the sequences tool.").arg(sequenceId);
+            out.error = QStringLiteral("sequence_id '%1' is not a valid sequence id. Use the form sequence:<uuid> as returned by the sequences tool.").arg(sequenceId.left(128));
             return out;
         }
     } else {
@@ -119,11 +121,19 @@ ResolvedTimeline resolveTimeline(const QJsonObject &args)
     out.model = out.doc->getTimeline(out.uuid, true);
     if (!out.model) {
         QStringList available;
-        for (const QUuid &uuid : out.doc->getTimelinesUuids()) {
+        const QList<QUuid> allUuids = out.doc->getTimelinesUuids();
+        for (const QUuid &uuid : allUuids) {
+            if (available.size() >= 20) {
+                break; // giant project: do not inline every uuid into an error
+            }
             available.append(QLatin1String("sequence:") + uuid.toString(QUuid::WithoutBraces));
         }
+        QString availableText = available.isEmpty() ? QStringLiteral("(none)") : available.join(QStringLiteral(", "));
+        if (allUuids.size() > available.size()) {
+            availableText += QStringLiteral(", and %1 more (use the sequences tool)").arg(allUuids.size() - available.size());
+        }
         out.error = QStringLiteral("Sequence %1 is not loaded in the open project. Available: %2. Pass one of those as sequence_id, or omit sequence_id for the active sequence.")
-                        .arg(out.uuid.toString(QUuid::WithoutBraces), available.isEmpty() ? QStringLiteral("(none)") : available.join(QStringLiteral(", ")));
+                        .arg(out.uuid.toString(QUuid::WithoutBraces), availableText);
     }
     return out;
 }
@@ -149,26 +159,33 @@ Page parsePage(const QJsonObject &args, int defaultLimit = 200)
     }
     const QString cursor = args.value(QStringLiteral("cursor")).toString().trimmed();
     if (!cursor.isEmpty()) {
+        bool digitsOnly = cursor.size() <= 10;
+        for (const QChar c : cursor) {
+            digitsOnly = digitsOnly && c.isDigit();
+        }
         bool ok = false;
-        page.offset = cursor.toInt(&ok);
+        page.offset = digitsOnly ? cursor.toInt(&ok) : -1;
         if (!ok || page.offset < 0) {
-            page.error = QStringLiteral("cursor '%1' is invalid. Pass the next_cursor value from the previous response verbatim, or omit cursor for the first page.").arg(cursor);
+            page.error = QStringLiteral("cursor '%1' is invalid. Pass the next_cursor value from the previous response verbatim, or omit cursor for the first page.")
+                             .arg(cursor.left(64));
         }
     }
     return page;
 }
 
-/** Slice [offset, offset+limit) out of a flat item list and stamp paging
- *  fields onto the result object. */
-QJsonArray pageSlice(const std::vector<QJsonObject> &items, const Page &page, QJsonObject &result)
+/** Window [begin, end) of a flat list of `total` items; stamps paging
+ *  fields onto the result object. Callers serialize only this window:
+ *  building a QJsonObject per item for the whole timeline and discarding
+ *  everything outside the page was the dominant cost of the read tools. */
+struct Window {
+    int begin = 0;
+    int end = 0;
+};
+
+Window pageWindow(int total, const Page &page, QJsonObject &result)
 {
-    QJsonArray slice;
-    const int total = int(items.size());
     const int begin = std::min(page.offset, total);
     const int end = std::min(begin + page.limit, total);
-    for (int i = begin; i < end; ++i) {
-        slice.append(items[size_t(i)]);
-    }
     result.insert(QStringLiteral("total_items"), total);
     result.insert(QStringLiteral("returned_items"), end - begin);
     if (end < total) {
@@ -176,7 +193,7 @@ QJsonArray pageSlice(const std::vector<QJsonObject> &items, const Page &page, QJ
     } else {
         result.insert(QStringLiteral("next_cursor"), QJsonValue::Null);
     }
-    return slice;
+    return {begin, end};
 }
 
 QString clipTypeName(ClipType::ProducerType type)
@@ -226,46 +243,42 @@ QString clipTypeName(ClipType::ProducerType type)
  *  stack-level enabled flag. Per-effect enabled state is not exposed
  *  read-only without reaching into the effect stack internals, so each
  *  entry carries the stack flag and the object says so. */
-QJsonObject effectsJson(const TimelineItemModel &model, const QModelIndex &index)
+/** Insert effect summary fields directly into `target` (no intermediate
+ *  object copied key-by-key by the caller, no QStringList from split()). */
+void insertEffects(QJsonObject &target, const TimelineItemModel &model, const QModelIndex &index)
 {
-    QJsonObject out;
     QJsonArray effects;
     const bool stackEnabled = model.data(index, TimelineModel::EffectsEnabledRole).toBool();
     const QString names = model.data(index, TimelineModel::EffectNamesRole).toString();
-    if (!names.isEmpty()) {
-        for (const QString &name : names.split(QLatin1Char('/'), Qt::SkipEmptyParts)) {
+    QStringView rest(names);
+    while (!rest.isEmpty()) {
+        const int slash = rest.indexOf(QLatin1Char('/'));
+        const QStringView name = slash < 0 ? rest : rest.left(slash);
+        if (!name.isEmpty()) {
             QJsonObject effect;
-            effect.insert(QStringLiteral("name"), name);
+            effect.insert(QStringLiteral("name"), QString(name));
             effect.insert(QStringLiteral("enabled"), stackEnabled);
             effects.append(effect);
         }
+        if (slash < 0) {
+            break;
+        }
+        rest = rest.mid(slash + 1);
     }
-    out.insert(QStringLiteral("effects"), effects);
-    out.insert(QStringLiteral("effects_enabled"), stackEnabled);
-    out.insert(QStringLiteral("effects_enabled_scope"), QStringLiteral("stack"));
-    return out;
+    target.insert(QStringLiteral("effects"), effects);
+    target.insert(QStringLiteral("effects_enabled"), stackEnabled);
+    target.insert(QStringLiteral("effects_enabled_scope"), QStringLiteral("stack"));
 }
 
 struct TrackRef {
     int id = -1;
     int index = -1; // row in the model = display order
     QModelIndex modelIndex;
+    // Cached once per track instead of recomputed per clip: displayId()
+    // resolves the persistent MLT id and trackKind() queries the model.
+    QString displayIdCache;
+    QString kindCache;
 };
-
-std::vector<TrackRef> allTracks(const TimelineItemModel &model)
-{
-    std::vector<TrackRef> tracks;
-    const int rows = model.rowCount();
-    tracks.reserve(size_t(std::max(rows, 0)));
-    for (int row = 0; row < rows; ++row) {
-        TrackRef track;
-        track.index = row;
-        track.modelIndex = model.index(row, 0);
-        track.id = model.data(track.modelIndex, TimelineModel::ItemIdRole).toInt();
-        tracks.push_back(track);
-    }
-    return tracks;
-}
 
 QString trackKind(const TimelineItemModel &model, int trackId)
 {
@@ -275,18 +288,37 @@ QString trackKind(const TimelineItemModel &model, int trackId)
     return model.isAudioTrack(trackId) ? QStringLiteral("audio") : QStringLiteral("video");
 }
 
-QJsonObject clipJson(const TimelineItemModel &model, int clipId, const TrackRef &track, bool includeEffects)
+std::vector<TrackRef> allTracks(const std::shared_ptr<TimelineItemModel> &modelPtr)
 {
+    const TimelineItemModel &model = *modelPtr;
+    std::vector<TrackRef> tracks;
+    const int rows = model.rowCount();
+    tracks.reserve(size_t(std::max(rows, 0)));
+    for (int row = 0; row < rows; ++row) {
+        TrackRef track;
+        track.index = row;
+        track.modelIndex = model.index(row, 0);
+        track.id = model.data(track.modelIndex, TimelineModel::ItemIdRole).toInt();
+        track.displayIdCache = displayId(modelPtr, "track", track.id);
+        track.kindCache = trackKind(model, track.id);
+        tracks.push_back(std::move(track));
+    }
+    return tracks;
+}
+
+QJsonObject clipJson(const std::shared_ptr<TimelineItemModel> &modelPtr, int clipId, const TrackRef &track, bool includeEffects)
+{
+    const TimelineItemModel &model = *modelPtr;
     QJsonObject clip;
-    clip.insert(QStringLiteral("id"), displayId("clip", clipId));
+    clip.insert(QStringLiteral("id"), displayId(modelPtr, "clip", clipId));
     clip.insert(QStringLiteral("kind"), QStringLiteral("clip"));
     clip.insert(QStringLiteral("name"), model.getClipName(clipId));
     clip.insert(QStringLiteral("type"), clipTypeName(model.getClipState(clipId).second));
     const QString binId = model.getClipBinId(clipId);
     clip.insert(QStringLiteral("bin_id"), binId.isEmpty() ? QJsonValue::Null : QJsonValue(QString(QLatin1String("bin:") + binId)));
-    clip.insert(QStringLiteral("track_id"), displayId("track", track.id));
+    clip.insert(QStringLiteral("track_id"), track.displayIdCache);
     clip.insert(QStringLiteral("track_index"), track.index);
-    clip.insert(QStringLiteral("track_kind"), trackKind(model, track.id));
+    clip.insert(QStringLiteral("track_kind"), track.kindCache);
     const int start = model.getClipPosition(clipId);
     const std::pair<int, int> inOut = model.getClipInOut(clipId);
     clip.insert(QStringLiteral("start_frame"), start);
@@ -297,23 +329,21 @@ QJsonObject clipJson(const TimelineItemModel &model, int clipId, const TrackRef 
     clip.insert(QStringLiteral("speed"), model.getClipSpeed(clipId));
     clip.insert(QStringLiteral("grouped"), model.isInGroup(clipId));
     if (includeEffects) {
-        const QJsonObject effects = effectsJson(model, model.makeClipIndexFromID(clipId));
-        for (auto it = effects.constBegin(); it != effects.constEnd(); ++it) {
-            clip.insert(it.key(), it.value());
-        }
+        insertEffects(clip, model, model.makeClipIndexFromID(clipId));
     }
     return clip;
 }
 
-QJsonObject compositionJson(const TimelineItemModel &model, int compoId, const TrackRef &track)
+QJsonObject compositionJson(const std::shared_ptr<TimelineItemModel> &modelPtr, int compoId, const TrackRef &track)
 {
+    const TimelineItemModel &model = *modelPtr;
     QJsonObject compo;
-    compo.insert(QStringLiteral("id"), displayId("composition", compoId));
+    compo.insert(QStringLiteral("id"), displayId(modelPtr, "composition", compoId));
     compo.insert(QStringLiteral("kind"), QStringLiteral("composition"));
     compo.insert(QStringLiteral("name"), model.data(model.makeCompositionIndexFromID(compoId), TimelineModel::NameRole).toString());
-    compo.insert(QStringLiteral("track_id"), displayId("track", track.id));
+    compo.insert(QStringLiteral("track_id"), track.displayIdCache);
     compo.insert(QStringLiteral("track_index"), track.index);
-    compo.insert(QStringLiteral("track_kind"), trackKind(model, track.id));
+    compo.insert(QStringLiteral("track_kind"), track.kindCache);
     compo.insert(QStringLiteral("start_frame"), model.getCompositionPosition(compoId));
     compo.insert(QStringLiteral("end_frame"), model.getCompositionEnd(compoId));
     compo.insert(QStringLiteral("duration_frames"), model.getCompositionPlaytime(compoId));
@@ -324,38 +354,71 @@ QJsonObject compositionJson(const TimelineItemModel &model, int compoId, const T
 struct ItemRef {
     int id = -1;
     bool isComposition = false;
-    TrackRef track;
+    // Index into the caller's tracks vector, NOT a TrackRef copy: the
+    // old by-value TrackRef duplicated two QStrings + a QModelIndex
+    // (atomic refcount traffic) for every one of N items, and again on
+    // every sort move / matches push_back.
+    int trackIndex = -1;
+    int position = 0; // cached at collection: sort compares ints, not model lookups
 };
 
 /** Every clip/composition in the timeline, in track order then start
  *  frame, via the QAbstractItemModel interface (the model has no public
  *  id enumeration). */
-std::vector<ItemRef> allItems(const TimelineItemModel &model)
+std::vector<ItemRef> allItems(const TimelineItemModel &model, const std::vector<TrackRef> &tracks, int onlyTrackId = -1)
 {
     std::vector<ItemRef> items;
-    for (const TrackRef &track : allTracks(model)) {
-        std::vector<ItemRef> trackItems;
+    // getClips/CompositionsCount are O(1) hash sizes: one allocation
+    // for the whole timeline instead of growth reallocations + a
+    // temporary vector per track.
+    items.reserve(size_t(std::max(model.getClipsCount() + model.getCompositionsCount(), 0)));
+    for (size_t trackIndex = 0; trackIndex < tracks.size(); ++trackIndex) {
+        const TrackRef &track = tracks[trackIndex];
+        if (onlyTrackId >= 0 && track.id != onlyTrackId) {
+            continue; // track_id filter: never collect the other tracks
+        }
+        const size_t trackBegin = items.size();
         const int rows = model.rowCount(track.modelIndex);
         for (int row = 0; row < rows; ++row) {
             const QModelIndex index = model.index(row, 0, track.modelIndex);
             const int id = model.data(index, TimelineModel::ItemIdRole).toInt();
             if (model.isClip(id)) {
-                trackItems.push_back({id, false, track});
+                items.push_back({id, false, int(trackIndex), model.getItemPosition(id)});
             } else if (model.isComposition(id)) {
-                trackItems.push_back({id, true, track});
+                items.push_back({id, true, int(trackIndex), model.getItemPosition(id)});
             }
         }
-        std::sort(trackItems.begin(), trackItems.end(), [&model](const ItemRef &a, const ItemRef &b) {
-            return model.getItemPosition(a.id) < model.getItemPosition(b.id);
-        });
-        items.insert(items.end(), trackItems.begin(), trackItems.end());
+        std::sort(items.begin() + std::ptrdiff_t(trackBegin), items.end(),
+                  [](const ItemRef &a, const ItemRef &b) { return a.position < b.position; });
     }
     return items;
 }
 
-QJsonObject itemJson(const TimelineItemModel &model, const ItemRef &item, bool includeEffects)
+QJsonObject itemJson(const std::shared_ptr<TimelineItemModel> &model, const std::vector<TrackRef> &tracks, const ItemRef &item,
+                     bool includeEffects)
 {
-    return item.isComposition ? compositionJson(model, item.id, item.track) : clipJson(model, item.id, item.track, includeEffects);
+    const TrackRef &track = tracks[size_t(item.trackIndex)];
+    return item.isComposition ? compositionJson(model, item.id, track) : clipJson(model, item.id, track, includeEffects);
+}
+
+/** Name only, without building the full item JSON: the cheap pre-filter
+ *  for name searches. */
+QString itemName(const TimelineItemModel &model, const ItemRef &item)
+{
+    return item.isComposition ? model.data(model.makeCompositionIndexFromID(item.id), TimelineModel::NameRole).toString()
+                              : model.getClipName(item.id);
+}
+
+/** Serialize only the page window of `items` into a JSON array. */
+QJsonArray serializeWindow(const std::shared_ptr<TimelineItemModel> &model, const std::vector<TrackRef> &tracks,
+                           const std::vector<ItemRef> &items, const Page &page, QJsonObject &result, bool includeEffects)
+{
+    const Window window = pageWindow(int(items.size()), page, result);
+    QJsonArray array;
+    for (int i = window.begin; i < window.end; ++i) {
+        array.append(itemJson(model, tracks, items[size_t(i)], includeEffects));
+    }
+    return array;
 }
 
 QJsonObject sequenceHeader(const ResolvedTimeline &resolved)
@@ -371,11 +434,12 @@ QJsonObject sequenceHeader(const ResolvedTimeline &resolved)
 
 // ------------------------------------------------------------------ schemas
 
-QJsonObject stringProp(const QString &description)
+QJsonObject stringProp(const QString &description, int maxLength = 512)
 {
     QJsonObject prop;
     prop.insert(QStringLiteral("type"), QStringLiteral("string"));
     prop.insert(QStringLiteral("description"), description);
+    prop.insert(QStringLiteral("maxLength"), maxLength);
     return prop;
 }
 
@@ -437,7 +501,7 @@ QJsonObject readOnlyAnnotations()
 
 QJsonObject sequenceIdProp()
 {
-    return stringProp(QStringLiteral("Sequence to read, as sequence:<uuid> (see the sequences tool). Omit for the active sequence."));
+    return stringProp(QStringLiteral("Sequence to read, as sequence:<uuid> (see the sequences tool). Omit for the active sequence."), 256);
 }
 
 QJsonObject limitProp()
@@ -447,7 +511,7 @@ QJsonObject limitProp()
 
 QJsonObject cursorProp()
 {
-    return stringProp(QStringLiteral("Opaque pagination cursor: pass next_cursor from the previous response verbatim. Omit for the first page."));
+    return stringProp(QStringLiteral("Opaque pagination cursor: pass next_cursor from the previous response verbatim. Omit for the first page."), 64);
 }
 
 // ------------------------------------------------------------------ handlers
@@ -475,34 +539,39 @@ ToolResult timelineGet(const QJsonObject &args)
             }
         }
         if (onlyTrackId < 0 || !model.isTrack(onlyTrackId)) {
-            return ToolResult::error(QStringLiteral("track_id '%1' does not exist in this sequence. Call timeline_get without track_id to list tracks and their ids.").arg(trackArg));
+            return ToolResult::error(QStringLiteral("track_id '%1' does not exist in this sequence. Call timeline_get without track_id to list tracks and their ids.").arg(trackArg.left(128)));
         }
     }
 
     // Flatten items across tracks for stable pagination; tracks themselves
     // are few and always listed in full.
-    std::vector<ItemRef> items = allItems(model);
-    if (onlyTrackId >= 0) {
-        items.erase(std::remove_if(items.begin(), items.end(), [onlyTrackId](const ItemRef &item) { return item.track.id != onlyTrackId; }), items.end());
-    }
-    std::vector<QJsonObject> itemObjects;
-    itemObjects.reserve(items.size());
-    for (const ItemRef &item : items) {
-        itemObjects.push_back(itemJson(model, item, includeEffects));
-    }
+    const std::vector<TrackRef> tracks = allTracks(resolved.model);
+    const std::vector<ItemRef> items = allItems(model, tracks, onlyTrackId);
 
     QJsonObject result = sequenceHeader(resolved);
-    const QJsonArray pageItems = pageSlice(itemObjects, page, result);
+    // Slice the refs first; only the delivered page is ever serialized.
+    const Window window = pageWindow(int(items.size()), page, result);
 
-    // Re-group the page's items under their tracks.
-    QJsonArray tracks;
-    for (const TrackRef &track : allTracks(model)) {
+    // Re-group the page under its tracks in ONE pass over the window,
+    // bucketing by track index: O(page + tracks). The previous loop
+    // rescanned the whole window per track -- O(tracks * page) int
+    // compares despite the comment claiming O(tracks + page).
+    std::vector<QJsonArray> clipBuckets(tracks.size());
+    std::vector<QJsonArray> compositionBuckets(tracks.size());
+    for (int i = window.begin; i < window.end; ++i) {
+        const ItemRef &item = items[size_t(i)];
+        QJsonArray &bucket = item.isComposition ? compositionBuckets[size_t(item.trackIndex)] : clipBuckets[size_t(item.trackIndex)];
+        bucket.append(itemJson(resolved.model, tracks, item, includeEffects));
+    }
+    QJsonArray trackArray;
+    for (size_t trackIndex = 0; trackIndex < tracks.size(); ++trackIndex) {
+        const TrackRef &track = tracks[trackIndex];
         if (onlyTrackId >= 0 && track.id != onlyTrackId) {
             continue;
         }
         QJsonObject trackObject;
-        trackObject.insert(QStringLiteral("id"), displayId("track", track.id));
-        trackObject.insert(QStringLiteral("kind"), trackKind(model, track.id));
+        trackObject.insert(QStringLiteral("id"), track.displayIdCache);
+        trackObject.insert(QStringLiteral("kind"), track.kindCache);
         trackObject.insert(QStringLiteral("index"), track.index);
         trackObject.insert(QStringLiteral("name"), model.getTrackFullName(track.id));
         trackObject.insert(QStringLiteral("locked"), model.data(track.modelIndex, TimelineModel::IsLockedRole).toBool());
@@ -511,29 +580,13 @@ ToolResult timelineGet(const QJsonObject &args)
         trackObject.insert(QStringLiteral("clip_count"), model.getTrackClipsCount(track.id));
         trackObject.insert(QStringLiteral("composition_count"), model.getTrackCompositionsCount(track.id));
         if (includeEffects) {
-            const QJsonObject effects = effectsJson(model, track.modelIndex);
-            for (auto it = effects.constBegin(); it != effects.constEnd(); ++it) {
-                trackObject.insert(it.key(), it.value());
-            }
+            insertEffects(trackObject, model, track.modelIndex);
         }
-        QJsonArray clips;
-        QJsonArray compositions;
-        for (const QJsonValue &value : pageItems) {
-            const QJsonObject item = value.toObject();
-            if (item.value(QStringLiteral("track_id")).toString() != displayId("track", track.id)) {
-                continue;
-            }
-            if (item.value(QStringLiteral("kind")).toString() == QLatin1String("composition")) {
-                compositions.append(item);
-            } else {
-                clips.append(item);
-            }
-        }
-        trackObject.insert(QStringLiteral("clips"), clips);
-        trackObject.insert(QStringLiteral("compositions"), compositions);
-        tracks.append(trackObject);
+        trackObject.insert(QStringLiteral("clips"), clipBuckets[trackIndex]);
+        trackObject.insert(QStringLiteral("compositions"), compositionBuckets[trackIndex]);
+        trackArray.append(trackObject);
     }
-    result.insert(QStringLiteral("tracks"), tracks);
+    result.insert(QStringLiteral("tracks"), trackArray);
     result.insert(QStringLiteral("track_count"), model.getTracksCount());
     result.insert(QStringLiteral("clip_count"), model.getClipsCount());
     result.insert(QStringLiteral("composition_count"), model.getCompositionsCount());
@@ -568,26 +621,43 @@ ToolResult clipGet(const QJsonObject &args)
             }
         }
         if (sessionId < 0) {
-            return ToolResult::error(QStringLiteral("id '%1' is malformed or stale. Use clip:<uuid>/clip:<sessionId> or composition:<uuid>/composition:<sessionId> exactly as returned by timeline_get/timeline_find.").arg(idArg));
+            return ToolResult::error(QStringLiteral("id '%1' is malformed or stale. Use clip:<uuid>/clip:<sessionId> or composition:<uuid>/composition:<sessionId> exactly as returned by timeline_get/timeline_find.").arg(idArg.left(128)));
         }
-        for (const ItemRef &item : allItems(model)) {
-            if (item.id == sessionId && item.isComposition == wantComposition) {
-                result.insert(QStringLiteral("item"), itemJson(model, item, true));
-                return ToolResult::ok(result);
+        // Direct scan with early exit: locating one item needs neither
+        // the full item vector nor per-track sorting.
+        const std::vector<TrackRef> tracks = allTracks(resolved.model);
+        for (size_t trackIndex = 0; trackIndex < tracks.size(); ++trackIndex) {
+            const TrackRef &track = tracks[trackIndex];
+            const int rows = model.rowCount(track.modelIndex);
+            for (int row = 0; row < rows; ++row) {
+                const QModelIndex index = model.index(row, 0, track.modelIndex);
+                if (model.data(index, TimelineModel::ItemIdRole).toInt() != sessionId) {
+                    continue;
+                }
+                const bool isComposition = model.isComposition(sessionId);
+                if (!isComposition && !model.isClip(sessionId)) {
+                    continue;
+                }
+                if (isComposition == wantComposition) {
+                    result.insert(QStringLiteral("item"),
+                                  itemJson(resolved.model, tracks, {sessionId, isComposition, int(trackIndex), model.getItemPosition(sessionId)}, true));
+                    return ToolResult::ok(result);
+                }
             }
         }
-        return ToolResult::error(QStringLiteral("%1 was not found in this sequence. Use timeline_find to locate the item by name, then retry with its current id.").arg(idArg));
+        return ToolResult::error(QStringLiteral("%1 was not found in this sequence. Use timeline_find to locate the item by name, then retry with its current id.").arg(idArg.left(128)));
     }
 
-    std::vector<QJsonObject> matches;
-    for (const ItemRef &item : allItems(model)) {
-        const QJsonObject object = itemJson(model, item, true);
-        if (object.value(QStringLiteral("name")).toString().contains(nameArg, Qt::CaseInsensitive)) {
-            matches.push_back(object);
+    // Filter on the cheap name first; serialize only the delivered page.
+    const std::vector<TrackRef> tracks = allTracks(resolved.model);
+    std::vector<ItemRef> matches;
+    for (const ItemRef &item : allItems(model, tracks)) {
+        if (itemName(model, item).contains(nameArg, Qt::CaseInsensitive)) {
+            matches.push_back(item);
         }
     }
     result.insert(QStringLiteral("query"), nameArg);
-    result.insert(QStringLiteral("matches"), pageSlice(matches, page, result));
+    result.insert(QStringLiteral("matches"), serializeWindow(resolved.model, tracks, matches, page, result, true));
     if (matches.empty()) {
         result.insert(QStringLiteral("hint"), QStringLiteral("No clip or composition name contains that text in this sequence. Try a shorter substring, timeline_find with a frame range, or another sequence_id."));
     }
@@ -616,16 +686,16 @@ ToolResult timelineFind(const QJsonObject &args)
         return ToolResult::error(QStringLiteral("frame_to (%1) must be greater than frame_from (%2); the range is [frame_from, frame_to) in timeline frames.").arg(frameTo).arg(frameFrom));
     }
 
-    std::vector<QJsonObject> matches;
-    for (const ItemRef &item : allItems(model)) {
-        const QString itemKind = item.isComposition ? QStringLiteral("composition") : QStringLiteral("clip");
-        if (kind != QLatin1String("any") && kind != itemKind) {
+    const std::vector<TrackRef> tracks = allTracks(resolved.model);
+    std::vector<ItemRef> matches;
+    for (const ItemRef &item : allItems(model, tracks)) {
+        if (kind != QLatin1String("any") && kind != (item.isComposition ? QLatin1String("composition") : QLatin1String("clip"))) {
             continue;
         }
-        if (trackKindFilter != QLatin1String("any") && trackKindFilter != trackKind(model, item.track.id)) {
+        if (trackKindFilter != QLatin1String("any") && trackKindFilter != tracks[size_t(item.trackIndex)].kindCache) {
             continue;
         }
-        const int start = model.getItemPosition(item.id);
+        const int start = item.position;
         const int end = model.getItemEnd(item.id);
         if (hasFrom && end <= frameFrom) {
             continue;
@@ -633,11 +703,10 @@ ToolResult timelineFind(const QJsonObject &args)
         if (hasTo && start >= frameTo) {
             continue;
         }
-        QJsonObject object = itemJson(model, item, false);
-        if (!query.isEmpty() && !object.value(QStringLiteral("name")).toString().contains(query, Qt::CaseInsensitive)) {
+        if (!query.isEmpty() && !itemName(model, item).contains(query, Qt::CaseInsensitive)) {
             continue;
         }
-        matches.push_back(object);
+        matches.push_back(item);
     }
 
     QJsonObject result = sequenceHeader(resolved);
@@ -648,7 +717,7 @@ ToolResult timelineFind(const QJsonObject &args)
     filters.insert(QStringLiteral("frame_from"), hasFrom ? QJsonValue(frameFrom) : QJsonValue::Null);
     filters.insert(QStringLiteral("frame_to"), hasTo ? QJsonValue(frameTo) : QJsonValue::Null);
     result.insert(QStringLiteral("filters"), filters);
-    result.insert(QStringLiteral("matches"), pageSlice(matches, page, result));
+    result.insert(QStringLiteral("matches"), serializeWindow(resolved.model, tracks, matches, page, result, false));
     return ToolResult::ok(result);
 }
 

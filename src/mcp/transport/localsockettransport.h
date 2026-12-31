@@ -90,6 +90,7 @@ private:
         QLocalSocket *socket = nullptr;
         QTimer *authTimer = nullptr;
         QByteArray buffer;
+        qsizetype scanOffset = 0; // prefix of buffer known to hold no '\n'
         bool authenticated = false;
         bool discardingOversizedLine = false;
     };
@@ -100,7 +101,7 @@ private:
     void processBuffer(quint64 clientId, Client &client);
     void processLine(quint64 clientId, Client &client, const QByteArray &line);
     void sendError(quint64 clientId, int code, const QString &message, const QString &detail);
-    void writeLine(Client &client, const QByteArray &line);
+    void writeLine(Client &client, const QByteArray &line, bool flush = true);
     void dropClient(quint64 clientId); // close + cleanup, emits if connected
 
     QLocalServer *m_server = nullptr;

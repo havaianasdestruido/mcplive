@@ -51,9 +51,6 @@ Item {
         onWheel: wheel => {
             root.controller.seek(wheel.angleDelta.x + wheel.angleDelta.y, wheel.modifiers)
         }
-        /*onEntered: {
-            controller.setWidgetKeyBinding(KI18n.i18n("TODO: This is the wonderful new trimming monitor overlay!"));
-        }*/
         onExited: {
             root.controller.setWidgetKeyBinding();
         }

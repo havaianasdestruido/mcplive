@@ -97,6 +97,11 @@ void RenderRequest::setEmbedSubtitles(bool enabled)
     m_embedSubtitles = enabled;
 }
 
+void RenderRequest::setDisableSubtitles(bool enabled)
+{
+    m_disableSubtitles = enabled;
+}
+
 void RenderRequest::setTwoPass(bool enabled)
 {
     m_twoPass = enabled;
@@ -177,8 +182,9 @@ std::vector<RenderRequest::RenderJob> RenderRequest::process()
         modified = true;
     }
 
-    if (m_embedSubtitles && project->hasSubtitles()) {
-        // disable subtitle filter(s) as they will be embedded in a second step of rendering
+    if ((m_embedSubtitles || m_disableSubtitles) && project->hasSubtitles()) {
+        // disable subtitle filter(s): embedded in a second step of rendering,
+        // or dropped entirely when m_disableSubtitles (mcplive Phase 13)
         KdenliveDoc::disableSubtitles(doc);
         modified = true;
     }
@@ -217,6 +223,20 @@ std::vector<RenderRequest::RenderJob> RenderRequest::process()
         sections.push_back(section);
     }
 
+    // Reject ranges MLT would silently render as something else:
+    // in > out renders the mirrored range, in beyond the end renders
+    // the last frame, and in == out == 0 renders the whole project
+    // (consumer out=0 means "to the end" in MLT).
+    for (const auto &section : sections) {
+        if (section.in > section.out || section.in >= pCore->projectDuration() ||
+            (section.in == 0 && section.out == 0 && pCore->projectDuration() > 1)) {
+            addErrorMessage(i18n("Invalid render range %1-%2 for a project of %3 frames. Select a non-empty range inside the timeline (a single "
+                                 "frame at frame 0 cannot be rendered yet).",
+                                 section.in, section.out, pCore->projectDuration()));
+            return {};
+        }
+    }
+
     int i = 0;
 
     std::vector<RenderJob> jobs;
@@ -239,7 +259,13 @@ std::vector<RenderRequest::RenderJob> RenderRequest::process()
         }
 
         QString newPlaylistPath = playlistPath;
-        newPlaylistPath = newPlaylistPath.replace(QStringLiteral(".mlt"), QStringLiteral("-%1.mlt").arg(i));
+        // Only the suffix: QString::replace() would also rewrite every
+        // ".mlt" inside directory names (e.g. ".../my.mlt.files/job.mlt"),
+        // sending the persisted job to a mangled, usually nonexistent path.
+        if (newPlaylistPath.endsWith(QStringLiteral(".mlt"), Qt::CaseInsensitive)) {
+            newPlaylistPath.chop(4);
+        }
+        newPlaylistPath += QStringLiteral("-%1.mlt").arg(i);
         // QString newPlaylistPath = createEmptyTempFile(QStringLiteral("mlt")); // !!! This does not take the delayed rendering logic of generatePlaylistFile()
         // in to account
 
@@ -361,10 +387,31 @@ QString RenderRequest::generatePlaylistFile()
     QDir projectFolder(pCore->currentDoc()->projectRenderFolder());
     projectFolder.mkpath(QStringLiteral("kdenlive-renderqueue"));
     projectFolder.cd(QStringLiteral("kdenlive-renderqueue"));
+    // process() never writes "<name>.mlt" itself: each section lands in
+    // "<name>-<n>.mlt" (plus "-pass1"/"-pass2" variants). Checking only
+    // "<name>.mlt" therefore missed the real files, and a second delayed
+    // render with the same name silently overwrote the queued job.
+    const auto queuedJobExists = [&projectFolder, &fileExtension](const QString &baseName) {
+        // "<base>.mlt" (legacy/other tools), "<base>-<section>.mlt" and
+        // "<base>-<section>-pass<1|2>.mlt" are this job's files; a plain
+        // prefix test would also claim "<base>-2-1.mlt" (job "<base>-2").
+        const QRegularExpression ownScript(QRegularExpression::anchoredPattern(QRegularExpression::escape(baseName) +
+                                                                                QStringLiteral("(-[0-9]+(-pass[12])?)?") +
+                                                                                QRegularExpression::escape(fileExtension)));
+        const QStringList scripts = projectFolder.entryList({QStringLiteral("*") + fileExtension}, QDir::Files);
+        for (const QString &script : scripts) {
+            if (ownScript.match(script).hasMatch()) {
+                return true;
+            }
+        }
+        // The copied-assets folder shares the base name; reusing it would
+        // mix assets from two different queued jobs.
+        return projectFolder.exists(baseName);
+    };
     int ix = 1;
     QString newFilename = filename;
     // if name already exist, add a suffix
-    while (projectFolder.exists(newFilename + fileExtension)) {
+    while (queuedJobExists(newFilename)) {
         newFilename = QStringLiteral("%1-%2").arg(filename).arg(ix);
         ix++;
     }
@@ -373,15 +420,25 @@ QString RenderRequest::generatePlaylistFile()
     if (!ok) {
         return {};
     }
-    if (filename.contains(QLatin1Char('?'))) {
-        filename.replace(QLatin1Char('?'), QLatin1Char('_'));
+    // The name becomes a file (and assets folder) inside the render queue:
+    // strip anything that could escape that folder or break the path.
+    static const QRegularExpression invalidChars(QStringLiteral("[/\\\\:*?\"<>|]"));
+    filename.replace(invalidChars, QStringLiteral("_"));
+    filename = filename.trimmed();
+    while (filename.startsWith(QLatin1Char('.'))) {
+        filename.remove(0, 1);
+    }
+    if (filename.isEmpty()) {
+        return {};
     }
     if (!filename.endsWith(fileExtension)) {
         filename.append(fileExtension);
     }
-    if (projectFolder.exists(filename)) {
+    if (queuedJobExists(filename.left(filename.size() - fileExtension.size()))) {
+        // PrimaryAction is "Overwrite"; anything else (Cancel/close) aborts.
+        // This was inverted: Overwrite aborted and Cancel overwrote the job.
         if (KMessageBox::questionTwoActions(nullptr, i18n("File %1 already exists.\nDo you want to overwrite it?", filename), {}, KStandardGuiItem::overwrite(),
-                                            KStandardGuiItem::cancel()) == KMessageBox::PrimaryAction) {
+                                            KStandardGuiItem::cancel()) != KMessageBox::PrimaryAction) {
             return {};
         }
     }
@@ -456,7 +513,8 @@ std::vector<RenderRequest::RenderSection> RenderRequest::getGuideSections()
         const QList<CommentedTime> existingMarkers = ptr->getAllMarkers(m_guideCategory);
         for (const auto &marker : existingMarkers) {
             int pos = marker.time().frames(fps);
-            if (pos < m_boundingIn || (m_boundingOut > 0 && pos > m_boundingOut)) continue;
+            if (pos < m_boundingIn || pos > m_boundingOut) continue;
+            if (!markers.isEmpty() && markers.last().time().frames(fps) == pos) continue;
             markers << marker;
         }
 
@@ -478,18 +536,27 @@ std::vector<RenderRequest::RenderSection> RenderRequest::getGuideSections()
                     section.name = markers.at(i).comment();
                     section.in = markers.at(i).time().frames(fps);
                 }
-                section.name.replace(QLatin1Char(':'), QLatin1Char('_'));
-                section.name.replace(QLatin1Char('?'), QLatin1Char('_'));
-                section.name.replace(QLatin1Char('/'), QLatin1Char('_'));
-                section.name.replace(QLatin1Char('\\'), QLatin1Char('_'));
-                section.name = QStringUtils::getUniqueName(names, section.name);
-                names << section.name;
-
                 // out point of section
                 section.out = m_boundingOut;
                 if (i + 1 < markers.count()) {
                     section.out = qMin(markers.at(i + 1).time().frames(fps) - 1, m_boundingOut);
                 }
+
+                // Duplicate markers on the same frame (or inverted
+                // bounds) produce an empty section with out < in, which
+                // became a render job with an inverted consumer range
+                // and an inverted subtitle embed zone. Skip it.
+                if (section.out < section.in) {
+                    continue;
+                }
+
+                section.name = QStringUtils::getCleanFileName(section.name).trimmed();
+                if (section.name.isEmpty()) {
+                    section.name = QStringLiteral("section");
+                }
+                section.name = section.name.left(100);
+                section.name = QStringUtils::getUniqueName(names, section.name);
+                names << section.name;
 
                 sections.push_back(section);
             }

@@ -15,7 +15,9 @@ class ToolRegistry;
  *  re-edit any time with action "update" -- no titler dialog involved,
  *  so it works headless. Mutations run through runMutation (one named
  *  undo step, dry_run, expected_revision, permission gate); "get" is a
- *  plain read. Must be called on the GUI thread; handlers too. */
+ *  plain read. Update rewrites only the fields passed (subtitle_text
+ *  "" clears, no-op reports changed:false); fields that do not apply
+ *  to the action are errors. Must be called on the GUI thread. */
 void registerTitlesWriteTools(ToolRegistry &registry);
 
 } // namespace Mcp

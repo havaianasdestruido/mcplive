@@ -413,7 +413,7 @@ void GuidesList::importGuides()
 void GuidesList::saveGuides()
 {
     if (auto markerModel = m_model.lock()) {
-        markerModel->exportGuidesGui(this, GenTime());
+        markerModel->exportGuidesGui(this, GenTime(pCore->projectDuration(), pCore->getCurrentFps()));
     }
 }
 

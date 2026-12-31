@@ -10,10 +10,12 @@
 #include "dataqueue.h"
 #include "sharedframe.h"
 #include <QFuture>
+#include <atomic>
 #include <QMutex>
 #include <QString>
 #include <QThread>
 #include <QWidget>
+#include <atomic>
 
 /*!
   \class ScopeWidget
@@ -110,7 +112,9 @@ private:
     Q_INVOKABLE void onRefreshThreadComplete();
     void refreshInThread();
     QFuture<void> m_future;
-    bool m_refreshPending{false};
+    // Written by the GUI thread (requestRefresh) and the pool thread
+    // (refreshInThread): must be atomic, a plain bool is a data race.
+    std::atomic<bool> m_refreshPending{false};
 
     // Members accessed in multiple threads (mutex protected).
     QMutex m_mutex;

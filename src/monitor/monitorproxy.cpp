@@ -109,7 +109,8 @@ void MonitorProxy::seek(int delta, uint modifiers)
 QString MonitorProxy::thumbPath(int frame) const
 {
     if (m_clipType == ClipType::AV || m_clipType == ClipType::Video || m_clipType == ClipType::SlideShow) {
-        return QStringLiteral("image://thumbnail/%1%2").arg(pCore->bin()->getBinClip(QString::number(m_clipId))->baseThumbPath(), QString::number(frame));
+        auto clip = pCore->bin()->getBinClip(QString::number(m_clipId));
+        return clip ? QStringLiteral("image://thumbnail/%1%2").arg(clip->baseThumbPath(), QString::number(frame)) : QString();
     }
     return {};
 }
@@ -263,8 +264,10 @@ void MonitorProxy::positionFromConsumer(int pos, bool playing)
         return;
     }
     if (playing) {
-        m_position = pos;
-        Q_EMIT positionChanged(pos);
+        if (m_position != pos) {
+            m_position = pos;
+            Q_EMIT positionChanged(pos);
+        }
         if (!m_seekFinished) {
             m_seekFinished = true;
             Q_EMIT seekFinishedChanged();
@@ -407,6 +410,9 @@ void MonitorProxy::resetTimeZoom()
 
 void MonitorProxy::extractFrameToFile(int frame_position, const QStringList &pathInfo, bool addToProject, bool useSourceProfile)
 {
+    if (pathInfo.size() < 3) {
+        return;
+    }
     const QString path = pathInfo.at(0);
     const QString destPath = pathInfo.at(1);
     const QString folderInfo = pathInfo.at(2);
@@ -416,6 +422,9 @@ void MonitorProxy::extractFrameToFile(int frame_position, const QStringList &pat
     int width = size.width();
     if (path.isEmpty()) {
         // Use current monitor producer to extract frame
+        if (!q->m_producer) {
+            return;
+        }
         Mlt::Frame *frame = q->m_producer->get_frame();
         QImage img = KThumb::getFrame(frame, width, height, finalSize.width());
         delete frame;
@@ -748,13 +757,16 @@ void MonitorProxy::setJobsProgress(const ObjectId &owner, const QStringList &job
         return;
     }
 
+    const bool progressChanged = m_jobsProgress != jobProgress || m_jobsUuids != jobUuids;
     m_jobsProgress = jobProgress;
     m_jobsUuids = jobUuids;
     if (m_runningJobs != jobNames) {
         m_runningJobs = jobNames;
         Q_EMIT runningJobsChanged();
     }
-    Q_EMIT jobsProgressChanged();
+    if (progressChanged) {
+        Q_EMIT jobsProgressChanged();
+    }
 }
 
 void MonitorProxy::clearJobsProgress()

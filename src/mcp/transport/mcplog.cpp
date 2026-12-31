@@ -13,6 +13,7 @@
 #include <atomic>
 #include <cstdio>
 #ifndef Q_OS_WIN
+#include <fcntl.h>
 #include <unistd.h>
 #endif
 
@@ -42,15 +43,39 @@ void stderrMessageHandler(QtMsgType type, const QMessageLogContext &context, con
         break;
     }
 
-    QString line = QStringLiteral("[mcplive] %1: %2").arg(QString::fromLatin1(level), message);
+    // Build the line as bytes directly: the audit path sends a whole
+    // JSON record through here per mutation, and the QString .arg()
+    // version copied it twice more (UTF-16 build, then toUtf8()).
+    QByteArray line;
+    line.reserve(message.size() + 64);
+    line.append("[mcplive] ");
+    line.append(level);
+    line.append(": ");
+    // Sanitize client-controlled text (cancel reasons, paths, tool
+    // arguments in audit records): raw newlines forge log lines and
+    // ESC sequences drive the terminal of whoever reads the log.
+    QByteArray text = message.toUtf8();
+    for (char &c : text) {
+        const unsigned char u = static_cast<unsigned char>(c);
+        if ((u < 0x20 && c != '\t') || u == 0x7f) {
+            c = ' ';
+        }
+    }
+    line.append(text);
     if (context.category && context.category[0] != '\0' && qstrcmp(context.category, "default") != 0) {
-        line += QStringLiteral(" (%1)").arg(QString::fromLatin1(context.category));
+        line.append(" (");
+        line.append(context.category);
+        line.append(')');
     }
     if (context.file && context.line > 0) {
-        line += QStringLiteral(" [%1:%2]").arg(QString::fromLatin1(context.file)).arg(context.line);
+        line.append(" [");
+        line.append(context.file);
+        line.append(':');
+        line.append(QByteArray::number(context.line));
+        line.append(']');
     }
-    const QByteArray utf8 = line.toUtf8();
-    std::fprintf(stderr, "%s\n", utf8.constData());
+    line.append('\n');
+    std::fwrite(line.constData(), 1, static_cast<std::size_t>(line.size()), stderr);
     std::fflush(stderr);
     // Qt aborts after a fatal message handler returns; nothing to do here.
 }
@@ -80,7 +105,9 @@ int reserveStdoutForMcp()
         return reserved;
     }
     std::fflush(stdout);
-    const int dupFd = ::dup(STDOUT_FILENO);
+    // CLOEXEC: child processes (renderers, scripts) must not inherit
+    // the protocol channel and inject JSON-RPC into the client.
+    const int dupFd = ::fcntl(STDOUT_FILENO, F_DUPFD_CLOEXEC, 0);
     if (dupFd < 0 || ::dup2(STDERR_FILENO, STDOUT_FILENO) < 0) {
         reserved = -1;
         return reserved;

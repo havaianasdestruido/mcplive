@@ -113,15 +113,20 @@ Monitor *projectMonitor()
     return pCore->monitorManager()->projectMonitor();
 }
 
-int playheadFrame(const Resolved &resolved)
+int playheadFrame(const Resolved &resolved, Monitor *monitor)
 {
-    if (Monitor *monitor = projectMonitor()) {
+    if (monitor != nullptr) {
         return monitor->position();
     }
     return headlessPlayheads().value(resolved.uuid, 0);
 }
 
-QJsonObject stateJson(const Resolved &resolved)
+// Callers resolve the monitor once and pass it in: projectMonitor()
+// walks pCore->window()/monitorManager() and stateJson used to repeat
+// that walk (plus playheadFrame's) on every monitor call, which agents
+// poll. Selection ids still cost one existingPersistentId() lookup per
+// selected item; keep the selection small or add a position-only action.
+QJsonObject stateJson(const Resolved &resolved, Monitor *monitor)
 {
     QJsonObject out;
     out.insert(QStringLiteral("sequence_id"),
@@ -133,15 +138,16 @@ QJsonObject stateJson(const Resolved &resolved)
                    : QJsonValue(QString(QLatin1String("sequence:") + resolved.doc->activeUuid.toString(QUuid::WithoutBraces))));
     const int duration = resolved.model->duration();
     out.insert(QStringLiteral("duration_frames"), duration);
-    out.insert(QStringLiteral("playhead_frame"), playheadFrame(resolved));
+    out.insert(QStringLiteral("playhead_frame"), playheadFrame(resolved, monitor));
     const std::unique_ptr<ProfileModel> &profile = pCore->getCurrentProfile();
     if (profile) {
         out.insert(QStringLiteral("fps"),
                    QJsonObject{{QStringLiteral("num"), profile->frame_rate_num()},
                                {QStringLiteral("den"), profile->frame_rate_den()}});
     }
+    const std::unordered_set<int> currentSelection = resolved.model->getCurrentSelection();
     QJsonArray selection;
-    for (int id : resolved.model->getCurrentSelection()) {
+    for (int id : currentSelection) {
         if (resolved.model->isClip(id)) {
             selection.append(displayId("clip", id));
         } else if (resolved.model->isComposition(id)) {
@@ -149,7 +155,6 @@ QJsonObject stateJson(const Resolved &resolved)
         }
     }
     out.insert(QStringLiteral("selection"), selection);
-    Monitor *monitor = projectMonitor();
     out.insert(QStringLiteral("gui"), monitor != nullptr);
     out.insert(QStringLiteral("playing"), monitor != nullptr && monitor->isPlaying());
     if (monitor == nullptr) {
@@ -170,7 +175,7 @@ ToolResult monitorTool(const QJsonObject &args)
     const int duration = resolved.model->duration();
 
     if (action == QLatin1String("get")) {
-        QJsonObject out = stateJson(resolved);
+        QJsonObject out = stateJson(resolved, projectMonitor());
         out.insert(QStringLiteral("action"), action);
         return ToolResult::ok(out);
     }
@@ -189,12 +194,14 @@ ToolResult monitorTool(const QJsonObject &args)
                                          .arg(duration));
         }
         if (Monitor *monitor = projectMonitor()) {
-            if (MonitorProxy *proxy = monitor->getControllerProxy()) {
-                proxy->setPosition(frame);
+            if (MonitorProxy *proxy = monitor->getControllerProxy(); proxy != nullptr && monitor->position() != frame) {
+                // noAudioScrub=true: an MCP seek is navigation, not a
+                // human scrub; skip scrub_audio consumer work per seek.
+                proxy->setPositionAdvanced(frame, true);
             }
         }
         headlessPlayheads().insert(resolved.uuid, frame);
-        QJsonObject out = stateJson(resolved);
+        QJsonObject out = stateJson(resolved, projectMonitor());
         out.insert(QStringLiteral("action"), action);
         return ToolResult::ok(out);
     }
@@ -202,8 +209,13 @@ ToolResult monitorTool(const QJsonObject &args)
     if (action == QLatin1String("set_selection")) {
         const QJsonArray ids = args.value(QStringLiteral("clip_ids")).toArray();
         std::unordered_set<int> sessionIds;
+        std::unordered_set<QString> seen;
+        seen.reserve(ids.size());
         for (const QJsonValue &value : ids) {
             const QString id = value.toString().trimmed();
+            if (!seen.insert(id).second) {
+                continue; // duplicate: resolveId would rescan the timeline
+            }
             const auto resolvedId = resolveId(id);
             if (!resolvedId || (resolvedId->kind != QLatin1String("clip") && resolvedId->kind != QLatin1String("composition"))) {
                 return ToolResult::error(QStringLiteral("clip_id '%1' does not resolve to a timeline clip/composition in the open project "
@@ -217,7 +229,7 @@ ToolResult monitorTool(const QJsonObject &args)
             return ToolResult::error(QStringLiteral("The timeline refused that selection. Re-list clips with timeline_get and retry "
                                                     "with ids from the same sequence."));
         }
-        QJsonObject out = stateJson(resolved);
+        QJsonObject out = stateJson(resolved, projectMonitor());
         out.insert(QStringLiteral("action"), action);
         return ToolResult::ok(out);
     }
@@ -235,7 +247,7 @@ ToolResult monitorTool(const QJsonObject &args)
         } else {
             pCore->monitorManager()->slotPause();
         }
-        QJsonObject out = stateJson(resolved);
+        QJsonObject out = stateJson(resolved, projectMonitor());
         out.insert(QStringLiteral("action"), action);
         return ToolResult::ok(out);
     }

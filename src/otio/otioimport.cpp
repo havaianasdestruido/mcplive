@@ -28,6 +28,8 @@
 #include <QApplication>
 #include <QFileDialog>
 
+#include <algorithm>
+
 #include <opentimelineio/clip.h>
 #include <opentimelineio/externalReference.h>
 #include <opentimelineio/generatorReference.h>
@@ -78,7 +80,8 @@ void OtioImport::importFile(const QString &fileName, bool newDocument)
         }
         return;
     }
-    const double otioFps = importData->otioTimeline->duration().rate();
+    importData->timelineDuration = importData->otioTimeline->duration();
+    const double otioFps = importData->timelineDuration.rate();
 
     // Find the OTIO media references that will be added to the bin. This count
     // will be used to drive the progress dialog.
@@ -96,10 +99,10 @@ void OtioImport::importFile(const QString &fileName, bool newDocument)
                 QString color;
                 const auto &otioParameters = otioGeneratorReference->parameters();
                 auto i = otioParameters.find("kdenlive");
-                if (i != otioParameters.end() && i->second.has_value()) {
+                if (i != otioParameters.end() && i->second.type() == typeid(OTIO_NS::AnyDictionary)) {
                     auto j = std::any_cast<OTIO_NS::AnyDictionary>(i->second);
                     auto k = j.find("color");
-                    if (k != j.end() && k->second.has_value()) {
+                    if (k != j.end() && k->second.type() == typeid(std::string)) {
                         color = QString::fromStdString(std::any_cast<std::string>(k->second));
                     }
                 }
@@ -131,7 +134,11 @@ void OtioImport::importFile(const QString &fileName, bool newDocument)
         }
     }
     QSize videoSize(1920, 1080);
+    bool videoSizeFound = false;
     for (const auto &otioItem : importData->otioTimeline->tracks()->children()) {
+        if (videoSizeFound) {
+            break;
+        }
         if (auto otioTrack = OTIO_NS::dynamic_retainer_cast<OTIO_NS::Track>(otioItem)) {
             if (OTIO_NS::Track::Kind::video == otioTrack->kind()) {
                 for (const auto &otioClip : otioTrack->find_clips()) {
@@ -140,6 +147,7 @@ void OtioImport::importFile(const QString &fileName, bool newDocument)
                         QSize fileVideoSize = getVideoSize(file);
                         if (fileVideoSize.isValid()) {
                             videoSize = fileVideoSize;
+                            videoSizeFound = true;
                             break;
                         }
                     }
@@ -258,8 +266,9 @@ void OtioImport::importTimeline(const std::shared_ptr<OtioImportData> &importDat
     importData->timeline->updateDuration();
 
     // Import the OTIO markers as guides.
+    const double rate = importData->timelineDuration.rate(); // cached; duration() walks the timeline (a15)
     for (const auto &otioMarker : importData->otioTimeline->tracks()->markers()) {
-        const GenTime pos(otioMarker->marked_range().start_time().value(), importData->otioTimeline->duration().rate());
+        const GenTime pos(otioMarker->marked_range().start_time().rescaled_to(rate).round().value(), rate);
         importMarker(otioMarker, pos, importData->timeline->getGuideModel());
     }
 
@@ -275,13 +284,27 @@ void OtioImport::importTimeline(const std::shared_ptr<OtioImportData> &importDat
 void OtioImport::importTrack(const std::shared_ptr<OtioImportData> &importData, const OTIO_NS::SerializableObject::Retainer<OTIO_NS::Track> &otioTrack,
                              int trackId)
 {
-    // Import the clips and transitions.
+    // Import the clips and transitions. Track position comes from a
+    // cursor over the children: Clip::trimmed_range_in_parent() re-sums
+    // every preceding sibling, so calling it per clip made import
+    // O(clips^2) per track. A transition overlaps its neighbours, so it
+    // moves the cursor back by in+out offset (OTIO transitions have
+    // negative duration); gaps and clips advance it by their duration.
     int clipIdPrev = -1;
-    const OTIO_NS::RationalTime otioTimelineDuration = importData->otioTimeline->duration();
+    const OTIO_NS::RationalTime otioTimelineDuration = importData->timelineDuration;
     const auto otioChildren = otioTrack->children();
+    OTIO_NS::RationalTime cursor(0, otioTimelineDuration.rate());
     for (size_t i = 0; i < otioChildren.size(); ++i) {
+        if (const auto &otioTransition = OTIO_NS::dynamic_retainer_cast<OTIO_NS::Transition>(otioChildren[i])) {
+            cursor = cursor - otioTransition->in_offset().rescaled_to(otioTimelineDuration) -
+                     otioTransition->out_offset().rescaled_to(otioTimelineDuration);
+            continue;
+        }
+        const OTIO_NS::RationalTime childDuration = otioChildren[i]->duration().rescaled_to(otioTimelineDuration);
         if (const auto &otioClip = OTIO_NS::dynamic_retainer_cast<OTIO_NS::Clip>(otioChildren[i])) {
-            const int clipId = importClip(importData, otioClip, trackId);
+            const int position = cursor.round().value();
+            const int duration = childDuration.round().value();
+            const int clipId = importClip(importData, otioClip, trackId, position, duration);
 
             // Check if there is a transition before this clip, and convert
             // it to a mix.
@@ -298,17 +321,14 @@ void OtioImport::importTrack(const std::shared_ptr<OtioImportData> &importData, 
 
             clipIdPrev = clipId;
         }
+        cursor = cursor + childDuration;
     }
 }
 
-int OtioImport::importClip(const std::shared_ptr<OtioImportData> &importData, const OTIO_NS::SerializableObject::Retainer<OTIO_NS::Clip> &otioClip, int trackId)
+int OtioImport::importClip(const std::shared_ptr<OtioImportData> &importData, const OTIO_NS::SerializableObject::Retainer<OTIO_NS::Clip> &otioClip, int trackId,
+                           int position, int duration)
 {
-    const auto otioTrimmedRange = otioClip->trimmed_range_in_parent();
-    if (!otioTrimmedRange.has_value()) {
-        return -1;
-    }
-    const OTIO_NS::RationalTime otioTimelineDuration = importData->otioTimeline->duration();
-    const int duration = otioTrimmedRange.value().duration().rescaled_to(otioTimelineDuration).round().value();
+    const OTIO_NS::RationalTime otioTimelineDuration = importData->timelineDuration;
     if (duration <= 0) {
         return -1;
     }
@@ -334,7 +354,6 @@ int OtioImport::importClip(const std::shared_ptr<OtioImportData> &importData, co
     }
 
     // Insert the clip into the track.
-    const int position = otioTrimmedRange.value().start_time().rescaled_to(otioTimelineDuration).round().value();
     int clipId = -1;
     Fun undo = []() { return true; };
     Fun redo = []() { return true; };
@@ -391,8 +410,16 @@ QString OtioImport::resolveFile(const QString &file, const QFileInfo &timelineFi
 {
     // Check whether it is a URL or file name, and if it is
     // relative to the timeline file.
-    const QUrl url = QUrl::fromLocalFile(file);
-    QFileInfo out(url.isValid() ? url.toLocalFile() : file);
+    QFileInfo out(file);
+    if (file.startsWith(QLatin1String("file:"), Qt::CaseInsensitive)) {
+        const QString local = QUrl(file).toLocalFile();
+        if (!local.isEmpty()) {
+            out = QFileInfo(local);
+        }
+    } else {
+        // target_url is a URL: decode %20 etc. in plain paths too.
+        out = QFileInfo(QUrl::fromPercentEncoding(file.toUtf8()));
+    }
     if (out.isRelative()) {
         out = QFileInfo(timelineFile.path(), out.filePath());
     }
@@ -412,10 +439,11 @@ OtioImport::getOrderedOtioTracksForTimelineInsertion(const OTIO_NS::Serializable
             if (OTIO_NS::Track::Kind::audio == otioTrack->kind()) {
                 audioTracks.push_back(otioTrack);
             } else {
-                videoTracks.insert(videoTracks.begin(), otioTrack);
+                videoTracks.push_back(otioTrack);
             }
         }
     }
+    std::reverse(videoTracks.begin(), videoTracks.end());
     videoTracks.insert(videoTracks.end(), audioTracks.begin(), audioTracks.end());
     return videoTracks;
 }

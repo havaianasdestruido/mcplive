@@ -7,6 +7,7 @@
 
 #include "../protocol/protocol.h"
 
+#include <QDateTime>
 #include <QHostAddress>
 #include <QJsonDocument>
 #include <QJsonValue>
@@ -35,6 +36,10 @@ const int kResponseTimeoutMs = 300 * 1000;
 // session is evicted (its next request gets the spec's 404 and it
 // re-initializes).
 const int kMaxSessions = 64;
+// A loopback endpoint is reachable by every local process and (blindly)
+// by web pages, with no rate limiting: a short human-chosen token is
+// brute-forceable. 32 chars minimum; generateToken() yields 64 hex.
+const int kMinTokenLength = 32;
 
 // Revisions this server speaks, both eras. An MCP-Protocol-Version header
 // naming anything else is refused with 400 instead of being silently
@@ -72,7 +77,8 @@ bool isValidExtraHeader(const QByteArray &name, const QByteArray &value)
     // version.
     const QByteArray lower = name.toLower();
     return lower != "content-length" && lower != "content-type" && lower != "connection"
-        && lower != "cache-control" && lower != "mcp-session-id" && lower != "mcp-protocol-version";
+        && lower != "cache-control" && lower != "mcp-session-id" && lower != "mcp-protocol-version"
+        && !lower.startsWith("access-control-");
 }
 
 bool isLoopbackName(const QByteArray &host)
@@ -84,7 +90,7 @@ bool isLoopbackName(const QByteArray &host)
 // Host must be a loopback name with an optional numeric port. Anything else
 // (a DNS name that resolved to 127.0.0.1, userinfo, whitespace) is the
 // DNS-rebinding shape this check exists to refuse.
-bool isValidHostHeader(const QByteArray &value)
+bool isValidHostHeader(const QByteArray &value, quint16 expectedPort)
 {
     const QByteArray host = value.trimmed();
     if (host.isEmpty() || host.contains(' ') || host.contains('@') || host.contains('/')) {
@@ -117,7 +123,9 @@ bool isValidHostHeader(const QByteArray &value)
     if (!port.isEmpty()) {
         bool ok = false;
         const int parsed = port.toInt(&ok);
-        if (!ok || parsed < 1 || parsed > 65535) {
+        // A Host port naming some other local service means the request
+        // was aimed (or forwarded) elsewhere; only our own port is ours.
+        if (!ok || parsed != expectedPort) {
             return false;
         }
     }
@@ -133,8 +141,20 @@ bool isValidOriginHeader(const QByteArray &value)
     if (origin.isEmpty() || origin == "null") {
         return false;
     }
+    // The validated origin is reflected verbatim into CORS response
+    // headers; refuse controls/quotes outright instead of relying on
+    // QUrl alone to reject every header-splitting shape.
+    for (const char c : origin) {
+        const unsigned char u = static_cast<unsigned char>(c);
+        if (u <= 0x20 || u == 0x7f || c == '"' || c == '\\' || c == '<' || c == '>') {
+            return false;
+        }
+    }
     const QUrl url(QString::fromUtf8(origin));
-    if (!url.isValid() || !url.userName().isEmpty() || !url.password().isEmpty()) {
+    // Browsers send a bare scheme://host[:port]: no userinfo, path,
+    // query or fragment. Anything richer is hand-crafted; refuse it.
+    if (!url.isValid() || !url.userName().isEmpty() || !url.password().isEmpty() || !url.path().isEmpty()
+        || url.hasQuery() || url.hasFragment() || url.port() == 0) {
         return false;
     }
     const QString scheme = url.scheme().toLower();
@@ -156,6 +176,32 @@ bool constantTimeEquals(const QByteArray &a, const QByteArray &b)
         diff = static_cast<unsigned char>(diff | (ca ^ cb));
     }
     return diff == 0;
+}
+
+// CORS for a validated loopback Origin only. This does not weaken the
+// bearer-token gate (a preflight carries no credentials and grants
+// nothing by itself); it only lets a browser MCP client on a loopback
+// origin read responses and send Authorization/Content-Type at all.
+// Access-Control-Allow-Private-Network answers Chrome's Private
+// Network Access preflight for localhost -> 127.0.0.1 requests.
+QByteArray corsHeaders(const QByteArray &origin, bool preflight, bool privateNetworkRequested = false)
+{
+    if (origin.isEmpty()) {
+        return QByteArray();
+    }
+    QByteArray headers = "Access-Control-Allow-Origin: " + origin + "\r\nVary: Origin\r\n";
+    if (preflight) {
+        headers += "Access-Control-Allow-Methods: POST, DELETE\r\n"
+                   "Access-Control-Allow-Headers: Authorization, Content-Type, MCP-Protocol-Version, "
+                   "Mcp-Session-Id, Mcp-Method, Mcp-Name\r\n"
+                   "Access-Control-Max-Age: 600\r\n";
+        if (privateNetworkRequested) {
+            headers += "Access-Control-Allow-Private-Network: true\r\n";
+        }
+    } else {
+        headers += "Access-Control-Expose-Headers: Mcp-Session-Id, MCP-Protocol-Version\r\n";
+    }
+    return headers;
 }
 
 bool acceptsJson(const QByteArray &accept)
@@ -180,8 +226,10 @@ namespace Mcp {
 HttpTransport::HttpTransport(QObject *parent)
     : QObject(parent)
     , m_server(new QTcpServer(this))
+    , m_server6(new QTcpServer(this))
 {
-    connect(m_server, &QTcpServer::newConnection, this, &HttpTransport::onNewConnection);
+    connect(m_server, &QTcpServer::newConnection, this, [this]() { onNewConnection(m_server); });
+    connect(m_server6, &QTcpServer::newConnection, this, [this]() { onNewConnection(m_server6); });
 }
 
 HttpTransport::~HttpTransport()
@@ -189,29 +237,97 @@ HttpTransport::~HttpTransport()
     close();
 }
 
+namespace {
+// Actionable bind-failure text. The common Windows/macOS causes are
+// not interchangeable: a squatted fixed port (another process would
+// receive clients' bearer tokens), a Windows excluded port range
+// (Hyper-V/WSL/Docker reserve blocks; bind fails with access denied
+// although nothing listens), and a privileged port on macOS.
+QString bindError(QTcpServer *server, const QString &address, quint16 port)
+{
+    QString message = QStringLiteral("listen on %1:%2 failed: %3").arg(address).arg(port).arg(server->errorString());
+    if (server->serverError() == QAbstractSocket::AddressInUseError) {
+        message += QStringLiteral(" (port already in use; pick another port or an ephemeral one, "
+                                   "and do not point clients at the process holding it)");
+    } else if (server->serverError() == QAbstractSocket::SocketAccessError) {
+#if defined(Q_OS_WIN)
+        message += QStringLiteral(" (access denied: the port may fall in a Windows excluded range, see "
+                                   "`netsh interface ipv4 show excludedportrange protocol=tcp`; pick another port)");
+#elif defined(Q_OS_MACOS)
+        message += QStringLiteral(" (access denied: ports below 1024 need privileges on macOS; pick a port >= 1024)");
+#else
+        message += QStringLiteral(" (access denied; pick another port)");
+#endif
+    }
+    return message;
+}
+} // namespace
+
 bool HttpTransport::listen(quint16 port, const QString &bearerToken)
 {
+    m_listenError.clear();
     if (m_server->isListening()) {
-        qWarning("Mcp::HttpTransport: already listening on port %d", m_server->serverPort());
+        m_listenError = QStringLiteral("already listening on port %1").arg(m_server->serverPort());
+        qWarning("Mcp::HttpTransport: %s", qPrintable(m_listenError));
         return false;
     }
-    if (bearerToken.isEmpty()) {
-        qWarning("Mcp::HttpTransport: refusing to listen without a bearer token");
+    {
+        // Length alone is not entropy: "aaaa...a" (32+) used to pass.
+        // Require some alphabet spread; generateToken() yields 64 hex.
+        bool seen[256] = {};
+        int distinct = 0;
+        for (const char c : bearerToken.toUtf8()) {
+            if (!seen[static_cast<unsigned char>(c)]) {
+                seen[static_cast<unsigned char>(c)] = true;
+                ++distinct;
+            }
+        }
+        if (distinct < 8) {
+            m_listenError = QStringLiteral("refusing to listen with a low-entropy bearer token (fewer than 8 distinct characters); generate a random one");
+            qWarning("Mcp::HttpTransport: %s", qPrintable(m_listenError));
+            return false;
+        }
+    }
+    if (bearerToken.size() < kMinTokenLength) {
+        m_listenError = QStringLiteral("refusing to listen with a bearer token shorter than %1 characters").arg(kMinTokenLength);
+        qWarning("Mcp::HttpTransport: %s", qPrintable(m_listenError));
         return false;
     }
     // Loopback only, by construction: there is no parameter to bind wider.
     if (!m_server->listen(QHostAddress::LocalHost, port)) {
-        qWarning("Mcp::HttpTransport: listen on 127.0.0.1:%d failed: %s", port, qPrintable(m_server->errorString()));
+        m_listenError = bindError(m_server, QStringLiteral("127.0.0.1"), port);
+        qWarning("Mcp::HttpTransport: %s", qPrintable(m_listenError));
         return false;
+    }
+    // Same port on [::1]: `localhost` resolves to ::1 first on typical
+    // Windows/macOS setups and some clients never fall back to IPv4.
+    // If another process holds [::1]:port, fail outright instead of
+    // letting localhost clients hand it the bearer token; if IPv6
+    // loopback is simply unavailable, IPv4-only is still correct.
+    if (!m_server6->listen(QHostAddress::LocalHostIPv6, m_server->serverPort())) {
+        if (m_server6->serverError() == QAbstractSocket::AddressInUseError) {
+            m_listenError = bindError(m_server6, QStringLiteral("[::1]"), m_server->serverPort());
+            qWarning("Mcp::HttpTransport: %s", qPrintable(m_listenError));
+            m_server->close();
+            return false;
+        }
+        qWarning("Mcp::HttpTransport: no IPv6 loopback (%s); serving 127.0.0.1 only",
+                 qPrintable(m_server6->errorString()));
     }
     m_bearerToken = bearerToken.toUtf8();
     m_sessions.clear();
     return true;
 }
 
+QString HttpTransport::listenError() const
+{
+    return m_listenError;
+}
+
 void HttpTransport::close()
 {
     m_server->close();
+    m_server6->close();
     const QList<QTcpSocket *> sockets = m_connections.keys();
     for (QTcpSocket *socket : sockets) {
         dropConnection(socket);
@@ -226,17 +342,32 @@ quint16 HttpTransport::serverPort() const
     return m_server->isListening() ? m_server->serverPort() : 0;
 }
 
-void HttpTransport::onNewConnection()
+void HttpTransport::onNewConnection(QTcpServer *server)
 {
-    while (m_server->hasPendingConnections()) {
-        QTcpSocket *socket = m_server->nextPendingConnection();
+    while (server->hasPendingConnections()) {
+        QTcpSocket *socket = server->nextPendingConnection();
         if (!socket) {
+            continue;
+        }
+        // Bound Qt's internal read buffer: without this, one burst
+        // from an unauthenticated peer is buffered whole by readAll()
+        // before the header/body caps in processBuffer() ever run.
+        socket->setReadBufferSize(kMaxHeaderBytes + kMaxBodyBytes);
+        // Defense in depth behind the loopback bind (port-forwarding
+        // and mirrored-networking setups can present odd peers).
+        if (!socket->peerAddress().isLoopback()) {
+            qWarning("Mcp::HttpTransport: refused non-loopback peer %s", qPrintable(socket->peerAddress().toString()));
+            socket->abort();
+            socket->deleteLater();
             continue;
         }
         if (m_connections.size() >= kMaxConnections) {
             sendError(socket, 503, "Service Unavailable", "too many concurrent connections");
             continue;
         }
+        // Bound Qt's internal buffer: readAll() otherwise returns
+        // however much a flooding peer managed to queue.
+        socket->setReadBufferSize(kMaxHeaderBytes + kMaxBodyBytes + 64 * 1024);
         Connection &connection = m_connections[socket];
         connection.timer = new QTimer(socket);
         connection.timer->setSingleShot(true);
@@ -321,12 +452,29 @@ bool HttpTransport::processBuffer(QTcpSocket *socket, Connection &connection)
             return true;
         }
         for (int i = 1; i < lines.size(); ++i) {
-            const QByteArray line = lines.at(i).trimmed();
+            // Check obs-fold on the RAW line: trimmed() first would
+            // remove the leading whitespace this check looks for.
+            const QByteArray rawLine = lines.at(i);
+            if (!rawLine.isEmpty() && (rawLine.at(0) == ' ' || rawLine.at(0) == '\t')) {
+                sendError(socket, 400, "Bad Request", "malformed header line");
+                return true;
+            }
+            const QByteArray line = rawLine.trimmed();
             if (line.isEmpty()) {
                 continue;
             }
+            // No controls (CR above all) anywhere in a header line:
+            // values are later reflected (Origin) or compared (token).
+            bool hasControl = false;
+            for (const char c : line) {
+                const unsigned char u = static_cast<unsigned char>(c);
+                if ((u < 0x20 && c != '\t') || u == 0x7f) {
+                    hasControl = true;
+                    break;
+                }
+            }
             const int colon = line.indexOf(':');
-            if (colon <= 0 || line.at(0) == ' ' || line.at(0) == '\t') {
+            if (hasControl || colon <= 0) {
                 sendError(socket, 400, "Bad Request", "malformed header line");
                 return true;
             }
@@ -374,6 +522,16 @@ bool HttpTransport::processBuffer(QTcpSocket *socket, Connection &connection)
     QJsonParseError parseError;
     const QJsonDocument document = QJsonDocument::fromJson(body, &parseError);
     if (parseError.error != QJsonParseError::NoError) {
+        // A bare JSON scalar is valid JSON but not a request object:
+        // -32600, matching the stdio transport (QJsonDocument only
+        // parses objects/arrays at top level).
+        QJsonParseError scalarError;
+        QJsonDocument::fromJson(QByteArray("[") + body + QByteArray("]"), &scalarError);
+        if (scalarError.error == QJsonParseError::NoError) {
+            sendJsonRpcError(socket, 400, -32600,
+                             "Invalid Request: expected a single JSON-RPC object");
+            return true;
+        }
         sendJsonRpcError(socket, 400, -32700, "Parse error: " + parseError.errorString().toUtf8());
         return true;
     }
@@ -444,8 +602,7 @@ bool HttpTransport::processBuffer(QTcpSocket *socket, Connection &connection)
         // error carries the supported list and echoes the request id.
         const QString declaredVersion = !metaVersion.isEmpty() ? metaVersion
                                                                : QString::fromUtf8(headerVersion);
-        if (!declaredVersion.isEmpty()
-            && !Protocol::supportedProtocolVersions().contains(declaredVersion)) {
+        if (!declaredVersion.isEmpty() && !Protocol::isSupportedProtocolVersion(declaredVersion)) {
             sendJsonRpcError(socket, 400, Protocol::ErrorUnsupportedProtocolVersion,
                              QStringLiteral("Unsupported protocol version: %1").arg(declaredVersion), echoId,
                              Protocol::unsupportedVersionData(declaredVersion));
@@ -480,6 +637,7 @@ bool HttpTransport::processBuffer(QTcpSocket *socket, Connection &connection)
     pending.socket = socket;
     pending.protocolVersion = isSupportedProtocolVersion(headerVersion) ? headerVersion : QByteArray();
     pending.modern = modernIndicated;
+    pending.corsOrigin = connection.corsOrigin;
     if (message.value(QStringLiteral("method")).toString() == QStringLiteral("initialize")) {
         // Mint a session for this initialize. It is only announced (and
         // kept) if the integrator answers with a result, not an error:
@@ -521,14 +679,38 @@ bool HttpTransport::validateHeaders(QTcpSocket *socket, Connection &connection)
 {
     const QHash<QByteArray, QByteArray> &headers = connection.headers;
 
-    if (!isValidHostHeader(headers.value("host"))) {
+    if (!isValidHostHeader(headers.value("host"), serverPort())) {
         qWarning("Mcp::HttpTransport: refused request with non-loopback Host header");
         sendError(socket, 403, "Forbidden", "Host header is not a loopback name");
         return false;
     }
-    if (headers.contains("origin") && !isValidOriginHeader(headers.value("origin"))) {
-        qWarning("Mcp::HttpTransport: refused request with non-loopback Origin header");
-        sendError(socket, 403, "Forbidden", "Origin header is not a loopback origin");
+    if (headers.contains("origin")) {
+        if (!isValidOriginHeader(headers.value("origin"))) {
+            qWarning("Mcp::HttpTransport: refused request with non-loopback Origin header");
+            sendError(socket, 403, "Forbidden", "Origin header is not a loopback origin");
+            return false;
+        }
+        connection.corsOrigin = headers.value("origin").trimmed();
+    }
+
+    const QByteArray path = connection.target.split('?').first();
+    if (path != "/mcp" && path != "/") {
+        sendError(socket, 404, "Not Found", "the MCP endpoint is /mcp");
+        return false;
+    }
+
+    // CORS preflight from a validated loopback origin: answered before
+    // authentication because browsers never attach credentials to it.
+    // It grants nothing; the actual POST still needs the bearer token.
+    if (connection.method == "OPTIONS" && !connection.corsOrigin.isEmpty()) {
+        const QByteArray requested = headers.value("access-control-request-method").trimmed().toUpper();
+        if (requested != "POST" && requested != "DELETE") {
+            sendError(socket, 405, "Method Not Allowed", "only POST (and DELETE to end a session) is supported on this endpoint",
+                      "Allow: POST, DELETE\r\n");
+            return false;
+        }
+        const bool privateNetwork = headers.value("access-control-request-private-network").trimmed().toLower() == "true";
+        writeResponse(socket, 204, "No Content", QByteArray(), corsHeaders(connection.corsOrigin, true, privateNetwork));
         return false;
     }
 
@@ -537,6 +719,26 @@ bool HttpTransport::validateHeaders(QTcpSocket *socket, Connection &connection)
     const bool bearer = space > 0 && authorization.left(space).toLower() == "bearer";
     const QByteArray token = bearer ? authorization.mid(space + 1).trimmed() : QByteArray();
     if (!bearer || token.contains(' ') || !constantTimeEquals(token, m_bearerToken)) {
+        // Online guessing was unbounded and silent (200 failures in
+        // 0.02s in audit testing, no log line). Count failures in a
+        // rolling minute, log the first and every 50th, and answer
+        // 429 past the cap; a valid token is never throttled.
+        static int failures = 0;
+        static qint64 windowStartMs = 0;
+        const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+        if (nowMs - windowStartMs > 60000) {
+            windowStartMs = nowMs;
+            failures = 0;
+        }
+        ++failures;
+        if (failures == 1 || failures % 50 == 0) {
+            qWarning("Mcp::HttpTransport: rejected request with invalid bearer token (%d failure(s) in the last minute)", failures);
+        }
+        if (failures > 60) {
+            sendError(socket, 429, "Too Many Requests", "too many invalid bearer token attempts; retry later",
+                      "Retry-After: 60\r\n");
+            return false;
+        }
         sendError(socket, 401, "Unauthorized", "a valid bearer token is required",
                   "WWW-Authenticate: Bearer realm=\"mcplive-mcp\"\r\n");
         return false;
@@ -546,12 +748,6 @@ bool HttpTransport::validateHeaders(QTcpSocket *socket, Connection &connection)
     // body is parsed: the modern revision wants a JSON-RPC error that
     // echoes the request id (and header/body mismatch is -32020, not a
     // plain 400), which header-only validation cannot produce.
-
-    const QByteArray path = connection.target.split('?').first();
-    if (path != "/mcp" && path != "/") {
-        sendError(socket, 404, "Not Found", "the MCP endpoint is /mcp");
-        return false;
-    }
 
     if (connection.method == "DELETE") {
         // Legacy session termination. Answered here, never dispatched:
@@ -633,7 +829,7 @@ void HttpTransport::sendResponse(quint64 requestId, const QJsonObject &message,
     // announced only on a successful initialize result; on a JSON-RPC
     // error (or an empty/notification answer) the session is discarded
     // silently so a failed handshake leaves nothing behind.
-    QByteArray owned;
+    QByteArray owned = corsHeaders(pending.corsOrigin, false);
     QList<QByteArray> ownedNames;
     if (!pending.newSessionId.isEmpty()) {
         if (!message.isEmpty() && !message.contains(QStringLiteral("error"))) {
@@ -730,10 +926,24 @@ void HttpTransport::writeResponse(QTcpSocket *socket, int status, const QByteArr
     }
     response += "Content-Length: " + QByteArray::number(body.size()) + "\r\n";
     response += "Cache-Control: no-store\r\n";
+    // Error responses to a validated loopback Origin carry CORS too,
+    // so a browser client can read the 401/403 instead of a generic
+    // network failure. Preflight responses already carry their own.
+    if (!extraHeaders.toLower().contains("access-control-allow-origin")) {
+        const auto it = m_connections.constFind(socket);
+        if (it != m_connections.constEnd()) {
+            response += corsHeaders(it.value().corsOrigin, false);
+        }
+    }
     response += extraHeaders;
     response += "Connection: close\r\n\r\n";
-    response += body;
+    // Write header and body separately: appending body copied the whole
+    // payload (multi-MB for image results) into a second buffer before
+    // QTcpSocket copied it again into its own.
     socket->write(response);
+    if (!body.isEmpty()) {
+        socket->write(body);
+    }
     socket->flush();
     dropConnection(socket);
 }

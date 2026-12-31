@@ -9,12 +9,16 @@
 #include "definitions.h"
 #include "doc/docundostack.hpp"
 #include "effects/effectsrepository.hpp"
+#include "profiles/profilerepository.hpp"
+#include "mcp/permissions.h"
 #include "mcp/tools/toolregistry.h"
 #include "mcp/transaction.h"
 #include "renderpresets/renderpresetmodel.hpp"
 #include "renderpresets/renderpresetrepository.hpp"
 
+#include <QDateTime>
 #include <QFileInfo>
+#include <QHash>
 #include <QJsonArray>
 #include <QMap>
 #include <QPair>
@@ -26,6 +30,7 @@
 #include <mlt++/MltProducer.h>
 
 #include <algorithm>
+#include <cstdio>
 #include <memory>
 #include <utility>
 
@@ -57,9 +62,11 @@ QJsonObject objectSchema(const QJsonObject &properties, const QJsonArray &requir
     return schema;
 }
 
-QJsonObject stringProp(const QString &description)
+QJsonObject stringProp(const QString &description, int maxLength = 512)
 {
-    return QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}, {QStringLiteral("description"), description}};
+    return QJsonObject{{QStringLiteral("type"), QStringLiteral("string")},
+                       {QStringLiteral("description"), description},
+                       {QStringLiteral("maxLength"), maxLength}};
 }
 
 QJsonObject enumProp(const QStringList &values, const QString &description)
@@ -84,6 +91,7 @@ QJsonObject limitProp()
 QJsonObject cursorProp()
 {
     return QJsonObject{{QStringLiteral("type"), QStringLiteral("string")},
+                       {QStringLiteral("maxLength"), 64},
                        {QStringLiteral("description"),
                         QStringLiteral("Opaque pagination cursor from a previous response's nextCursor; omit for the first page.")}};
 }
@@ -98,9 +106,17 @@ int limitFrom(const QJsonObject &args)
 // into the (stable, sorted) result list. Returns -1 on a malformed cursor.
 int offsetFrom(const QJsonObject &args)
 {
-    const QString cursor = args.value(QStringLiteral("cursor")).toString();
+    const QString cursor = args.value(QStringLiteral("cursor")).toString().trimmed();
     if (cursor.isEmpty()) {
         return 0;
+    }
+    if (cursor.size() > 10) {
+        return -1;
+    }
+    for (const QChar c : cursor) {
+        if (!c.isDigit()) {
+            return -1; // strict: toInt alone accepts "+5"/" 5"
+        }
     }
     bool ok = false;
     const int offset = cursor.toInt(&ok);
@@ -116,16 +132,16 @@ ToolResult badCursor()
                                             "or omit cursor for the first page."));
 }
 
-// Slice [offset, offset+limit) out of `all`, appending pagination fields.
-QJsonObject paginate(const QJsonArray &all, int offset, int limit, const QString &itemsKey)
+// Page object from an already-windowed array plus the exact match total.
+// Callers count every match but serialize only [offset, offset+limit):
+// building JSON for the whole catalog/history and discarding the rest
+// was the dominant per-call cost. offset is clamped before any addition
+// (a client cursor near INT_MAX must not overflow offset + limit).
+QJsonObject makePage(const QJsonArray &pageItems, int total, int offset, int limit, const QString &itemsKey)
 {
-    QJsonArray page;
-    const int total = int(all.size());
-    const int end = std::min(total, offset + limit);
-    for (int i = offset; i < end; ++i) {
-        page.append(all.at(i));
-    }
-    QJsonObject out{{itemsKey, page}, {QStringLiteral("total"), total}, {QStringLiteral("offset"), offset}};
+    const int begin = std::min(offset, total);
+    const int end = std::min(begin + limit, total);
+    QJsonObject out{{itemsKey, pageItems}, {QStringLiteral("total"), total}, {QStringLiteral("offset"), offset}};
     if (end < total) {
         out.insert(QStringLiteral("nextCursor"), QString::number(end));
     }
@@ -198,6 +214,14 @@ ToolResult mediaProbe(const QJsonObject &args)
     if (path.isEmpty()) {
         return ToolResult::error(QStringLiteral("media_probe needs a non-empty \"path\" to a media file on disk."));
     }
+    // Read tools do not pass through runMutation, so without this gate
+    // media_probe ignored MCPLIVE_MCP_ROOTS entirely: any local file
+    // could be probed (canonical path, symlink target, size, streams)
+    // even in read-only/restricted-root sessions.
+    ToolResult permissionError;
+    if (!checkPermission(QStringLiteral("media_probe"), args, permissionError)) {
+        return permissionError;
+    }
     const QFileInfo info(path);
     if (!info.exists()) {
         return ToolResult::error(QStringLiteral("File does not exist: %1. Pass an absolute path to an existing media file.").arg(path));
@@ -212,12 +236,39 @@ ToolResult mediaProbe(const QJsonObject &args)
         return ToolResult::error(QStringLiteral("Editor core is not initialized yet; retry once the project has finished loading."));
     }
 
+    // Probing is an avformat open + stream-info scan on the main
+    // thread, and agents routinely probe the same file repeatedly
+    // (probe -> import -> probe again to verify). Cache the result
+    // keyed by canonical path + size + mtime + project fps (the fps is
+    // part of the key because durationFrames is expressed in project
+    // frames); a replaced file misses and is re-probed. The per-call
+    // path/symlink fields are refreshed on a hit, since the same
+    // canonical file can be reached through different aliases.
+    // Dispatch is serial on the main thread, so no locking is needed.
+    const QString canonical = info.canonicalFilePath();
+    const std::pair<int, int> projectFps = pCore->getProjectFpsInfo();
+    const QString cacheKey = (canonical.isEmpty() ? info.absoluteFilePath() : canonical) + QLatin1Char('|') +
+                             QString::number(info.size()) + QLatin1Char('|') +
+                             QString::number(info.lastModified().toMSecsSinceEpoch()) + QLatin1Char('|') +
+                             QString::number(projectFps.first) + QLatin1Char('/') + QString::number(projectFps.second);
+    static QHash<QString, QJsonObject> probeCache;
+    if (const auto found = probeCache.constFind(cacheKey); found != probeCache.constEnd()) {
+        QJsonObject out = found.value();
+        out.insert(QStringLiteral("path"), info.absoluteFilePath());
+        out.insert(QStringLiteral("isSymlink"), info.isSymLink());
+        if (info.isSymLink()) {
+            out.insert(QStringLiteral("symlinkTarget"), info.symLinkTarget());
+        } else {
+            out.remove(QStringLiteral("symlinkTarget"));
+        }
+        return ToolResult::ok(out);
+    }
+
     // Same probe path the bin uses when loading a clip (jobs/cliploadtask.cpp):
     // build a throwaway MLT producer for the file, probe() it when the
     // avformat service picked it up, then read the meta.media.* properties
     // MLT/FFmpeg filled in. The producer is local and discarded; nothing in
     // the project is touched.
-    const QString canonical = info.canonicalFilePath();
     const QString probePath = canonical.isEmpty() ? info.absoluteFilePath() : canonical;
     std::unique_ptr<Mlt::Producer> producer(new Mlt::Producer(pCore->getProjectProfile(), nullptr, probePath.toUtf8().constData()));
     if (!producer->is_valid()) {
@@ -235,27 +286,29 @@ ToolResult mediaProbe(const QJsonObject &args)
     const int height = producer->get_int("meta.media.height");
     const int fpsNum = producer->get_int("meta.media.frame_rate_num");
     const int fpsDen = producer->get_int("meta.media.frame_rate_den");
-    const std::pair<int, int> projectFps = pCore->getProjectFpsInfo();
-
     QJsonArray streams;
     const int streamCount = std::min(99, producer->get_int("meta.media.nb_streams"));
     for (int i = 0; i < streamCount; ++i) {
-        const QString prefix = QStringLiteral("meta.media.%1.").arg(i);
-        const auto prop = [&producer, &prefix](const char *suffix) {
-            return QString::fromUtf8(producer->get((prefix + QLatin1String(suffix)).toLatin1().constData()));
+        // Reused key buffer: no QString + QByteArray allocation per property.
+        char key[64];
+        const auto prop = [&producer, &key, i](const char *suffix) {
+            std::snprintf(key, sizeof(key), "meta.media.%d.%s", i, suffix);
+            return QString::fromUtf8(producer->get(key));
         };
-        const auto propInt = [&producer, &prefix](const char *suffix) {
-            return producer->get_int((prefix + QLatin1String(suffix)).toLatin1().constData());
+        const auto propInt = [&producer, &key, i](const char *suffix) {
+            std::snprintf(key, sizeof(key), "meta.media.%d.%s", i, suffix);
+            return producer->get_int(key);
         };
+        const QString streamType = prop("stream.type");
         QJsonObject stream{{QStringLiteral("index"), i},
-                           {QStringLiteral("type"), prop("stream.type")},
+                           {QStringLiteral("type"), streamType},
                            {QStringLiteral("codec"), prop("codec.name")}};
-        if (stream.value(QStringLiteral("type")).toString() == QLatin1String("audio")) {
+        if (streamType == QLatin1String("audio")) {
             stream.insert(QStringLiteral("channels"), propInt("codec.channels"));
             stream.insert(QStringLiteral("sampleRate"), propInt("codec.sample_rate"));
             stream.insert(QStringLiteral("sampleFormat"), prop("codec.sample_fmt"));
         }
-        if (stream.value(QStringLiteral("type")).toString() == QLatin1String("video")) {
+        if (streamType == QLatin1String("video")) {
             stream.insert(QStringLiteral("pixelFormat"), prop("codec.pix_fmt"));
             const QString frameRate = prop("stream.frame_rate");
             if (!frameRate.isEmpty()) {
@@ -299,21 +352,50 @@ ToolResult mediaProbe(const QJsonObject &args)
     if (fpsNum > 0 && fpsDen > 0) {
         out.insert(QStringLiteral("fps"), QJsonObject{{QStringLiteral("num"), fpsNum}, {QStringLiteral("den"), fpsDen}});
     }
+    if (videoIndex > -1) {
+        const int colorSpace = producer->get_int("meta.media.colorspace");
+        out.insert(QStringLiteral("colorSpace"), colorSpace);
+        out.insert(QStringLiteral("colorSpaceName"), ProfileRepository::getColorspaceDescription(colorSpace));
+        const QString colorRange = QString::fromUtf8(producer->get("meta.media.color_range"));
+        out.insert(QStringLiteral("colorRange"), colorRange);
+        // Same full-range detection as ClipController::isFullRange()
+        // (mltcontroller/clipcontroller.cpp): explicit tag, or a pixel
+        // format that is full-range by construction (yuvj*/rgb/gbr).
+        bool fullRange = colorRange == QLatin1String("full");
+        for (const QJsonValue &streamValue : std::as_const(streams)) {
+            const QString pixFmt = streamValue.toObject().value(QStringLiteral("pixelFormat")).toString();
+            if (pixFmt.startsWith(QLatin1String("yuvj")) || pixFmt.contains(QLatin1String("gbr")) || pixFmt.contains(QLatin1String("rgb"))) {
+                fullRange = true;
+            }
+        }
+        out.insert(QStringLiteral("fullRange"), fullRange);
+    }
+    if (probeCache.size() >= 64) {
+        probeCache.clear();
+    }
+    probeCache.insert(cacheKey, out);
     return ToolResult::ok(out);
 }
 
 // ----------------------------------------------------------- effects_catalog
 
-QJsonObject effectSummary(const QString &id)
+// name/type are passed in when the caller already fetched them (the list
+// loop has both): re-querying the repository per effect was pure waste.
+QJsonObject effectSummary(const QString &id, const QString &name, AssetListType::AssetType type)
 {
     auto &repo = EffectsRepository::get();
-    const AssetListType::AssetType type = repo->getType(id);
     return QJsonObject{{QStringLiteral("id"), id},
-                       {QStringLiteral("name"), repo->getName(id)},
+                       {QStringLiteral("name"), name},
                        {QStringLiteral("category"), assetTypeName(type)},
                        {QStringLiteral("isAudio"), repo->isAudioEffect(id)},
                        {QStringLiteral("isText"), repo->isTextEffect(id)},
                        {QStringLiteral("isGroup"), repo->isGroup(id)}};
+}
+
+QJsonObject effectSummary(const QString &id)
+{
+    auto &repo = EffectsRepository::get();
+    return effectSummary(id, repo->getName(id), repo->getType(id));
 }
 
 ToolResult effectsCatalog(const QJsonObject &args)
@@ -356,25 +438,36 @@ ToolResult effectsCatalog(const QJsonObject &args)
     }
     const QString query = args.value(QStringLiteral("query")).toString();
     const QString category = args.value(QStringLiteral("category")).toString();
+    const int limit = limitFrom(args);
 
-    QJsonArray all;
+    QJsonArray pageItems;
+    int total = 0;
     for (const auto &entry : repo->getNames()) {
         const QString &id = entry.first;
         const QString &name = entry.second;
         if (!query.isEmpty() && !name.contains(query, Qt::CaseInsensitive) && !id.contains(query, Qt::CaseInsensitive)) {
             continue;
         }
-        const AssetListType::AssetType type = repo->getType(id);
+        AssetListType::AssetType type = AssetListType::Hidden;
+        bool haveType = false;
         if (!category.isEmpty()) {
+            type = repo->getType(id);
+            haveType = true;
             const bool matches = category == assetTypeName(type) || (category == QLatin1String("audio") && isAudioType(type)) ||
                                  (category == QLatin1String("video") && !isAudioType(type));
             if (!matches) {
                 continue;
             }
         }
-        all.append(effectSummary(id));
+        if (total >= offset && total - offset < limit) {
+            if (!haveType) {
+                type = repo->getType(id);
+            }
+            pageItems.append(effectSummary(id, name, type));
+        }
+        ++total;
     }
-    return ToolResult::ok(paginate(all, offset, limitFrom(args), QStringLiteral("effects")));
+    return ToolResult::ok(makePage(pageItems, total, offset, limit, QStringLiteral("effects")));
 }
 
 // --------------------------------------------------------------------- render
@@ -395,8 +488,10 @@ ToolResult renderPresets(const QJsonObject &args)
     }
     const QString query = args.value(QStringLiteral("query")).toString();
     const QString category = args.value(QStringLiteral("category")).toString();
+    const int limit = limitFrom(args);
 
-    QJsonArray all;
+    QJsonArray pageItems;
+    int total = 0;
     for (const QString &name : repo->getAllPresets()) {
         if (!query.isEmpty() && !name.contains(query, Qt::CaseInsensitive)) {
             continue;
@@ -411,27 +506,32 @@ ToolResult renderPresets(const QJsonObject &args)
         if (!category.isEmpty() && model->groupId() != category) {
             continue;
         }
-        QJsonObject preset{{QStringLiteral("name"), model->name()},
-                           {QStringLiteral("category"), model->groupId()},
-                           {QStringLiteral("extension"), model->extension()},
-                           {QStringLiteral("renderer"), model->renderer()},
-                           {QStringLiteral("editable"), model->editable()},
-                           {QStringLiteral("isManual"), model->isManual()},
-                           {QStringLiteral("isValid"), model->isValid()}};
-        if (!model->note().isEmpty()) {
-            preset.insert(QStringLiteral("note"), model->note());
+        if (total >= offset && total - offset < limit) {
+            QJsonObject preset{{QStringLiteral("name"), model->name()},
+                               {QStringLiteral("category"), model->groupId()},
+                               {QStringLiteral("extension"), model->extension()},
+                               {QStringLiteral("renderer"), model->renderer()},
+                               {QStringLiteral("editable"), model->editable()},
+                               {QStringLiteral("isManual"), model->isManual()},
+                               {QStringLiteral("isValid"), model->isValid()}};
+            const QString note = model->note();
+            if (!note.isEmpty()) {
+                preset.insert(QStringLiteral("note"), note);
+            }
+            const QString standard = model->standard();
+            if (!standard.isEmpty()) {
+                preset.insert(QStringLiteral("standard"), standard);
+            }
+            pageItems.append(preset);
         }
-        if (!model->standard().isEmpty()) {
-            preset.insert(QStringLiteral("standard"), model->standard());
-        }
-        all.append(preset);
+        ++total;
     }
 
-    QJsonObject out = paginate(all, offset, limitFrom(args), QStringLiteral("presets"));
+    QJsonObject out = makePage(pageItems, total, offset, limit, QStringLiteral("presets"));
     QJsonArray categories;
     const QMap<QString, QString> categoryMap = repo->getAllCategories();
-    for (auto it = categoryMap.constBegin(); it != categoryMap.constEnd(); ++it) {
-        categories.append(QJsonObject{{QStringLiteral("id"), it.key()}, {QStringLiteral("name"), it.value()}});
+    for (auto it = categoryMap.constBegin(); it != categoryMap.constEnd() && categories.size() < 500; ++it) {
+        categories.append(QJsonObject{{QStringLiteral("id"), it.key().left(256)}, {QStringLiteral("name"), it.value().left(256)}});
     }
     out.insert(QStringLiteral("categories"), categories);
     return ToolResult::ok(out);
@@ -475,18 +575,25 @@ ToolResult historyList(const QJsonObject &args)
     // i.e. entries [0, index) are applied and [index, count) are redoable.
     const int count = stack->count();
     const int current = stack->index();
-    QJsonArray all;
-    for (int i = 0; i < count; ++i) {
-        all.append(QJsonObject{{QStringLiteral("index"), i},
-                               {QStringLiteral("label"), stack->text(i)},
-                               {QStringLiteral("state"), i < current ? QStringLiteral("applied") : QStringLiteral("redoable")}});
+    // count() is O(1): iterate only the delivered window, however deep
+    // the undo history is.
+    const int limit = limitFrom(args);
+    const int begin = std::min(offset, count);
+    const int end = std::min(begin + limit, count);
+    QJsonArray pageItems;
+    for (int i = begin; i < end; ++i) {
+        // Undo labels embed clip/file names; one pathological label must
+        // not dominate a 200-entry page.
+        pageItems.append(QJsonObject{{QStringLiteral("index"), i},
+                                     {QStringLiteral("label"), stack->text(i).left(512)},
+                                     {QStringLiteral("state"), i < current ? QStringLiteral("applied") : QStringLiteral("redoable")}});
     }
-    QJsonObject out = paginate(all, offset, limitFrom(args), QStringLiteral("entries"));
+    QJsonObject out = makePage(pageItems, count, offset, limit, QStringLiteral("entries"));
     out.insert(QStringLiteral("currentIndex"), current);
     out.insert(QStringLiteral("canUndo"), stack->canUndo());
     out.insert(QStringLiteral("canRedo"), stack->canRedo());
-    out.insert(QStringLiteral("undoLabel"), stack->undoText());
-    out.insert(QStringLiteral("redoLabel"), stack->redoText());
+    out.insert(QStringLiteral("undoLabel"), stack->undoText().left(512));
+    out.insert(QStringLiteral("redoLabel"), stack->redoText().left(512));
     out.insert(QStringLiteral("isClean"), stack->isClean());
     return ToolResult::ok(out);
 }
@@ -502,7 +609,7 @@ void registerMediaReadTools(ToolRegistry &registry)
                                             "streams with codecs, audio channels/sample rate, seekable and variable-frame-rate flags. "
                                             "Read-only; does not add anything to the project."),
                              objectSchema(QJsonObject{{QStringLiteral("path"),
-                                                       stringProp(QStringLiteral("Absolute path to the media file to probe."))}},
+                                                       stringProp(QStringLiteral("Absolute path to the media file to probe."), 4096)}},
                                           QJsonArray{QStringLiteral("path")}),
                              QJsonObject{},
                              readOnlyAnnotations(),

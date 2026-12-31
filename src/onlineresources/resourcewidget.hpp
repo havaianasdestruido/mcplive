@@ -6,11 +6,13 @@
 
 #pragma once
 
+#include "licensepolicy.hpp"
+#include "mediadownload.hpp"
 #include "providersrepository.hpp"
 #include "ui_resourcewidget_ui.h"
 
-#include <KJob>
 #include <QElapsedTimer>
+#include <QJsonObject>
 #include <QListWidgetItem>
 #include <QMutex>
 #include <QNetworkReply>
@@ -39,6 +41,17 @@ const int nameRole = Qt::UserRole + 14;
 const int singleDownloadRole = Qt::UserRole + 15;
 const int filetypeRole = Qt::UserRole + 16;
 const int downloadLabelRole = Qt::UserRole + 17;
+// Fase 17 provenance (a01/a09/a11): provider, license name and
+// attribution strength travel with the item so the details pane and
+// the download gate never have to guess them from a URL.
+const int providerIdRole = Qt::UserRole + 18;
+const int licenseNameRole = Qt::UserRole + 19;
+const int attributionRole = Qt::UserRole + 20;
+
+class QComboBox;
+class QLabel;
+class QLineEdit;
+class QPushButton;
 
 class ResourceWidget : public QWidget, public Ui::ResourceWidget_UI
 {
@@ -61,7 +74,6 @@ private Q_SLOTS:
     void slotPreviewItem();
     void slotChooseVersion(const QStringList &urls, const QStringList &labels, const QString &accessToken = QString());
     void slotSaveItem(const QString &originalUrl = QString(), const QString &accessToken = QString());
-    void slotGotFile(KJob *job);
     void slotAccessTokenReceived(const QString &accessToken);
     void abortDownload();
 
@@ -79,6 +91,28 @@ private:
     int m_backoff = 0;
     QElapsedTimer m_backoffCooldownTimer;
     QAction *m_stopAction;
+    QAction *m_cancelDownloadAction{nullptr};
+    // Fase 17 (a11) programmatic rows above the details pane: BYOK
+    // key entry, Openverse license filter, manual-search/credits.
+    QWidget *m_keyRow{nullptr};
+    QLineEdit *m_keyEdit{nullptr};
+    QPushButton *m_keySaveButton{nullptr};
+    QPushButton *m_keyClearButton{nullptr};
+    QPushButton *m_signupButton{nullptr};
+    QLabel *m_keyStatus{nullptr};
+    QComboBox *m_licenseFilter{nullptr};
+    MediaDownload::Downloader *m_downloader{nullptr};
+    QNetworkAccessManager *m_licenseManager{nullptr};
+    void setupPhase17Rows();
+    void refreshKeyRow();
+    LicensePolicy::Assessment currentAssessment() const;
+    QString currentKind() const;
+    void startSafeDownload(const QUrl &url, const QString &destDir, const QJsonObject &credit,
+                           const LicensePolicy::Assessment &assessment, bool confirmed,
+                           const QMap<QString, QString> &headers = {});
+    void licenseShutterstockItem();
+    void importDownloadedFile(const QString &filePath, const QJsonObject &credit);
+    void showCreditsPreview();
     QNetworkAccessManager *m_networkManager{nullptr};
     ResourceItemInfo getItemById(const QString &id);
     void loadConfig();

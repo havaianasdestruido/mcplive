@@ -13,6 +13,7 @@
 #include <KMessageWidget>
 #include <QDir>
 #include <QFile>
+#include <climits>
 #include <memory>
 
 ProfileModel::ProfileModel(const QString &path)
@@ -36,10 +37,18 @@ ProfileModel::ProfileModel(const QString &path)
         int lineCt = 0;
         QTextStream in(&f);
         while (!in.atEnd() && lineCt < 30) {
-            QString line = in.readLine();
-            if (line.contains(QStringLiteral("bottom_field_first"))) {
-                m_bottom_field_first = line.split(QStringLiteral("=")).at(1).toInt() == 1;
-                f.close();
+            ++lineCt;
+            const QString line = in.readLine().trimmed();
+            // Only a well-formed "bottom_field_first=<int>" line counts. A
+            // malformed/comment line mentioning the key used to crash here
+            // (split("=").at(1) on a one-element list), and lineCt was never
+            // incremented, so the whole file was scanned.
+            if (line.startsWith(QStringLiteral("bottom_field_first"))) {
+                const QStringList parts = line.split(QLatin1Char('='));
+                if (parts.size() == 2) {
+                    m_bottom_field_first = parts.at(1).trimmed().toInt() == 1;
+                }
+                break;
             }
         }
         f.close();
@@ -52,7 +61,21 @@ ProfileModel::ProfileModel(const QString &path)
 
 bool ProfileModel::is_valid() const
 {
-    return (!m_invalid) && m_profile->is_valid();
+    if (m_invalid || !m_profile->is_valid()) {
+        return false;
+    }
+    // MLT accepts absurd dimensions/rates from a hand-edited or imported
+    // profile file; reject them here so the repository skips the profile
+    // instead of allocating frames for it. Same generous bounds as
+    // ProfileParam::is_valid().
+    if (width() <= 0 || height() <= 0 || width() > 16384 || height() > 16384) {
+        return false;
+    }
+    const auto saneRatio = [](int num, int den, double maxRatio) {
+        return num > 0 && den > 0 && num <= 10000000 && den <= 10000000 && double(num) / den <= maxRatio;
+    };
+    return saneRatio(frame_rate_num(), frame_rate_den(), 10000.) && saneRatio(sample_aspect_num(), sample_aspect_den(), 1000.) &&
+           saneRatio(display_aspect_num(), display_aspect_den(), 1000.);
 }
 
 QString ProfileModel::description() const
@@ -172,6 +195,7 @@ ProfileParam::ProfileParam(int width, int height, int fpsNum, int fpsDen, int da
 
 {
     m_fps = safeRatio(m_frame_rate_num, m_frame_rate_den);
+    m_sar = safeRatio(m_sample_aspect_num, m_sample_aspect_den);
     m_dar = safeRatio(m_display_aspect_num, m_display_aspect_den);
 }
 
@@ -190,14 +214,42 @@ ProfileParam::ProfileParam(QDomElement element)
     // Ensure profile has viable width / height
     int width = element.attribute(QStringLiteral("width")).toInt();
     int height = element.attribute(QStringLiteral("height")).toInt();
-    if ((width % 2) + (height % 2) > 0) {
+    // Only adjust positive odd dimensions: negative values stay untouched so
+    // is_valid() rejects them instead of "adjusting" them further negative,
+    // and INT_MAX must not overflow.
+    if ((width > 0 && width % 2 == 1 && width < INT_MAX) || (height > 0 && height % 2 == 1 && height < INT_MAX)) {
         Q_EMIT pCore->displayBinMessage(
-            i18n("The project profile is invalid (%1x%2), it was adjusted to %3x%4.", width, height, width + (width % 2), height + (height % 2)),
+            i18n("The project profile is invalid (%1x%2), it was adjusted to %3x%4.", width, height,
+                 width + (width > 0 ? width % 2 : 0), height + (height > 0 ? height % 2 : 0)),
             KMessageWidget::Warning);
-        width += width % 2;
-        height += height % 2;
+        if (width > 0 && width < INT_MAX) {
+            width += width % 2;
+        }
+        if (height > 0 && height < INT_MAX) {
+            height += height % 2;
+        }
         element.setAttribute(QStringLiteral("width"), width);
         element.setAttribute(QStringLiteral("height"), height);
+    }
+    // Reject absurd geometry/fps from corrupt or hostile project files:
+    // unbounded values reach MLT profile allocation and crash the process
+    // (e.g. 65535x65535 @ 100000fps). Clamp instead of trusting the file.
+    const int clampedWidth = qBound(16, width, 16384) & ~1;
+    const int clampedHeight = qBound(16, height, 16384) & ~1;
+    if (clampedWidth != width || clampedHeight != height) {
+        Q_EMIT pCore->displayBinMessage(
+            i18n("The project profile is invalid (%1x%2), it was adjusted to %3x%4.", width, height, clampedWidth, clampedHeight),
+            KMessageWidget::Warning);
+        width = clampedWidth;
+        height = clampedHeight;
+        element.setAttribute(QStringLiteral("width"), width);
+        element.setAttribute(QStringLiteral("height"), height);
+    }
+    if (m_frame_rate_num <= 0 || m_frame_rate_den <= 0 || double(m_frame_rate_num) / m_frame_rate_den > 1000.) {
+        m_frame_rate_num = 25;
+        m_frame_rate_den = 1;
+        element.setAttribute(QStringLiteral("frame_rate_num"), m_frame_rate_num);
+        element.setAttribute(QStringLiteral("frame_rate_den"), m_frame_rate_den);
     }
     m_width = width;
     m_height = height;
@@ -328,13 +380,32 @@ double ProfileParam::sar() const
 }
 void ProfileParam::adjustDimensions()
 {
-    if (m_width % 2 > 0) {
-        m_width += m_width % 2;
+    if (m_width > 0 && m_width % 2 == 1 && m_width < INT_MAX) {
+        m_width += 1;
     }
-    m_height += m_height % 2;
+    if (m_height > 0 && m_height % 2 == 1 && m_height < INT_MAX) {
+        m_height += 1;
+    }
 }
 
 bool ProfileParam::is_valid() const
 {
-    return (m_frame_rate_den > 0 && m_sample_aspect_den > 0 && m_display_aspect_den > 0 && m_width > 0);
+    // A profile coming from a project file / import must be sane before it
+    // is handed to MLT and used for frame allocation. The old check let
+    // height<=0, fps 0/1, zero aspect numerators and absurd resolutions
+    // (e.g. width=2000000000) through. Bounds are generous: the profile
+    // dialog itself caps size at 10000 and frame_num at 500000, 16K is
+    // 15360 wide, and no real camera exceeds 10000 fps.
+    if (m_width <= 0 || m_height <= 0 || m_width > 16384 || m_height > 16384) {
+        return false;
+    }
+    const auto saneRatio = [](int num, int den, double maxRatio) {
+        return num > 0 && den > 0 && num <= 10000000 && den <= 10000000 && double(num) / den <= maxRatio;
+    };
+    // Frame-rate bounds are tighter: melt segfaults at 1/10000, hangs at
+    // 1/1000, and 500000/10000 renders empty despite being 50 fps (a30).
+    const double fps = safeRatio(m_frame_rate_num, m_frame_rate_den);
+    return m_frame_rate_num <= 100000 && m_frame_rate_den <= 100000 && fps >= 0.1 &&
+           saneRatio(m_frame_rate_num, m_frame_rate_den, 10000.) && saneRatio(m_sample_aspect_num, m_sample_aspect_den, 1000.) &&
+           saneRatio(m_display_aspect_num, m_display_aspect_den, 1000.);
 }

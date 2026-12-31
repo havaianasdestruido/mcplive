@@ -33,10 +33,11 @@ MonitorAudioLevel::~MonitorAudioLevel() = default;
 
 double MonitorAudioLevel::audioLevelDbFromLinear(double dbValue)
 {
-    if (dbValue <= 0.0) return -100.0;
+    if (!(dbValue > 0.0)) return -100.0; // also catches NaN
 
     double level = 20.0 * log10(qMin(dbValue, 1.0));
-    return qRound(level * 10.0) / 10.0;
+    // Floor at the meter minimum instead of e.g. -180 dB.
+    return qMax(-100.0, qRound(level * 10.0) / 10.0);
 }
 
 void MonitorAudioLevel::refreshScope(const QSize & /*size*/, bool /*full*/)

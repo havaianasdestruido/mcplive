@@ -10,6 +10,7 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include <KRecentFilesAction>
 #include <QDir>
 #include <QElapsedTimer>
+#include <QMimeType>
 #include <QObject>
 #include <QTime>
 #include <QTimer>
@@ -26,6 +27,7 @@ class QAction;
 class QProgressDialog;
 class QUrl;
 class QLockFile;
+class QTextDocument;
 class DocUndoStack;
 class TimelineWidget;
 class TimelineItemModel;
@@ -303,6 +305,7 @@ protected:
 
 private:
     static bool isSupportedArchive(const QUrl &url);
+    static bool isSupportedArchive(const QMimeType &mime);
 
     /** @brief checks if autoback files exists, recovers from it if user says yes, returns true if files were recovered. */
     bool checkForBackupFile(const QUrl &url, bool newFile = false);
@@ -323,6 +326,11 @@ private:
     QAction *m_fileRevert{nullptr};
     KRecentFilesAction *m_recentFilesAction{nullptr};
     NotesPlugin *m_notesPlugin{nullptr};
+    // documentNotes() HTML cache, keyed by QTextDocument identity+revision
+    // (mutable: documentNotes() is const, prepareSave() calls it per autosave)
+    mutable QTextDocument *m_notesCacheDocument{nullptr};
+    mutable int m_notesCacheRevision{-1};
+    mutable QString m_notesCacheHtml;
     QStringList m_mltWarnings;
     /** @brief Something went wrong, stop loading file */
     void abortLoading();

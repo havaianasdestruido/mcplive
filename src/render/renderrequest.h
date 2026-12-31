@@ -39,6 +39,9 @@ public:
     void setDelayedRendering(bool enabled);
     void setProxyRendering(bool enabled);
     void setEmbedSubtitles(bool enabled);
+    /** @brief Render without subtitles: disable the subtitle filter(s) in
+     *  the snapshot instead of burning them in (mcplive Phase 13). */
+    void setDisableSubtitles(bool enabled);
     void setTwoPass(bool enabled);
     void setAspectRatio(const QString &aspectRatio);
     void setAudioFilePerTrack(bool enabled);
@@ -76,6 +79,7 @@ private:
     bool m_delayedRendering = false;
     QString m_outputFile;
     bool m_embedSubtitles = false;
+    bool m_disableSubtitles = false;
     std::weak_ptr<MarkerListModel> m_guidesModel;
     bool m_guideMultiExport = false;
     int m_guideCategory = -1; /// category used as filter if @variable guideMultiExport is @value true

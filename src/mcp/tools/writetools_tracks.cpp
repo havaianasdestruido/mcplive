@@ -162,7 +162,7 @@ ToolResult trackEdit(const QJsonObject &args)
         QJsonObject summary = baseResult(timeline, action);
         summary.insert(QStringLiteral("track"), trackJson(*timeline.model, trackId, false));
         summary.insert(QStringLiteral("requires_confirmation"), true);
-        summary.insert(QStringLiteral("confirm_token"), issueConfirmToken(QStringLiteral("track_edit"), summary));
+        summary.insert(QStringLiteral("confirm_token"), issueBoundConfirmToken(QStringLiteral("track_edit"), args, summary));
         summary.insert(QStringLiteral("hint"),
                        QStringLiteral("Removing this track also deletes its clips and compositions. Re-call track_edit with the same arguments plus confirm_token to proceed; one undo restores everything."));
         return ToolResult::ok(summary);
@@ -266,12 +266,12 @@ ToolResult trackEdit(const QJsonObject &args)
                 // setTrackProperty pushes no undo of its own; push one so
                 // the mutation macro (and rollback) covers this change.
                 model.setTrackProperty(trackId, QStringLiteral("hide"), QString::number(after));
-                Fun undo = [&model, trackId, before]() {
-                    model.setTrackProperty(trackId, QStringLiteral("hide"), QString::number(before));
+                Fun undo = [modelPtr = timeline.model, trackId, before]() {
+                    modelPtr->setTrackProperty(trackId, QStringLiteral("hide"), QString::number(before));
                     return true;
                 };
-                Fun redo = [&model, trackId, after]() {
-                    model.setTrackProperty(trackId, QStringLiteral("hide"), QString::number(after));
+                Fun redo = [modelPtr = timeline.model, trackId, after]() {
+                    modelPtr->setTrackProperty(trackId, QStringLiteral("hide"), QString::number(after));
                     return true;
                 };
                 pCore->undoStack()->push(new FunctionalUndoCommand(undo, redo, mute ? QStringLiteral("Mute Track") : QStringLiteral("Hide Track")));
@@ -334,7 +334,8 @@ ToolResult guidesList(const QJsonObject &args)
     const QList<CommentedTime> all = model->getAllMarkers();
     const int limit = qBound(1, args.value(QStringLiteral("limit")).toInt(200), 1000);
     bool cursorOk = true;
-    const int offset = qMax(0, args.value(QStringLiteral("cursor")).toString().toInt(&cursorOk));
+    const QString cursorText = args.value(QStringLiteral("cursor")).toString();
+    const int offset = cursorText.isEmpty() ? 0 : qMax(0, cursorText.toInt(&cursorOk));
     if (!cursorOk) {
         return ToolResult::error(QStringLiteral("cursor is invalid. Pass the next_cursor value from the previous response verbatim, or omit cursor."));
     }
@@ -379,6 +380,9 @@ ToolResult guides(const QJsonObject &args)
             }
             const QString comment = args.value(QStringLiteral("comment")).toString();
             const int type = args.contains(QStringLiteral("type")) ? args.value(QStringLiteral("type")).toInt() : -1;
+            if (type != -1 && !pCore->markerTypes.contains(type)) {
+                return ToolResult::error(QStringLiteral("type %1 is not a guide category in this project. Omit type for the default, or use an existing category index.").arg(type));
+            }
             const int duration = args.value(QStringLiteral("duration_frames")).toInt(0);
             if (duration < 0) {
                 return ToolResult::error(QStringLiteral("duration_frames must be >= 0 (0 = point guide)."));
@@ -432,7 +436,13 @@ ToolResult guides(const QJsonObject &args)
             }
             const QString comment = args.contains(QStringLiteral("comment")) ? args.value(QStringLiteral("comment")).toString() : guide.comment();
             const int type = args.contains(QStringLiteral("type")) ? args.value(QStringLiteral("type")).toInt() : guide.markerType();
+            if (type != -1 && !pCore->markerTypes.contains(type)) {
+                return ToolResult::error(QStringLiteral("type %1 is not a guide category in this project. Omit type to keep the guide's category, or use an existing category index.").arg(type));
+            }
             const int duration = args.contains(QStringLiteral("duration_frames")) ? args.value(QStringLiteral("duration_frames")).toInt() : guide.duration().frames(fps);
+            if (duration < 0) {
+                return ToolResult::error(QStringLiteral("duration_frames must be >= 0 (0 = point guide)."));
+            }
             out.insert(QStringLiteral("guide_before"), guideJson(guide, fps));
             out.insert(QStringLiteral("replaces_existing"), to != from && model->hasMarker(to));
             if (!dryRun && !model->editMarker(GenTime(from, fps), GenTime(to, fps), comment, type, GenTime(duration, fps))) {

@@ -13,6 +13,7 @@
 #include "mcp/tools/toolregistry.h"
 #include "mcp/transaction.h"
 #include "assets/model/assetparametermodel.hpp"
+#include "timeline2/model/compositionmodel.hpp"
 #include "timeline2/model/timelinefunctions.hpp"
 #include "timeline2/model/timelineitemmodel.hpp"
 #include "transitions/transitionsrepository.hpp"
@@ -22,14 +23,56 @@
 #include <QJsonValue>
 #include <QString>
 #include <QStringList>
+#include <QVector>
 #include <QUuid>
 
+#include <cmath>
 #include <memory>
+#include <unordered_map>
 
 namespace Mcp {
 namespace {
 
 // ---------------------------------------------------------------- helpers
+
+// Strict argument typing (same rationale as writetools_effects):
+// toString()/toInt() map wrong types to ""/0, which turned
+// frame:"100" into frame 0, duration_frames:"25" into the default,
+// direction:123 into "next" and sequence_id:123 into the active
+// sequence. Caps keep frame arithmetic far from int overflow in the
+// timeline model (duration INT_MAX reached requestResizeMix raw).
+constexpr int kMaxFrame = 100000000;
+constexpr int kMaxDurationFrames = 1000000;
+
+bool stringArg(const QJsonObject &args, const QString &name, QString &out, QString &error)
+{
+    out.clear();
+    if (!args.contains(name)) {
+        return true;
+    }
+    if (!args.value(name).isString()) {
+        error = QStringLiteral("%1 must be a string. Nothing was mutated; fix the argument type and retry.").arg(name);
+        return false;
+    }
+    out = args.value(name).toString().trimmed();
+    return true;
+}
+
+bool intArg(const QJsonObject &args, const QString &name, int fallback, int &out, QString &error)
+{
+    out = fallback;
+    if (!args.contains(name)) {
+        return true;
+    }
+    const QJsonValue value = args.value(name);
+    const double v = value.toDouble();
+    if (!value.isDouble() || !std::isfinite(v) || std::floor(v) != v || v < -2147483648.0 || v > 2147483647.0) {
+        error = QStringLiteral("%1 must be an integer. Nothing was mutated; fix the argument type and retry.").arg(name);
+        return false;
+    }
+    out = static_cast<int>(v);
+    return true;
+}
 
 struct ResolvedTimeline {
     KdenliveDoc *doc = nullptr;
@@ -47,7 +90,10 @@ ResolvedTimeline resolveTimeline(const QJsonObject &args)
         out.error = QStringLiteral("No project is open. Open a project first (project tool action=open/new), then retry.");
         return out;
     }
-    const QString sequenceId = args.value(QStringLiteral("sequence_id")).toString().trimmed();
+    QString sequenceId;
+    if (!stringArg(args, QStringLiteral("sequence_id"), sequenceId, out.error)) {
+        return out;
+    }
     if (!sequenceId.isEmpty()) {
         QString uuidText = sequenceId;
         if (uuidText.startsWith(QLatin1String("sequence:"))) {
@@ -79,10 +125,37 @@ ResolvedTimeline resolveTimeline(const QJsonObject &args)
     return out;
 }
 
-QString displayId(const QString &kind, int sessionId, bool mint)
+/** Per-call display-id cache for list: every composition/mix repeats
+ *  its track id (and compositions repeat type names), and each
+ *  existingPersistentId() rebuilds the loaded-timeline list in ids.cpp
+ *  before reading one MLT property. Keyed by kind+mint+session id;
+ *  mint and non-mint never answer for each other (persistentIdFor may
+ *  re-mint a duplicated UUID). Only used within one call, so nothing
+ *  can go stale across mutations or projects. */
+struct DisplayCache {
+    std::unordered_map<long long, QString> ids;
+    std::unordered_map<QString, QString> typeNames;
+};
+
+QString displayId(const QString &kind, int sessionId, bool mint, DisplayCache *cache = nullptr)
 {
+    long long key = 0;
+    if (cache != nullptr && sessionId >= 0) {
+        const long long kindCode = kind == QLatin1String("clip") ? 0 : kind == QLatin1String("track") ? 1 : 2;
+        key = (kindCode << 34) | (mint ? (1LL << 33) : 0) | static_cast<long long>(sessionId);
+        const auto cached = cache->ids.find(key);
+        if (cached != cache->ids.end()) {
+            return cached->second;
+        }
+    }
     const QString persistent = mint ? persistentIdFor(kind, sessionId) : existingPersistentId(kind, sessionId);
-    return QString(kind + QLatin1Char(':') + (persistent.isEmpty() ? QString::number(sessionId) : persistent));
+    QString result = QString(kind + QLatin1Char(':') + (persistent.isEmpty() ? QString::number(sessionId) : persistent));
+    if (cache != nullptr && sessionId >= 0 && !persistent.isEmpty()) {
+        // Session-form fallbacks are not cached: the entity may gain a
+        // persistent id later in the same call sequence.
+        cache->ids[key] = result;
+    }
+    return result;
 }
 
 QJsonObject baseResult(const ResolvedTimeline &timeline, const QString &action)
@@ -95,7 +168,12 @@ QJsonObject baseResult(const ResolvedTimeline &timeline, const QString &action)
 
 bool resolveClip(const TimelineItemModel &model, const QJsonObject &args, int &clipId, ToolResult &error)
 {
-    const QString idText = args.value(QStringLiteral("clip_id")).toString().trimmed();
+    QString idText;
+    QString typeError;
+    if (!stringArg(args, QStringLiteral("clip_id"), idText, typeError)) {
+        error = ToolResult::error(typeError);
+        return false;
+    }
     if (idText.isEmpty()) {
         error = ToolResult::error(QStringLiteral("clip_id is required for this action. Call timeline_get and pass a clip id (clip:<uuid> or clip:<session id>)."));
         return false;
@@ -111,7 +189,12 @@ bool resolveClip(const TimelineItemModel &model, const QJsonObject &args, int &c
 
 bool resolveTrack(const TimelineItemModel &model, const QJsonObject &args, const QString &field, int &trackId, ToolResult &error)
 {
-    const QString idText = args.value(field).toString().trimmed();
+    QString idText;
+    QString typeError;
+    if (!stringArg(args, field, idText, typeError)) {
+        error = ToolResult::error(typeError);
+        return false;
+    }
     if (idText.isEmpty()) {
         error = ToolResult::error(QStringLiteral("%1 is required for this action. Call timeline_get and pass a track id (track:<uuid> or track:<session id>).").arg(field));
         return false;
@@ -127,7 +210,12 @@ bool resolveTrack(const TimelineItemModel &model, const QJsonObject &args, const
 
 bool resolveComposition(const TimelineItemModel &model, const QJsonObject &args, int &compoId, ToolResult &error)
 {
-    const QString idText = args.value(QStringLiteral("composition_id")).toString().trimmed();
+    QString idText;
+    QString typeError;
+    if (!stringArg(args, QStringLiteral("composition_id"), idText, typeError)) {
+        error = ToolResult::error(typeError);
+        return false;
+    }
     if (idText.isEmpty()) {
         error = ToolResult::error(
             QStringLiteral("composition_id is required for this action. Call transition_edit action=list or timeline_get and pass composition:<uuid> (or the session form)."));
@@ -159,17 +247,17 @@ QString alignmentName(MixAlignment align)
 
 /** Mix state at the start of @p secondClipId (the clip after the cut),
  *  or an empty object when there is no mix there. */
-QJsonObject mixJson(const TimelineItemModel &model, int secondClipId, bool mint)
+QJsonObject mixJson(const TimelineItemModel &model, int secondClipId, bool mint, DisplayCache *cache = nullptr, int knownPartner = -2)
 {
-    const int partner = model.getClipEndMixPartner(secondClipId);
+    const int partner = knownPartner != -2 ? knownPartner : model.getClipEndMixPartner(secondClipId);
     QJsonObject mix;
     if (partner < 0) {
         return mix;
     }
     mix.insert(QStringLiteral("kind"), QStringLiteral("mix"));
-    mix.insert(QStringLiteral("first_clip_id"), displayId(QStringLiteral("clip"), partner, mint));
-    mix.insert(QStringLiteral("second_clip_id"), displayId(QStringLiteral("clip"), secondClipId, mint));
-    mix.insert(QStringLiteral("track_id"), displayId(QStringLiteral("track"), model.getClipTrackId(secondClipId), mint));
+    mix.insert(QStringLiteral("first_clip_id"), displayId(QStringLiteral("clip"), partner, mint, cache));
+    mix.insert(QStringLiteral("second_clip_id"), displayId(QStringLiteral("clip"), secondClipId, mint, cache));
+    mix.insert(QStringLiteral("track_id"), displayId(QStringLiteral("track"), model.getClipTrackId(secondClipId), mint, cache));
     mix.insert(QStringLiteral("cut_frame"), model.getClipPosition(secondClipId) + model.getMixCutPos(secondClipId));
     mix.insert(QStringLiteral("duration_frames"), model.getEndMixDuration(partner));
     mix.insert(QStringLiteral("alignment"), alignmentName(model.getMixAlign(secondClipId)));
@@ -197,20 +285,43 @@ int mixSecondClip(const TimelineItemModel &model, int clipId)
     return -1;
 }
 
-QJsonObject compositionJson(const TimelineItemModel &model, int compoId, bool mint)
+QJsonObject compositionJson(const TimelineItemModel &model, int compoId, bool mint, DisplayCache *cache = nullptr)
 {
     QJsonObject compo;
-    compo.insert(QStringLiteral("id"), displayId(QStringLiteral("composition"), compoId, mint));
+    compo.insert(QStringLiteral("id"), displayId(QStringLiteral("composition"), compoId, mint, cache));
     compo.insert(QStringLiteral("session_id"), QString(QLatin1String("composition:") + QString::number(compoId)));
     compo.insert(QStringLiteral("kind"), QStringLiteral("composition"));
     const std::shared_ptr<AssetParameterModel> params = model.getCompositionParameterModel(compoId);
     const QString type = params ? params->getAssetId() : QString();
     compo.insert(QStringLiteral("type"), type);
-    compo.insert(QStringLiteral("name"), TransitionsRepository::get()->getName(type));
+    QString typeName;
+    if (cache != nullptr) {
+        const auto cached = cache->typeNames.find(type);
+        if (cached != cache->typeNames.end()) {
+            typeName = cached->second;
+        }
+    }
+    if (typeName.isEmpty()) {
+        typeName = TransitionsRepository::get()->getName(type);
+        if (cache != nullptr && !typeName.isEmpty()) {
+            cache->typeNames[type] = typeName;
+        }
+    }
+    compo.insert(QStringLiteral("name"), typeName);
     const int trackId = model.getCompositionTrackId(compoId);
-    compo.insert(QStringLiteral("track_id"), displayId(QStringLiteral("track"), trackId, mint));
-    const int aTrack = model.data(model.makeCompositionIndexFromID(compoId), TimelineModel::ItemATrack).toInt();
-    compo.insert(QStringLiteral("a_track_id"), aTrack >= 0 ? QJsonValue(displayId(QStringLiteral("track"), aTrack, mint)) : QJsonValue::Null);
+    compo.insert(QStringLiteral("track_id"), displayId(QStringLiteral("track"), trackId, mint, cache));
+    // ItemATrack via makeCompositionIndexFromID() costs
+    // std::distance() over the track's composition map (plus the track
+    // list), i.e. listing C compositions on one track was O(C^2). The
+    // parameter model IS the CompositionModel, so read the forced
+    // track directly; fall back to the model role if that ever changes.
+    int aTrack = -1;
+    if (const auto *compoModel = dynamic_cast<const CompositionModel *>(params.get())) {
+        aTrack = compoModel->getForcedTrack();
+    } else {
+        aTrack = model.data(model.makeCompositionIndexFromID(compoId), TimelineModel::ItemATrack).toInt();
+    }
+    compo.insert(QStringLiteral("a_track_id"), aTrack >= 0 ? QJsonValue(displayId(QStringLiteral("track"), aTrack, mint, cache)) : QJsonValue::Null);
     compo.insert(QStringLiteral("start_frame"), model.getCompositionPosition(compoId));
     compo.insert(QStringLiteral("end_frame"), model.getCompositionEnd(compoId));
     compo.insert(QStringLiteral("duration_frames"), model.getCompositionPlaytime(compoId));
@@ -219,8 +330,10 @@ QJsonObject compositionJson(const TimelineItemModel &model, int compoId, bool mi
 
 QStringList catalogIds(bool audio)
 {
+    const QVector<QPair<QString, QString>> pairs = TransitionsRepository::get()->getNamesByType(audio);
     QStringList ids;
-    for (const QPair<QString, QString> &pair : TransitionsRepository::get()->getNamesByType(audio)) {
+    ids.reserve(pairs.size());
+    for (const QPair<QString, QString> &pair : pairs) {
         ids.append(pair.first);
     }
     return ids;
@@ -247,6 +360,7 @@ ToolResult listTransitions(const QJsonObject &args)
 
     QJsonArray compositions;
     QJsonArray mixes;
+    DisplayCache cache; // track ids / type names repeat across entries
     const int rows = model.rowCount();
     for (int row = 0; row < rows; ++row) {
         const QModelIndex trackIndex = model.index(row, 0);
@@ -255,9 +369,12 @@ ToolResult listTransitions(const QJsonObject &args)
             const QModelIndex index = model.index(i, 0, trackIndex);
             const int id = model.data(index, TimelineModel::ItemIdRole).toInt();
             if (model.isComposition(id)) {
-                compositions.append(compositionJson(model, id, false));
-            } else if (model.isClip(id) && model.getClipEndMixPartner(id) >= 0) {
-                mixes.append(mixJson(model, id, false));
+                compositions.append(compositionJson(model, id, false, &cache));
+            } else if (model.isClip(id)) {
+                const int partner = model.getClipEndMixPartner(id);
+                if (partner >= 0) {
+                    mixes.append(mixJson(model, id, false, &cache, partner));
+                }
             }
         }
     }
@@ -282,13 +399,29 @@ ToolResult listTransitions(const QJsonObject &args)
 
 ToolResult transitionEdit(const QJsonObject &args)
 {
-    const QString action = args.value(QStringLiteral("action")).toString();
+    QString action;
+    QString actionError;
+    if (!stringArg(args, QStringLiteral("action"), action, actionError)) {
+        return ToolResult::error(actionError);
+    }
     if (action == QLatin1String("list")) {
         return listTransitions(args); // read-only
     }
+    static const QStringList knownActions = {QStringLiteral("add_mix"), QStringLiteral("update_mix"), QStringLiteral("remove_mix"),
+                                             QStringLiteral("add_composition"), QStringLiteral("update_composition"),
+                                             QStringLiteral("remove_composition")};
+    if (!knownActions.contains(action)) {
+        return ToolResult::error(QStringLiteral("Unknown action '%1'. Use one of: list, %2. Nothing was mutated.").arg(action, knownActions.join(QStringLiteral(", "))));
+    }
 
     const bool destructive = action == QLatin1String("remove_mix") || action == QLatin1String("remove_composition");
-    if (destructive && args.value(QStringLiteral("confirm_token")).toString().isEmpty() && !args.value(QStringLiteral("dry_run")).toBool()) {
+    // Only intercept the clean first call: a wrong-typed dry_run or
+    // confirm_token must reach runMutation/permissions and be refused
+    // there, not silently treated as "no token, not a preview".
+    const bool cleanFirstCall = !args.contains(QStringLiteral("confirm_token")) &&
+                                (!args.contains(QStringLiteral("dry_run")) ||
+                                 (args.value(QStringLiteral("dry_run")).isBool() && !args.value(QStringLiteral("dry_run")).toBool()));
+    if (destructive && cleanFirstCall) {
         const ResolvedTimeline timeline = resolveTimeline(args);
         if (!timeline.error.isEmpty()) {
             return ToolResult::error(timeline.error);
@@ -313,7 +446,7 @@ ToolResult transitionEdit(const QJsonObject &args)
             summary.insert(QStringLiteral("mix"), mixJson(*timeline.model, second, false));
         }
         summary.insert(QStringLiteral("requires_confirmation"), true);
-        summary.insert(QStringLiteral("confirm_token"), issueConfirmToken(QStringLiteral("transition_edit"), summary));
+        summary.insert(QStringLiteral("confirm_token"), issueBoundConfirmToken(QStringLiteral("transition_edit"), args, summary));
         summary.insert(QStringLiteral("hint"),
                        QStringLiteral("Re-call transition_edit with the same arguments plus confirm_token to proceed; one undo restores it."));
         return ToolResult::ok(summary);
@@ -333,13 +466,23 @@ ToolResult transitionEdit(const QJsonObject &args)
             if (!resolveClip(model, args, clipId, error)) {
                 return error;
             }
-            const QString direction = args.value(QStringLiteral("direction")).toString(QStringLiteral("next"));
+            QString direction;
+            QString typeError;
+            if (!stringArg(args, QStringLiteral("direction"), direction, typeError)) {
+                return ToolResult::error(typeError);
+            }
+            if (direction.isEmpty()) {
+                direction = QStringLiteral("next");
+            }
             if (direction != QLatin1String("next") && direction != QLatin1String("previous")) {
                 return ToolResult::error(QStringLiteral("direction must be \"next\" (mix with the following clip, default) or \"previous\" (mix with the preceding clip), got '%1'.").arg(direction));
             }
             const int trackId = model.getClipTrackId(clipId);
             const bool audio = model.isAudioTrack(trackId);
-            QString type = args.value(QStringLiteral("type")).toString().trimmed();
+            QString type;
+            if (!stringArg(args, QStringLiteral("type"), type, typeError)) {
+                return ToolResult::error(typeError);
+            }
             if (type.isEmpty() || type == QLatin1String("crossfade") || type == QLatin1String("dissolve")) {
                 type = audio ? QStringLiteral("mix") : QStringLiteral("luma");
             }
@@ -351,9 +494,14 @@ ToolResult transitionEdit(const QJsonObject &args)
                                              .arg(type, audio ? QStringLiteral("video") : QStringLiteral("audio"), audio ? QStringLiteral("audio") : QStringLiteral("video"),
                                                   catalogIds(audio).join(QStringLiteral(", "))));
             }
-            const int duration = args.contains(QStringLiteral("duration_frames")) ? args.value(QStringLiteral("duration_frames")).toInt() : 0;
-            if (duration < 0) {
-                return ToolResult::error(QStringLiteral("duration_frames must be >= 1 when given (omit it for the project default mix duration), got %1.").arg(duration));
+            int duration = 0;
+            if (!intArg(args, QStringLiteral("duration_frames"), 0, duration, typeError)) {
+                return ToolResult::error(typeError);
+            }
+            if (args.contains(QStringLiteral("duration_frames")) && (duration < 1 || duration > kMaxDurationFrames)) {
+                return ToolResult::error(QStringLiteral("duration_frames must be 1..%1 when given (omit it for the project default mix duration), got %2.")
+                                             .arg(kMaxDurationFrames)
+                                             .arg(duration));
             }
             // Adjacency check with a teaching error: a mix needs two
             // clips touching at the cut on the same track.
@@ -366,7 +514,14 @@ ToolResult transitionEdit(const QJsonObject &args)
                         .arg(clipId)
                         .arg(cut));
             }
-            if (mixSecondClip(model, clipId) >= 0 && ((direction == QLatin1String("next")) == (model.getClipEndMixPartner(clipId) < 0))) {
+            // Directional check only: mixSecondClip() probes up to three
+            // positions with MLT playlist walks and, when mixes exist on
+            // both sides, reported the start mix and let a duplicate
+            // end mix through to mixClip(). The neighbor is already
+            // known, so the cut's mix state is two O(1) partner lookups.
+            const bool mixAtCut = direction == QLatin1String("next") ? model.getClipEndMixPartner(neighbor) == clipId
+                                                                      : model.getClipEndMixPartner(clipId) >= 0;
+            if (mixAtCut) {
                 return ToolResult::error(QStringLiteral("There is already a mix at that cut. Use update_mix to change its duration/alignment, or remove_mix first."));
             }
             out.insert(QStringLiteral("type"), type);
@@ -380,11 +535,22 @@ ToolResult transitionEdit(const QJsonObject &args)
                 return ToolResult::error(
                     QStringLiteral("The timeline refused to create the mix (not enough handle footage on one side, or the clips do not touch). Trim the clips to expose handles and retry; see timeline_get for positions."));
             }
-            const int second = mixSecondClip(model, clipId);
+            // The second clip of the new mix is known from the
+            // direction; no need to rediscover it by probing positions.
+            const int second = direction == QLatin1String("next") ? neighbor : clipId;
             if (duration > 0 && second >= 0) {
                 model.requestResizeMix(second, duration, MixAlignment::AlignCenter);
             }
             out.insert(QStringLiteral("mix"), second >= 0 ? mixJson(model, second, true) : QJsonObject());
+            if (duration > 0 && second >= 0) {
+                // requestResizeMix clamps to available handles and
+                // reports nothing; surface the clamp instead of a
+                // silent success at a different duration.
+                const int actual = model.getEndMixDuration(model.getClipEndMixPartner(second));
+                out.insert(QStringLiteral("requested_duration_frames"), duration);
+                out.insert(QStringLiteral("actual_duration_frames"), actual);
+                out.insert(QStringLiteral("duration_clamped"), actual != duration);
+            }
             return ToolResult::ok(out);
         }
 
@@ -398,11 +564,20 @@ ToolResult transitionEdit(const QJsonObject &args)
                 return ToolResult::error(QStringLiteral("Clip %1 has no same-track mix. Create one with add_mix, or list mixes with action=list.").arg(clipId));
             }
             const bool hasDuration = args.contains(QStringLiteral("duration_frames"));
-            const int duration = hasDuration ? args.value(QStringLiteral("duration_frames")).toInt() : model.getEndMixDuration(model.getClipEndMixPartner(second));
-            if (duration < 1) {
-                return ToolResult::error(QStringLiteral("duration_frames must be >= 1 (a mix keeps at least one frame; use remove_mix to delete it), got %1.").arg(duration));
+            int duration = model.getEndMixDuration(model.getClipEndMixPartner(second));
+            QString typeError;
+            if (!intArg(args, QStringLiteral("duration_frames"), duration, duration, typeError)) {
+                return ToolResult::error(typeError);
             }
-            const QString alignment = args.value(QStringLiteral("alignment")).toString();
+            if (duration < 1 || duration > kMaxDurationFrames) {
+                return ToolResult::error(QStringLiteral("duration_frames must be 1..%1 (a mix keeps at least one frame; use remove_mix to delete it), got %2.")
+                                             .arg(kMaxDurationFrames)
+                                             .arg(duration));
+            }
+            QString alignment;
+            if (!stringArg(args, QStringLiteral("alignment"), alignment, typeError)) {
+                return ToolResult::error(typeError);
+            }
             MixAlignment align = MixAlignment::AlignNone;
             if (!alignment.isEmpty()) {
                 if (alignment == QLatin1String("center")) {
@@ -423,6 +598,12 @@ ToolResult transitionEdit(const QJsonObject &args)
                 model.requestResizeMix(second, duration, align);
             }
             out.insert(QStringLiteral("mix"), mixJson(model, second, !dryRun));
+            if (hasDuration && !dryRun) {
+                const int actual = model.getEndMixDuration(model.getClipEndMixPartner(second));
+                out.insert(QStringLiteral("requested_duration_frames"), duration);
+                out.insert(QStringLiteral("actual_duration_frames"), actual);
+                out.insert(QStringLiteral("duration_clamped"), actual != duration);
+            }
             return ToolResult::ok(out);
         }
 
@@ -451,16 +632,24 @@ ToolResult transitionEdit(const QJsonObject &args)
             if (!args.contains(QStringLiteral("frame"))) {
                 return ToolResult::error(QStringLiteral("frame (integer >= 0, composition start) is required for add_composition."));
             }
-            const int frame = args.value(QStringLiteral("frame")).toInt();
-            const int duration = args.contains(QStringLiteral("duration_frames")) ? args.value(QStringLiteral("duration_frames")).toInt() : 25;
-            if (frame < 0) {
-                return ToolResult::error(QStringLiteral("frame must be >= 0, got %1.").arg(frame));
+            int frame = 0;
+            int duration = 25;
+            QString typeError;
+            if (!intArg(args, QStringLiteral("frame"), 0, frame, typeError) ||
+                !intArg(args, QStringLiteral("duration_frames"), 25, duration, typeError)) {
+                return ToolResult::error(typeError);
             }
-            if (duration < 1) {
-                return ToolResult::error(QStringLiteral("duration_frames must be >= 1 (default 25), got %1.").arg(duration));
+            if (frame < 0 || frame > kMaxFrame) {
+                return ToolResult::error(QStringLiteral("frame must be 0..%1, got %2.").arg(kMaxFrame).arg(frame));
+            }
+            if (duration < 1 || duration > kMaxDurationFrames) {
+                return ToolResult::error(QStringLiteral("duration_frames must be 1..%1 (default 25), got %2.").arg(kMaxDurationFrames).arg(duration));
             }
             const bool audio = model.isAudioTrack(trackId);
-            QString type = args.value(QStringLiteral("type")).toString().trimmed();
+            QString type;
+            if (!stringArg(args, QStringLiteral("type"), type, typeError)) {
+                return ToolResult::error(typeError);
+            }
             if (type.isEmpty()) {
                 type = audio ? QStringLiteral("mix") : TransitionsRepository::get()->getCompositingTransition();
             }
@@ -508,13 +697,18 @@ ToolResult transitionEdit(const QJsonObject &args)
             if (!hasDuration && !hasFrame && !hasATrack) {
                 return ToolResult::error(QStringLiteral("Nothing to update: pass duration_frames, frame (new start) and/or a_track_id (track blended underneath)."));
             }
-            const int duration = hasDuration ? args.value(QStringLiteral("duration_frames")).toInt() : model.getCompositionPlaytime(compoId);
-            if (duration < 1) {
-                return ToolResult::error(QStringLiteral("duration_frames must be >= 1, got %1.").arg(duration));
+            int duration = model.getCompositionPlaytime(compoId);
+            int frame = model.getCompositionPosition(compoId);
+            QString typeError;
+            if (!intArg(args, QStringLiteral("duration_frames"), duration, duration, typeError) ||
+                !intArg(args, QStringLiteral("frame"), frame, frame, typeError)) {
+                return ToolResult::error(typeError);
             }
-            const int frame = hasFrame ? args.value(QStringLiteral("frame")).toInt() : model.getCompositionPosition(compoId);
-            if (frame < 0) {
-                return ToolResult::error(QStringLiteral("frame must be >= 0, got %1.").arg(frame));
+            if (duration < 1 || duration > kMaxDurationFrames) {
+                return ToolResult::error(QStringLiteral("duration_frames must be 1..%1, got %2.").arg(kMaxDurationFrames).arg(duration));
+            }
+            if (frame < 0 || frame > kMaxFrame) {
+                return ToolResult::error(QStringLiteral("frame must be 0..%1, got %2.").arg(kMaxFrame).arg(frame));
             }
             int aTrackId = -1;
             if (hasATrack && !resolveTrack(model, args, QStringLiteral("a_track_id"), aTrackId, error)) {
@@ -539,6 +733,16 @@ ToolResult transitionEdit(const QJsonObject &args)
                 }
             }
             out.insert(QStringLiteral("composition"), compositionJson(model, compoId, !dryRun));
+            if (hasDuration && !dryRun) {
+                const int actual = model.getCompositionPlaytime(compoId);
+                out.insert(QStringLiteral("requested_duration_frames"), duration);
+                out.insert(QStringLiteral("actual_duration_frames"), actual);
+                out.insert(QStringLiteral("duration_clamped"), actual != duration);
+            }
+            if (hasFrame && !dryRun) {
+                out.insert(QStringLiteral("requested_frame"), frame);
+                out.insert(QStringLiteral("actual_frame"), model.getCompositionPosition(compoId));
+            }
             return ToolResult::ok(out);
         }
 

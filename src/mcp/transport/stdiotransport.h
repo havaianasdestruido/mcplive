@@ -81,6 +81,10 @@ private:
     QSocketNotifier *m_notifier = nullptr;
     int m_outputFd = 1; // STDOUT_FILENO unless reserveStdoutForMcp() ran
     QByteArray m_buffer;
+    // Bytes of m_buffer already known to contain no '\n' (partial line):
+    // resuming the search here keeps a line arriving in many chunks
+    // linear instead of rescanning from 0 on every chunk.
+    qsizetype m_scanOffset = 0;
     bool m_started = false;
     bool m_closed = false;
     bool m_discardingOversizedLine = false;

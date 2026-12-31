@@ -21,7 +21,10 @@
 
 #include <KLocalizedString>
 
+#include <QDateTime>
+#include <QElapsedTimer>
 #include <QFileInfo>
+#include <QHash>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QModelIndex>
@@ -151,23 +154,44 @@ QJsonObject clipSummary(const TimelineItemModel &model, int clipId, bool mint)
     return out;
 }
 
-/** All clip session ids on one track, sorted by position. */
-std::vector<int> clipsOnTrack(const TimelineItemModel &model, int trackId)
+/** Clip session ids per requested track, sorted by position, in ONE
+ *  scan of the item model. Calling a per-track scan for every track
+ *  (batch_transitions default) is O(tracks x items); positions are
+ *  captured once instead of being re-queried inside the sort
+ *  comparator O(n log n) times. */
+QHash<int, std::vector<int>> clipsByTrack(const TimelineItemModel &model, const std::vector<int> &trackIds)
 {
-    std::vector<int> ids;
+    QHash<int, std::vector<std::pair<int, int>>> byTrack; // track -> {(position, id)}
+    for (int trackId : trackIds) {
+        byTrack.insert(trackId, {});
+    }
     const int rows = model.rowCount();
     for (int row = 0; row < rows; ++row) {
         const QModelIndex trackIndex = model.index(row, 0);
         const int items = model.rowCount(trackIndex);
         for (int i = 0; i < items; ++i) {
             const int id = model.data(model.index(i, 0, trackIndex), TimelineModel::ItemIdRole).toInt();
-            if (model.isClip(id) && model.getClipTrackId(id) == trackId) {
-                ids.push_back(id);
+            if (!model.isClip(id)) {
+                continue;
+            }
+            auto it = byTrack.find(model.getClipTrackId(id));
+            if (it != byTrack.end()) {
+                it->push_back({model.getClipPosition(id), id});
             }
         }
     }
-    std::sort(ids.begin(), ids.end(), [&model](int a, int b) { return model.getClipPosition(a) < model.getClipPosition(b); });
-    return ids;
+    QHash<int, std::vector<int>> out;
+    for (auto it = byTrack.begin(); it != byTrack.end(); ++it) {
+        auto &pairs = it.value();
+        std::sort(pairs.begin(), pairs.end());
+        std::vector<int> ids;
+        ids.reserve(pairs.size());
+        for (const auto &pair : pairs) {
+            ids.push_back(pair.second);
+        }
+        out.insert(it.key(), std::move(ids));
+    }
+    return out;
 }
 
 QJsonObject baseResult(const ResolvedTimeline &tl, const QString &action)
@@ -186,8 +210,13 @@ struct FrameRange {
 };
 
 /** Silence ranges in the clip's source file via ffmpeg silencedetect,
- *  mapped to timeline frames through the clip in-point. Same QProcess
- *  pattern as writetools_audio loudness. */
+ *  mapped to timeline frames through the clip in-point.
+ *
+ *  Perf: only the clip window is decoded (-ss/-t; a 10 s slice of a
+ *  2 h source no longer decodes 2 h), and raw ranges are cached
+ *  in-process keyed by (path, size, mtime, noise, min, window), so
+ *  the dry_run -> confirm repeat and re-runs with other padding do
+ *  not re-decode. GUI-thread only, like the rest of the MCP tools. */
 bool detectSilences(const ResolvedTimeline &tl, int clipId, double noiseDb, int minFrames, std::vector<FrameRange> &ranges, QString &error)
 {
     const QString binId = tl.model->getClipBinId(clipId);
@@ -196,59 +225,121 @@ bool detectSilences(const ResolvedTimeline &tl, int clipId, double noiseDb, int 
         binClip = pCore->projectItemModel()->getClipByBinID(binId);
     }
     const QString path = binClip ? binClip->url() : QString();
-    if (path.isEmpty() || !QFileInfo::exists(path)) {
+    const QFileInfo info(path);
+    if (path.isEmpty() || !info.isFile()) {
         error = QStringLiteral("detect:true needs the clip's source file on disk, but it could not be resolved (missing media?). Relink it first (media_relink), or pass explicit silence_ranges instead.");
         return false;
     }
     double fps = 25.0;
-    if (const auto &profile = pCore->getCurrentProfile(); profile && profile->frame_rate_den() > 0) {
+    if (const auto &profile = pCore->getCurrentProfile(); profile && profile->frame_rate_den() > 0 && profile->frame_rate_num() > 0) {
         fps = double(profile->frame_rate_num()) / profile->frame_rate_den();
     }
-    const double minSeconds = minFrames / fps;
-    QProcess ffmpeg;
-    ffmpeg.start(QStringLiteral("ffmpeg"),
-                 {QStringLiteral("-hide_banner"), QStringLiteral("-nostats"), QStringLiteral("-i"), path, QStringLiteral("-vn"),
-                  QStringLiteral("-af"),
-                  QStringLiteral("silencedetect=noise=%1dB:d=%2").arg(noiseDb, 0, 'f', 1).arg(minSeconds, 0, 'f', 3),
-                  QStringLiteral("-f"), QStringLiteral("null"), QStringLiteral("-")});
-    if (!ffmpeg.waitForStarted(5000)) {
-        error = QStringLiteral("ffmpeg was not found on PATH; detect:true needs ffmpeg (silencedetect). Install ffmpeg, or pass explicit silence_ranges from media_analyze/a transcript instead.");
-        return false;
+    if (!std::isfinite(fps) || fps <= 0) {
+        fps = 25.0;
     }
-    if (!ffmpeg.waitForFinished(120000)) {
-        ffmpeg.kill();
-        error = QStringLiteral("ffmpeg silence detection timed out after 120s for %1. Pass explicit silence_ranges, or detect on a shorter clip.").arg(path);
-        return false;
-    }
-    const QString output = QString::fromUtf8(ffmpeg.readAllStandardError());
     const int clipPos = tl.model->getClipPosition(clipId);
-    const int clipIn = tl.model->getClipInOut(clipId).first;
-    const int clipEnd = clipPos + tl.model->getClipPlaytime(clipId);
-    const QRegularExpression startRe(QStringLiteral("silence_start:\\s*([0-9.]+)"));
-    const QRegularExpression endRe(QStringLiteral("silence_end:\\s*([0-9.]+)"));
-    double pendingStart = -1;
-    for (const QString &line : output.split(QLatin1Char('\n'))) {
-        const QRegularExpressionMatch sm = startRe.match(line);
-        if (sm.hasMatch()) {
-            pendingStart = sm.captured(1).toDouble();
+    const int clipIn = std::max(0, tl.model->getClipInOut(clipId).first);
+    const qint64 clipEnd64 = qint64(clipPos) + tl.model->getClipPlaytime(clipId);
+    if (clipPos < 0 || clipEnd64 <= clipPos || clipEnd64 > 2147483647) {
+        error = QStringLiteral("detect:true cannot run: the clip has an invalid timeline span (%1..%2). Check the clip with timeline_get, or pass explicit silence_ranges.")
+                    .arg(clipPos)
+                    .arg(clipEnd64);
+        return false;
+    }
+    const int clipEnd = int(clipEnd64);
+    const double windowStart = clipIn / fps;
+    const double windowDuration = (clipEnd - clipPos) / fps;
+    const double minSeconds = minFrames / fps;
+
+    using RawRanges = std::vector<std::pair<double, double>>; // seconds, window-relative
+    static QHash<QString, RawRanges> cache;
+    const QString cacheKey = QStringLiteral("%1|%2|%3|%4|%5|%6|%7")
+                                 .arg(path)
+                                 .arg(info.size())
+                                 .arg(info.lastModified().toMSecsSinceEpoch())
+                                 .arg(noiseDb, 0, 'f', 1)
+                                 .arg(minSeconds, 0, 'f', 3)
+                                 .arg(windowStart, 0, 'f', 3)
+                                 .arg(windowDuration, 0, 'f', 3);
+    RawRanges raw;
+    const auto cached = cache.constFind(cacheKey);
+    if (cached != cache.constEnd()) {
+        raw = cached.value();
+    } else {
+        QProcess ffmpeg;
+        // Input seeking: timestamps in the log are window-relative.
+        ffmpeg.start(QStringLiteral("ffmpeg"),
+                     {QStringLiteral("-hide_banner"), QStringLiteral("-nostats"), QStringLiteral("-ss"),
+                      QString::number(windowStart, 'f', 3), QStringLiteral("-i"), path, QStringLiteral("-t"),
+                      QString::number(windowDuration, 'f', 3), QStringLiteral("-vn"), QStringLiteral("-af"),
+                      QStringLiteral("silencedetect=noise=%1dB:d=%2").arg(noiseDb, 0, 'f', 1).arg(minSeconds, 0, 'f', 3),
+                      QStringLiteral("-f"), QStringLiteral("null"), QStringLiteral("-")});
+        if (!ffmpeg.waitForStarted(5000)) {
+            error = QStringLiteral("ffmpeg was not found on PATH; detect:true needs ffmpeg (silencedetect). Install ffmpeg, or pass explicit silence_ranges from media_analyze/a transcript instead.");
+            return false;
+        }
+        QElapsedTimer elapsed;
+        elapsed.start();
+        while (!ffmpeg.waitForFinished(100)) {
+            ffmpeg.setReadChannel(QProcess::StandardError);
+            const qint64 bufferedStderr = ffmpeg.bytesAvailable();
+            ffmpeg.setReadChannel(QProcess::StandardOutput);
+            if (bufferedStderr > 16 * 1024 * 1024) {
+                ffmpeg.kill();
+                ffmpeg.waitForFinished(5000);
+                error = QStringLiteral("ffmpeg silence detection on %1 produced excessive output and was stopped (raise min_frames). Pass explicit silence_ranges instead.").arg(path);
+                return false;
+            }
+            if (elapsed.elapsed() >= 120000) {
+                ffmpeg.kill();
+                ffmpeg.waitForFinished(5000);
+                error = QStringLiteral("ffmpeg silence detection timed out after 120s for %1. Pass explicit silence_ranges, or detect on a shorter clip.").arg(path);
+                return false;
+            }
+        }
+        if (ffmpeg.exitStatus() != QProcess::NormalExit || ffmpeg.exitCode() != 0) {
+            error = QStringLiteral("ffmpeg silence detection failed for %1 (exit %2; no audio stream?). Pass explicit silence_ranges instead.")
+                        .arg(path)
+                        .arg(ffmpeg.exitCode());
+            return false;
+        }
+        const QString output = QString::fromUtf8(ffmpeg.readAllStandardError());
+        // Timestamps can be negative (start-time offsets); the old
+        // [0-9.]+ silently dropped those silences.
+        static const QRegularExpression startRe(QStringLiteral("silence_start:\\s*(-?[0-9.]+)"));
+        static const QRegularExpression endRe(QStringLiteral("silence_end:\\s*(-?[0-9.]+)"));
+        double pendingStart = -1;
+        for (const QStringView line : QStringView(output).split(QLatin1Char('\n'))) {
+            const QRegularExpressionMatch sm = startRe.match(line.toString());
+            if (sm.hasMatch()) {
+                pendingStart = sm.capturedView(1).toDouble();
+                continue;
+            }
+            const QRegularExpressionMatch em = endRe.match(line.toString());
+            if (em.hasMatch() && pendingStart >= 0) {
+                raw.push_back({pendingStart, em.capturedView(1).toDouble()});
+                pendingStart = -1;
+            }
+        }
+        // Silence running to EOF has a start with no end.
+        if (pendingStart >= 0) {
+            raw.push_back({pendingStart, windowDuration});
+        }
+        if (cache.size() >= 64) {
+            cache.clear(); // crude cap; entries are small
+        }
+        cache.insert(cacheKey, raw);
+    }
+    ranges.reserve(ranges.size() + raw.size());
+    for (const auto &range : raw) {
+        if (!std::isfinite(range.first) || !std::isfinite(range.second)) {
             continue;
         }
-        const QRegularExpressionMatch em = endRe.match(line);
-        if (em.hasMatch() && pendingStart >= 0) {
-            const int from = clipPos + int(std::lround(pendingStart * fps)) - clipIn;
-            const int to = clipPos + int(std::lround(em.captured(1).toDouble() * fps)) - clipIn;
-            const FrameRange clamped{std::max(from, clipPos), std::min(to, clipEnd)};
-            if (clamped.to > clamped.from) {
-                ranges.push_back(clamped);
-            }
-            pendingStart = -1;
-        }
-    }
-    // Silence running to EOF has a start with no end: close it at clip end.
-    if (pendingStart >= 0) {
-        const int from = clipPos + int(std::lround(pendingStart * fps)) - clipIn;
-        if (from < clipEnd) {
-            ranges.push_back({std::max(from, clipPos), clipEnd});
+        const qint64 fromFrame = qint64(clipPos) + std::llround(std::clamp(range.first, -1e9, 1e9) * fps);
+        const qint64 toFrame = qint64(clipPos) + std::llround(std::clamp(range.second, -1e9, 1e9) * fps);
+        const FrameRange clamped{int(std::clamp<qint64>(fromFrame, clipPos, clipEnd)), int(std::clamp<qint64>(toFrame, clipPos, clipEnd))};
+        if (clamped.to > clamped.from) {
+            ranges.push_back(clamped);
         }
     }
     return true;
@@ -263,23 +354,29 @@ ToolResult removeSilences(const ResolvedTimeline &tl, const QJsonObject &args, b
         return ToolResult::error(error);
     }
     const int padding = args.value(QStringLiteral("padding_frames")).toInt(0);
-    if (padding < 0) {
-        return ToolResult::error(QStringLiteral("padding_frames must be >= 0 (frames of silence kept on each side of a cut), got %1.").arg(padding));
+    if (padding < 0 || padding > 100000000) {
+        return ToolResult::error(QStringLiteral("padding_frames must be 0..100000000 (frames of silence kept on each side of a cut), got %1.").arg(padding));
     }
     const bool rippleAll = args.value(QStringLiteral("ripple_all_tracks")).toBool(true);
     const int clipPos = model.getClipPosition(clipId);
-    const int clipEnd = clipPos + model.getClipPlaytime(clipId);
+    const qint64 clipEnd64 = qint64(clipPos) + model.getClipPlaytime(clipId);
+    if (clipPos < 0 || clipEnd64 <= clipPos || clipEnd64 > 2147483647) {
+        return ToolResult::error(QStringLiteral("remove_silences cannot run: the clip has an invalid timeline span (%1..%2). Check it with timeline_get.")
+                                     .arg(clipPos)
+                                     .arg(clipEnd64));
+    }
+    const int clipEnd = int(clipEnd64);
 
     std::vector<FrameRange> ranges;
     QString source;
     if (args.value(QStringLiteral("detect")).toBool(false)) {
         const double noiseDb = args.value(QStringLiteral("noise_db")).toDouble(-40.0);
         const int minFrames = args.value(QStringLiteral("min_frames")).toInt(12);
-        if (noiseDb < -90.0 || noiseDb > 0.0) {
+        if (!std::isfinite(noiseDb) || noiseDb < -90.0 || noiseDb > 0.0) {
             return ToolResult::error(QStringLiteral("noise_db must be within [-90, 0] dB (default -40; lower = only near-digital silence counts), got %1.").arg(noiseDb));
         }
-        if (minFrames < 1) {
-            return ToolResult::error(QStringLiteral("min_frames must be >= 1 (shortest silence worth cutting, default 12), got %1.").arg(minFrames));
+        if (minFrames < 1 || minFrames > 100000000) {
+            return ToolResult::error(QStringLiteral("min_frames must be 1..100000000 (shortest silence worth cutting, default 12), got %1.").arg(minFrames));
         }
         if (!detectSilences(tl, clipId, noiseDb, minFrames, ranges, error)) {
             return ToolResult::error(error);
@@ -304,8 +401,10 @@ ToolResult removeSilences(const ResolvedTimeline &tl, const QJsonObject &args, b
     // drop empties, sort and merge overlaps.
     std::vector<FrameRange> cuts;
     for (FrameRange r : ranges) {
-        r.from = std::max(r.from + padding, clipPos);
-        r.to = std::min(r.to - padding, clipEnd);
+        // qint64 math: explicit ranges/padding near INT_MAX used to
+        // overflow signed int here (undefined behaviour).
+        r.from = int(std::clamp<qint64>(qint64(r.from) + padding, clipPos, clipEnd));
+        r.to = int(std::clamp<qint64>(qint64(r.to) - padding, clipPos, clipEnd));
         if (r.to > r.from) {
             cuts.push_back(r);
         }
@@ -337,8 +436,9 @@ ToolResult removeSilences(const ResolvedTimeline &tl, const QJsonObject &args, b
     }
     out.insert(QStringLiteral("cuts"), plan);
     out.insert(QStringLiteral("total_frames_removed"), totalCut);
-    out.insert(QStringLiteral("duration_before_frames"), model.duration());
-    out.insert(QStringLiteral("duration_after_frames"), model.duration() - totalCut);
+    const int durationBefore = model.duration();
+    out.insert(QStringLiteral("duration_before_frames"), durationBefore);
+    out.insert(QStringLiteral("duration_after_frames"), durationBefore - totalCut);
     if (merged.empty()) {
         out.insert(QStringLiteral("note"), QStringLiteral("No silence range survived padding/clamping; nothing to cut. Lower padding_frames or noise_db threshold (detect) and retry."));
         return ToolResult::ok(out);
@@ -463,6 +563,8 @@ ToolResult roughCut(const ResolvedTimeline &tl, const QJsonObject &args, bool dr
         QString label;
     };
     std::vector<Segment> parsed;
+    parsed.reserve(size_t(segments.size()));
+    QHash<QString, QString> binIdCache; // segments usually repeat one bin clip; resolution scans the bin
     QJsonArray plan;
     int planCursor = cursor;
     for (int i = 0; i < segments.size(); ++i) {
@@ -476,7 +578,13 @@ ToolResult roughCut(const ResolvedTimeline &tl, const QJsonObject &args, bool dr
             return ToolResult::error(QStringLiteral("segments[%1] needs bin_id plus in_frame <= out_frame (source frames, out inclusive). Got bin_id='%2' in=%3 out=%4.")
                                          .arg(i).arg(seg.binText).arg(seg.inFrame).arg(seg.outFrame));
         }
-        seg.binClipId = resolveBinClipId(seg.binText, error);
+        seg.binClipId = binIdCache.value(seg.binText);
+        if (seg.binClipId.isEmpty()) {
+            seg.binClipId = resolveBinClipId(seg.binText, error);
+            if (!seg.binClipId.isEmpty()) {
+                binIdCache.insert(seg.binText, seg.binClipId);
+            }
+        }
         if (seg.binClipId.isEmpty()) {
             return ToolResult::error(QStringLiteral("segments[%1]: %2").arg(i).arg(error));
         }
@@ -626,8 +734,9 @@ ToolResult batchTransitions(const ResolvedTimeline &tl, const QJsonObject &args,
         bool hasMix;
     };
     std::vector<Cut> cuts;
+    const QHash<int, std::vector<int>> byTrack = clipsByTrack(model, trackIds);
     for (int trackId : trackIds) {
-        const std::vector<int> clips = clipsOnTrack(model, trackId);
+        const std::vector<int> &clips = byTrack.constFind(trackId).value(); // present: clipsByTrack seeds every requested track
         for (size_t i = 0; i + 1 < clips.size(); ++i) {
             const int left = clips.at(i);
             const int right = clips.at(i + 1);
@@ -666,6 +775,22 @@ ToolResult batchTransitions(const ResolvedTimeline &tl, const QJsonObject &args,
         return ToolResult::ok(out);
     }
 
+    // Resolve/validate the mix type once per track kind, before any
+    // mutation, instead of a repository lookup per cut.
+    QString mixTypeFor[2]; // [video, audio]
+    bool mixTypeIsAudio[2] = {false, true};
+    for (int kind = 0; kind < 2; ++kind) {
+        const bool audio = kind == 1;
+        QString mixType = type;
+        if (mixType.isEmpty() || mixType == QLatin1String("crossfade") || mixType == QLatin1String("dissolve")) {
+            mixType = audio ? QStringLiteral("mix") : QStringLiteral("luma");
+        }
+        mixTypeFor[kind] = mixType;
+        if (todo > 0 && !TransitionsRepository::get()->exists(mixType)) {
+            return ToolResult::error(QStringLiteral("type '%1' is not a known transition. Use \"crossfade\" (default) or a catalog id from transition_edit action=list. The whole batch was rolled back.").arg(mixType), out);
+        }
+        mixTypeIsAudio[kind] = TransitionsRepository::get()->isAudio(mixType);
+    }
     QJsonArray added;
     QJsonArray skipped;
     for (const Cut &cut : cuts) {
@@ -673,14 +798,8 @@ ToolResult batchTransitions(const ResolvedTimeline &tl, const QJsonObject &args,
             continue;
         }
         const bool audio = model.isAudioTrack(cut.trackId);
-        QString mixType = type;
-        if (mixType.isEmpty() || mixType == QLatin1String("crossfade") || mixType == QLatin1String("dissolve")) {
-            mixType = audio ? QStringLiteral("mix") : QStringLiteral("luma");
-        }
-        if (!TransitionsRepository::get()->exists(mixType)) {
-            return ToolResult::error(QStringLiteral("type '%1' is not a known transition. Use \"crossfade\" (default) or a catalog id from transition_edit action=list. The whole batch was rolled back.").arg(mixType), out);
-        }
-        if (TransitionsRepository::get()->isAudio(mixType) != audio && mixType != QLatin1String("luma") && mixType != QLatin1String("mix")) {
+        const QString &mixType = mixTypeFor[audio ? 1 : 0];
+        if (mixTypeIsAudio[audio ? 1 : 0] != audio && mixType != QLatin1String("luma") && mixType != QLatin1String("mix")) {
             QJsonObject entry;
             entry.insert(QStringLiteral("cut_frame"), cut.cutFrame);
             entry.insert(QStringLiteral("reason"), QString(QLatin1String("type is for ") + (audio ? QStringLiteral("video") : QStringLiteral("audio")) + QStringLiteral(" tracks")));
@@ -774,9 +893,11 @@ void registerWorkflowTools(ToolRegistry &registry)
     props.insert(QStringLiteral("noise_db"), noise);
     QJsonObject minFrames = prop(QStringLiteral("integer"), QStringLiteral("remove_silences detect: shortest silence worth cutting, in frames. Default 12."));
     minFrames.insert(QStringLiteral("minimum"), 1);
+    minFrames.insert(QStringLiteral("maximum"), 100000000);
     props.insert(QStringLiteral("min_frames"), minFrames);
     QJsonObject padding = prop(QStringLiteral("integer"), QStringLiteral("remove_silences: frames of silence kept on each side of every cut. Default 0."));
     padding.insert(QStringLiteral("minimum"), 0);
+    padding.insert(QStringLiteral("maximum"), 100000000);
     props.insert(QStringLiteral("padding_frames"), padding);
     props.insert(QStringLiteral("ripple_all_tracks"), prop(QStringLiteral("boolean"), QStringLiteral("remove_silences: extract the range on every unlocked track (keeps A/V in sync). Default true; false cuts only the clip's track.")));
 

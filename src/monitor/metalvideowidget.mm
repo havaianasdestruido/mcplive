@@ -36,6 +36,7 @@ public:
             [m_ubuf[i] release];
         }
         [m_vbuf release];
+        [m_pipeline release];
         [m_vs.first release];
         [m_vs.second release];
         [m_fs.first release];
@@ -102,6 +103,9 @@ public:
     {
         const QQuickWindow::GraphicsStateInfo &stateInfo(m_window->graphicsStateInfo());
 
+        if (!m_window || !m_vbuf || !m_pipeline) {
+            return;
+        }
         QSGRendererInterface *rif = m_window->rendererInterface();
         id<MTLRenderCommandEncoder> encoder = (id<MTLRenderCommandEncoder>) rif->getResource(
                     m_window, QSGRendererInterface::CommandEncoderResource);
@@ -148,6 +152,10 @@ public:
         void *p = [m_vbuf contents];
         memcpy(p, vertexData, sizeof(vertexData));
 
+        if (stateInfo.currentFrameSlot < 0 || stateInfo.currentFrameSlot >= 3 || !m_ubuf[stateInfo.currentFrameSlot] || !m_vbuf || !m_pipeline) {
+            m_window->endExternalCommands();
+            return;
+        }
         p = [m_ubuf[stateInfo.currentFrameSlot] contents];
         int colorspace = pCore->getCurrentProfile()->colorspace();
         memcpy(p, &colorspace, sizeof(colorspace));
@@ -165,6 +173,10 @@ public:
         int iwidth = sharedFrame.get_image_width();
         int iheight = sharedFrame.get_image_height();
         const uint8_t *image = sharedFrame.get_image(mlt_image_yuv420p);
+        if (!image || iwidth <= 0 || iheight <= 0 || width <= 0 || height <= 0) {
+            m_window->endExternalCommands();
+            return;
+        }
         for (int i = 0; i < 3; i++) {
             [m_texture[i] release];
         }
@@ -220,12 +232,12 @@ private:
     QByteArray m_vertEntryPoint;
     QByteArray m_frag;
     QByteArray m_fragEntryPoint;
-    id<MTLDevice> m_device;
-    id<MTLBuffer> m_vbuf;
+    id<MTLDevice> m_device = nil;
+    id<MTLBuffer> m_vbuf = nil;
     id<MTLBuffer> m_ubuf[3];
     FuncAndLib m_vs;
     FuncAndLib m_fs;
-    id<MTLRenderPipelineState> m_pipeline;
+    id<MTLRenderPipelineState> m_pipeline = nil;
     id<MTLTexture> m_texture[3];
 
     void prepareShader(Stage stage)

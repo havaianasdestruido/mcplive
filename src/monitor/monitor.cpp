@@ -823,6 +823,9 @@ void Monitor::buildBackgroundedProducer(int pos)
         return;
     }
     auto producer = m_controller->sequenceProducer(m_activeSequence);
+    if (!producer) {
+        return;
+    }
     int maxDuration = 0;
     if (m_controller->clipType() == ClipType::Timeline) {
         maxDuration = producer->get_playtime() - 2;
@@ -910,7 +913,9 @@ void Monitor::updateMarkers()
 
 void Monitor::updateDocumentUuid()
 {
-    m_glMonitor->rootObject()->setProperty("documentId", pCore->currentDoc()->uuid());
+    if (m_glMonitor->rootObject() && pCore->currentDoc()) {
+        m_glMonitor->rootObject()->setProperty("documentId", pCore->currentDoc()->uuid());
+    }
 }
 
 void Monitor::slotSeekToPreviousSnap()
@@ -2104,7 +2109,9 @@ void Monitor::slotLoopClip(std::pair<int, int> inOut)
 void Monitor::updateClipProducer(const std::shared_ptr<Mlt::Producer> &prod)
 {
     QMutexLocker lock(&m_openMutex);
-    if (m_glMonitor->setProducer(prod, isActive(), -1)) {
+    // setProducer returns an error code (0 == success); the old test was
+    // inverted and dereferenced prod without a null check.
+    if (prod && m_glMonitor->setProducer(prod, isActive(), -1) == 0) {
         prod->set_speed(1.0);
     }
 }
@@ -3401,7 +3408,7 @@ void Monitor::previewMask(const QString &binId, const QString &maskFile, int in,
     // Set zone
     slotLoadClipZone(QPoint(in, out));
     getControllerProxy()->setMaskMode(maskMode);
-    connect(m_glMonitor->getControllerProxy(), &MonitorProxy::refreshMask, this, &Monitor::updatePreviewMask);
+    connect(m_glMonitor->getControllerProxy(), &MonitorProxy::refreshMask, this, &Monitor::updatePreviewMask, Qt::UniqueConnection);
     loadQmlScene(SceneType::MonitorSceneAutoMask);
 }
 

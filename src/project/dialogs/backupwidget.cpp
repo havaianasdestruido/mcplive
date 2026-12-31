@@ -11,6 +11,26 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include <QPushButton>
 #include <QStandardPaths>
 
+namespace {
+// Escape a literal name for use inside a QDir wildcard filter, so a
+// project named e.g. "a*b" does not list other projects' backups.
+QString escapeWildcard(const QString &text)
+{
+    QString result;
+    result.reserve(text.size());
+    for (const QChar c : text) {
+        if (c == QLatin1Char('*') || c == QLatin1Char('?') || c == QLatin1Char('[') || c == QLatin1Char(']')) {
+            result += QLatin1Char('[');
+            result += c;
+            result += QLatin1Char(']');
+        } else {
+            result += c;
+        }
+    }
+    return result;
+}
+} // namespace
+
 BackupWidget::BackupWidget(const QUrl &projectUrl, QUrl projectFolder, const QString &projectId, QWidget *parent)
     : QDialog(parent)
     , m_projectFolder(std::move(projectFolder))
@@ -24,9 +44,9 @@ BackupWidget::BackupWidget(const QUrl &projectUrl, QUrl projectFolder, const QSt
         m_projectWildcard = QLatin1Char('*');
     } else {
         info_label->setText(i18n("Showing backup files for %1", projectUrl.fileName()));
-        m_projectWildcard = projectUrl.fileName().section(QLatin1Char('.'), 0, -2);
+        m_projectWildcard = escapeWildcard(projectUrl.fileName().section(QLatin1Char('.'), 0, -2));
         if (!projectId.isEmpty()) {
-            m_projectWildcard.append(QLatin1Char('-') + projectId);
+            m_projectWildcard.append(QLatin1Char('-') + escapeWildcard(projectId));
         } else {
             // No project id, it was lost, add wildcard
             m_projectWildcard.append(QLatin1Char('*'));

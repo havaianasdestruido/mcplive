@@ -16,6 +16,7 @@
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDir>
+#include <QFileInfo>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QListWidget>
@@ -33,11 +34,16 @@ SpeechToTextVosk::SpeechToTextVosk(QObject *parent)
     addScript(QStringLiteral("vosk/speechtotext.py"));
 }
 
-const QString SpeechToTextVosk::modelFolder(bool, bool)
+const QString SpeechToTextVosk::modelFolder(bool, bool create)
 {
     QString modelDirectory = KdenliveSettings::vosk_folder_path();
     if (modelDirectory.isEmpty()) {
-        modelDirectory = QStandardPaths::locate(QStandardPaths::AppDataLocation, QStringLiteral("speechmodels"), QStandardPaths::LocateDirectory);
+        modelDirectory = QDir(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)).absoluteFilePath(QStringLiteral("speechmodels"));
+        if (create) {
+            QDir().mkpath(modelDirectory);
+        } else if (!QFileInfo::exists(modelDirectory)) {
+            return QString();
+        }
     }
     return modelDirectory;
 }
@@ -58,12 +64,16 @@ const QStringList SpeechToTextVosk::getInstalledModels()
             final << d;
         }
     }
+    final.sort();
     return final;
 }
 
 bool SpeechToTextVosk::installNewModel(const QString &)
 {
-    return true;
+    // Was a no-op returning true: callers believed a model had been
+    // installed. Vosk models are added by URL/archive in Settings.
+    Q_EMIT setupError(i18n("Vosk models are not downloaded automatically. Add one in Settings > Plugins > Speech to text (download from alphacephei.com/vosk/models, then add the archive)."));
+    return false;
 }
 
 QString SpeechToTextVosk::subtitleScript()

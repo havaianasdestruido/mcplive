@@ -17,7 +17,12 @@
 #include "undohelper.hpp"
 
 #include <QDir>
+#include <QDateTime>
 #include <QDirIterator>
+#include <QHash>
+#include <QRegularExpression>
+#include <QSet>
+#include <QUuid>
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonObject>
@@ -81,7 +86,14 @@ ToolResult noProjectError(const QString &what)
 
 QString binClipWireId(const std::shared_ptr<ProjectClip> &clip)
 {
-    const QString controlUuid = normalizeUuidString(clip->getControlUuid());
+    // getControlUuid() is QUuid::toString(): braced, lower-case. Strip
+    // the braces with one allocation instead of normalizeUuidString()'s
+    // trimmed()+mid()+toLower() chain; fall back for any other shape.
+    const QString raw = clip->getControlUuid();
+    if (raw.size() > 2 && raw.startsWith(QLatin1Char('{')) && raw.endsWith(QLatin1Char('}'))) {
+        return QString(QLatin1String("bin:") + raw.mid(1, raw.size() - 2));
+    }
+    const QString controlUuid = normalizeUuidString(raw);
     return QString(QLatin1String("bin:") + (controlUuid.isEmpty() ? clip->clipId() : controlUuid));
 }
 
@@ -112,13 +124,21 @@ std::shared_ptr<ProjectClip> resolveBinClip(const QString &rawId)
         return nullptr;
     }
     const QString bare = rawId.startsWith(QLatin1String("bin:")) ? rawId.mid(4) : rawId;
-    if (auto clip = model->getClipByBinID(bare)) {
-        return clip;
+    if (QUuid(bare).isNull()) {
+        // Numeric session id (or garbage): the direct lookup is the only
+        // one that can match; a miss is stale, not a reason to scan the
+        // whole bin comparing control uuids.
+        return model->getClipByBinID(bare);
     }
-    const QString wanted = normalizeUuidString(bare);
+    // Persistent form bin:<control_uuid> (what bin_list returns, so the
+    // common case): getClipByBinID(uuid) can never hit -- its key is the
+    // numeric session id -- so skip it and scan once, comparing against
+    // one pre-built braced string (getControlUuid()'s exact form)
+    // instead of normalizing (3 allocations) per clip.
+    const QString wanted = QLatin1Char('{') + normalizeUuidString(bare) + QLatin1Char('}');
     for (const QString &binId : model->getAllClipIds()) {
         if (auto clip = model->getClipByBinID(binId)) {
-            if (normalizeUuidString(clip->getControlUuid()) == wanted) {
+            if (clip->getControlUuid() == wanted) {
                 return clip;
             }
         }
@@ -162,6 +182,11 @@ void pushPropertyEdit(const std::shared_ptr<ProjectClip> &clip, const QMap<QStri
         clip->setProperties(oldProps);
         return true;
     };
+    // FunctionalUndoCommand deliberately does not run redo() on push
+    // (callers are expected to have executed the change already), so
+    // execute it here; without this, media_relink/media_proxy report
+    // success but change nothing until an undo+redo cycle.
+    redo();
     pCore->undoStack()->push(new FunctionalUndoCommand(undo, redo, label));
 }
 
@@ -190,21 +215,69 @@ QJsonObject relinkEntry(const RelinkPlan &plan, bool applied)
     return entry;
 }
 
-// Find files named @p fileName under @p folder. Exact name match only:
+// Index files under @p folder by exact file name, in ONE walk, keeping
+// only the names some target clip needs. Exact name match only:
 // relinking to a differently-named file is the explicit path form.
-QStringList findByFileName(const QString &folder, const QString &fileName, bool recursive)
+// (This used to be findByFileName() called once per target clip, so
+// all_missing with M missing clips walked the whole search tree M
+// times -- O(M x files) directory reads + stats on the main thread,
+// repeated again for clips that share a file name.)
+QHash<QString, QStringList> indexByFileName(const QString &folder, const QSet<QString> &wantedNames, bool recursive)
 {
-    QStringList matches;
+    QHash<QString, QStringList> index;
+    if (wantedNames.isEmpty()) {
+        return index;
+    }
     const QDirIterator::IteratorFlags flags = recursive ? QDirIterator::Subdirectories : QDirIterator::NoIteratorFlags;
     QDirIterator it(folder, QDir::Files | QDir::Readable, flags);
-    while (it.hasNext()) {
+    // sec-a3: bound the walk (search_folder may be the whole home) and
+    // never index a candidate whose canonical path escapes the allowed
+    // read roots -- a same-named symlink inside the folder used to
+    // relink a clip to a file outside the roots, which replacement
+    // probing then opened with MLT.
+    int visited = 0;
+    while (it.hasNext() && ++visited <= 200000) {
         const QString candidate = it.next();
-        if (QFileInfo(candidate).fileName() == fileName) {
-            matches.append(QDir::cleanPath(candidate));
+        // it.fileName() is the name the iterator already parsed; no
+        // QFileInfo reconstruction per directory entry.
+        const QString name = it.fileName();
+        if (wantedNames.contains(name) && pathAllowed(candidate, false)) {
+            index[name].append(QDir::cleanPath(candidate));
         }
     }
-    matches.sort();
-    return matches;
+    for (auto &matches : index) {
+        matches.sort();
+    }
+    return index;
+}
+
+// Frame length of a would-be replacement file, or -1 when MLT cannot
+// open it. Opening an avformat producer is the expensive part of a
+// relink, and the same file is probed again by the clip reload that
+// setProperties(_fullreload) triggers, so cache the length keyed by
+// path+size+mtime: the typical dry_run -> apply sequence and several
+// clips relinked to the same file then probe once. A replaced file
+// (size/mtime change) misses and is re-probed. Dispatch is serial on
+// the main thread, so a plain static cache needs no locking.
+int replacementLength(const QString &newPath)
+{
+    const QFileInfo info(newPath);
+    const QString key = newPath + QLatin1Char('|') + QString::number(info.size()) + QLatin1Char('|') +
+                        QString::number(info.lastModified().toMSecsSinceEpoch());
+    static QHash<QString, int> cache;
+    if (const auto found = cache.constFind(key); found != cache.constEnd()) {
+        return found.value();
+    }
+    int length = -1;
+    std::unique_ptr<Mlt::Producer> replacement(new Mlt::Producer(pCore->getProjectProfile(), newPath.toUtf8().constData()));
+    if (replacement->is_valid()) {
+        length = replacement->get_length();
+    }
+    if (cache.size() >= 256) {
+        cache.clear();
+    }
+    cache.insert(key, length);
+    return length;
 }
 
 ToolResult mediaRelink(const QJsonObject &args)
@@ -280,22 +353,38 @@ ToolResult mediaRelink(const QJsonObject &args)
             }
         }
 
+        // Explicit-path form has exactly one target; resolve and stat
+        // the new file once, before the loop, not once per iteration.
+        QString explicitNewPath;
+        if (!path.isEmpty()) {
+            explicitNewPath = QDir::cleanPath(QFileInfo(path).absoluteFilePath());
+            if (!QFileInfo(explicitNewPath).isFile()) {
+                return codedError(QStringLiteral("invalid_argument"),
+                                  QStringLiteral("path '%1' is not an existing file. Pass the exact new location of '%2', or use search_folder to find "
+                                                 "it by name.")
+                                      .arg(path, targets.isEmpty() ? QString() : QFileInfo(targets.first()->url()).fileName()));
+            }
+        }
+        // Search form: one walk of search_folder for every target.
+        QHash<QString, QStringList> nameIndex;
+        if (path.isEmpty() && !targets.isEmpty()) {
+            QSet<QString> wantedNames;
+            for (const auto &clip : targets) {
+                wantedNames.insert(QFileInfo(clip->url()).fileName());
+            }
+            nameIndex = indexByFileName(cleanFolder, wantedNames, recursive);
+        }
+
         QJsonArray relinked;
         QJsonArray unresolved;
         for (const auto &clip : targets) {
             const QString oldPath = clip->url();
             QString newPath;
             if (!path.isEmpty()) {
-                newPath = QDir::cleanPath(QFileInfo(path).absoluteFilePath());
-                if (!QFileInfo(newPath).isFile()) {
-                    return codedError(QStringLiteral("invalid_argument"),
-                                      QStringLiteral("path '%1' is not an existing file. Pass the exact new location of '%2', or use search_folder to find "
-                                                     "it by name.")
-                                          .arg(path, QFileInfo(oldPath).fileName()));
-                }
+                newPath = explicitNewPath;
             } else {
                 const QString fileName = QFileInfo(oldPath).fileName();
-                const QStringList matches = findByFileName(cleanFolder, fileName, recursive);
+                const QStringList matches = nameIndex.value(fileName);
                 if (matches.isEmpty()) {
                     QJsonObject entry;
                     entry.insert(QStringLiteral("bin_id"), binClipWireId(clip));
@@ -323,6 +412,19 @@ ToolResult mediaRelink(const QJsonObject &args)
                     continue;
                 }
                 newPath = matches.first();
+                // The folder was root-checked, but a symlinked file
+                // inside it can point outside the allowed roots;
+                // relinking to it would read media the roots exclude.
+                if (!pathAllowed(newPath, false)) {
+                    QJsonObject entry;
+                    entry.insert(QStringLiteral("bin_id"), binClipWireId(clip));
+                    entry.insert(QStringLiteral("name"), clip->name());
+                    entry.insert(QStringLiteral("old_path"), oldPath);
+                    entry.insert(QStringLiteral("reason"),
+                                 QStringLiteral("match '%1' resolves outside the allowed roots (symlink?); relink explicitly with bin_id + path inside a root").arg(newPath));
+                    unresolved.append(entry);
+                    continue;
+                }
             }
             if (newPath == QDir::cleanPath(oldPath)) {
                 QJsonObject entry;
@@ -335,15 +437,36 @@ ToolResult mediaRelink(const QJsonObject &args)
             }
 
             RelinkPlan plan{clip, oldPath, newPath, QString()};
-            // Same guard the GUI dialog applies, as a warning instead:
-            // a shorter replacement can break timeline instances.
-            if (clip->isIncludedInTimeline()) {
-                std::unique_ptr<Mlt::Producer> replacement(new Mlt::Producer(pCore->getProjectProfile(), newPath.toUtf8().constData()));
-                if (replacement->is_valid() && replacement->get_length() > 0 &&
-                    replacement->get_length() < static_cast<int>(clip->frameDuration())) {
-                    plan.warning = QStringLiteral("replacement is %1 frames shorter than the original (%2); timeline instances beyond its end may break")
-                                       .arg(static_cast<int>(clip->frameDuration()) - replacement->get_length())
-                                       .arg(static_cast<int>(clip->frameDuration()));
+            // Probe the replacement even when the clip is not on a
+            // timeline: relinking to a file MLT cannot open (wrong
+            // type, truncated download) used to succeed silently and
+            // only surface as a broken clip on reload. Warning, not
+            // refusal: some producers (titles, sequences) probe oddly.
+            const int length = replacementLength(newPath);
+            if (length <= 0) {
+                plan.warning = QStringLiteral("replacement could not be opened as media (unsupported or unreadable file?); relinking may leave the clip broken");
+            } else if (clip->isIncludedInTimeline() && length < static_cast<int>(clip->frameDuration())) {
+                // Same guard the GUI dialog applies, as a warning:
+                // a shorter replacement can break timeline instances.
+                plan.warning = QStringLiteral("replacement is %1 frames shorter than the original (%2); timeline instances beyond its end may break")
+                                   .arg(static_cast<int>(clip->frameDuration()) - length)
+                                   .arg(static_cast<int>(clip->frameDuration()));
+            }
+            // Same file name is not same content: warn when the stored
+            // hash does not match the replacement (search-by-name can
+            // silently swap in different media). The unreadable-media
+            // probe above stays a warning, not a refusal: some producers
+            // (titles, sequences) probe oddly.
+            const QString storedHash = clip->getProducerProperty(QStringLiteral("kdenlive:file_hash"));
+            const ClipType::ProducerType relinkType = clip->clipType();
+            const bool hashIsFileHash = relinkType == ClipType::Audio || relinkType == ClipType::Video || relinkType == ClipType::AV ||
+                                        relinkType == ClipType::Image || relinkType == ClipType::Animation;
+            if (hashIsFileHash && !storedHash.isEmpty()) {
+                const QString newHash = QString::fromLatin1(ProjectClip::calculateHash(newPath).first.toHex());
+                if (!newHash.isEmpty() && newHash != storedHash) {
+                    const QString hashWarning = QStringLiteral("replacement content differs from the original (file hash mismatch); "
+                                                               "same name does not guarantee same media");
+                    plan.warning = plan.warning.isEmpty() ? hashWarning : plan.warning + QStringLiteral("; ") + hashWarning;
                 }
             }
 
@@ -382,7 +505,13 @@ ToolResult mediaRelink(const QJsonObject &args)
 // media_proxy
 // ---------------------------------------------------------------------------
 
-QJsonObject proxyEntry(const std::shared_ptr<ProjectClip> &clip)
+// @p proxyPath is the path to report and stat. Callers that just
+// changed it (enable/disable) pass the new value instead of letting
+// this re-read the producer property and stat the OLD path, which the
+// caller then overwrote in the JSON anyway (wasted stat, and
+// proxy_file_exists described the previous proxy, not the reported
+// one).
+QJsonObject proxyEntry(const std::shared_ptr<ProjectClip> &clip, const QString &proxyPath)
 {
     QJsonObject entry;
     entry.insert(QStringLiteral("bin_id"), binClipWireId(clip));
@@ -390,10 +519,15 @@ QJsonObject proxyEntry(const std::shared_ptr<ProjectClip> &clip)
     entry.insert(QStringLiteral("status"), clipStatusName(clip->clipStatus()));
     entry.insert(QStringLiteral("supports_proxy"), clip->supportsProxy());
     entry.insert(QStringLiteral("has_proxy"), clip->hasProxy());
-    const QString proxyPath = clip->getProducerProperty(QStringLiteral("kdenlive:proxy"));
-    entry.insert(QStringLiteral("proxy_path"), (proxyPath.isEmpty() || proxyPath == QLatin1String("-")) ? QString() : proxyPath);
-    entry.insert(QStringLiteral("proxy_file_exists"), !proxyPath.isEmpty() && proxyPath != QLatin1String("-") && QFileInfo::exists(proxyPath));
+    const bool hasPath = !proxyPath.isEmpty() && proxyPath != QLatin1String("-");
+    entry.insert(QStringLiteral("proxy_path"), hasPath ? proxyPath : QString());
+    entry.insert(QStringLiteral("proxy_file_exists"), hasPath && QFileInfo::exists(proxyPath));
     return entry;
+}
+
+QJsonObject proxyEntry(const std::shared_ptr<ProjectClip> &clip)
+{
+    return proxyEntry(clip, clip->getProducerProperty(QStringLiteral("kdenlive:proxy")));
 }
 
 ToolResult mediaProxy(const QJsonObject &args)
@@ -464,6 +598,15 @@ ToolResult mediaProxy(const QJsonObject &args)
         }
 
         const bool enable = action == QLatin1String("enable");
+        // Resolved lazily on the first eligible clip, then reused:
+        // getCacheDir() re-derives the cache location (QStandardPaths
+        // lookup, path cleaning, document-id parse) and the extension
+        // is a document-property lookup, neither of which changes
+        // between clips. Lazy, so an all-skipped call still does not
+        // fail with proxy_unavailable.
+        QString proxyCachePath;
+        QString proxyExtension;
+        bool proxyTargetResolved = false;
         QJsonArray changed;
         QJsonArray skipped;
         for (const auto &clip : targets) {
@@ -490,18 +633,46 @@ ToolResult mediaProxy(const QJsonObject &args)
                 // Same target path the GUI computes: cache dir + hash +
                 // configured extension (doc property, .mp4 fallback
                 // matching the default proxy profile family).
-                bool ok = false;
-                const QDir cacheDir = doc->getCacheDir(CacheProxy, &ok);
-                if (!ok) {
-                    return codedError(QStringLiteral("proxy_unavailable"),
-                                      QStringLiteral("Proxy cache folder is unavailable for this project, so no proxy can be generated. Save the project "
-                                                     "first, then retry."));
+                if (!proxyTargetResolved) {
+                    bool ok = false;
+                    const QDir cacheDir = doc->getCacheDir(CacheProxy, &ok);
+                    if (!ok) {
+                        return codedError(QStringLiteral("proxy_unavailable"),
+                                          QStringLiteral("Proxy cache folder is unavailable for this project, so no proxy can be generated. Save the project "
+                                                         "first, then retry."));
+                    }
+                    proxyCachePath = cacheDir.absolutePath();
+                    proxyTargetResolved = true;
                 }
-                QString extension = doc->getDocumentProperty(QStringLiteral("proxyextension"));
-                if (extension.isEmpty()) {
-                    extension = QStringLiteral("mp4");
+                // Same extension choice as the GUI: image clips always
+                // png (QImage::save to .mp4 fails); otherwise the doc
+                // property, else the auto profile's extension (default
+                // MJPEG/PCM is mkv, not mp4), else mp4.
+                if (clip->clipType() == ClipType::Image) {
+                    proxyExtension = QStringLiteral("png");
+                } else {
+                    proxyExtension = doc->getDocumentProperty(QStringLiteral("proxyextension"));
+                    if (proxyExtension.isEmpty()) {
+                        proxyExtension = doc->getAutoProxyExtension();
+                    }
+                    if (proxyExtension.isEmpty()) {
+                        proxyExtension = QStringLiteral("mp4");
+                    }
                 }
-                const QString proxyPath = QDir::cleanPath(cacheDir.absoluteFilePath(clip->hash() + QLatin1Char('.') + extension));
+                // sec-a3: proxyextension and the clip hash come from the
+                // (possibly untrusted) document; "../../x" in either
+                // used to aim proxy generation outside the cache dir.
+                static const QRegularExpression safeToken(QStringLiteral("^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"));
+                if (!safeToken.match(proxyExtension).hasMatch() || proxyExtension.contains(QLatin1String(".."))
+                    || !safeToken.match(clip->hash()).hasMatch() || clip->hash().contains(QLatin1String(".."))) {
+                    return codedError(QStringLiteral("invalid_argument"),
+                                      QStringLiteral("Refusing proxy generation: document proxy extension or clip hash contains path characters."));
+                }
+                const QString proxyPath = QDir::cleanPath(QDir(proxyCachePath).absoluteFilePath(clip->hash() + QLatin1Char('.') + proxyExtension));
+                if (!proxyPath.startsWith(QDir::cleanPath(proxyCachePath) + QLatin1Char('/'))) {
+                    return codedError(QStringLiteral("invalid_argument"),
+                                      QStringLiteral("Refusing proxy generation: target escapes the proxy cache folder."));
+                }
                 if (!dryRun) {
                     QMap<QString, QString> oldProps;
                     oldProps.insert(QStringLiteral("kdenlive:proxy"), QStringLiteral("-"));
@@ -509,8 +680,7 @@ ToolResult mediaProxy(const QJsonObject &args)
                     newProps.insert(QStringLiteral("kdenlive:proxy"), proxyPath);
                     pushPropertyEdit(clip, oldProps, newProps, QStringLiteral("Add Proxy Clip"));
                 }
-                QJsonObject entry = proxyEntry(clip);
-                entry.insert(QStringLiteral("proxy_path"), proxyPath);
+                QJsonObject entry = proxyEntry(clip, proxyPath);
                 entry.insert(QStringLiteral("generation"), dryRun ? QStringLiteral("would_start") : QStringLiteral("started"));
                 changed.append(entry);
             } else {
@@ -526,7 +696,7 @@ ToolResult mediaProxy(const QJsonObject &args)
                     newProps.insert(QStringLiteral("resource"), clip->url());
                     pushPropertyEdit(clip, oldProps, newProps, QStringLiteral("Remove Proxy Clip"));
                 }
-                QJsonObject entry = proxyEntry(clip);
+                QJsonObject entry = proxyEntry(clip, QStringLiteral("-"));
                 entry.insert(QStringLiteral("note"), QStringLiteral("proxy detached; the generated file stays in the cache"));
                 changed.append(entry);
             }

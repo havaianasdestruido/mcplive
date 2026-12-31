@@ -28,6 +28,25 @@
 #include <QVBoxLayout>
 #include <QtConcurrent/QtConcurrentRun>
 
+namespace
+{
+// tqdm lines look like " 45%|####  | 1.2G/2.7G"; the old parse fed the
+// whole prefix to toInt() and silently never matched. Take the last
+// valid "<n>%" in the chunk, clamped to 0..100; -1 when there is none.
+int parseDownloadPercent(const QString &feedback)
+{
+    int progress = -1;
+    for (int ix = feedback.indexOf(QLatin1Char('%')); ix >= 0; ix = feedback.indexOf(QLatin1Char('%'), ix + 1)) {
+        bool ok = false;
+        const int value = feedback.left(ix).section(QLatin1Char(' '), -1).section(QLatin1Char('\t'), -1).section(QLatin1Char(':'), -1).simplified().toInt(&ok);
+        if (ok) {
+            progress = qBound(0, value, 100);
+        }
+    }
+    return progress;
+}
+} // namespace
+
 WhisperDownload::WhisperDownload(SpeechToText *engine, const QString &modelName, QWidget *parent)
     : QDialog(parent)
     , m_engine(engine)
@@ -54,6 +73,7 @@ WhisperDownload::WhisperDownload(SpeechToText *engine, const QString &modelName,
     QLabel *lab = new QLabel(i18n("Downloading"), this);
     m_downloadLayout->addWidget(lab);
     m_pb = new QProgressBar(this);
+    m_pb->setRange(0, 0); // indeterminate until the script reports a real %
     m_downloadLayout->addWidget(m_pb);
     m_downloadGroup->setLayout(m_downloadLayout);
     l->addWidget(m_downloadGroup);
@@ -87,7 +107,12 @@ WhisperDownload::WhisperDownload(SpeechToText *engine, const QString &modelName,
                         accept();
                     }
                 } else {
-                    // Hash does not match, not ok, delete model
+                    // Hash does not match: corrupt/partial file. Say so
+                    // instead of silently deleting the model.
+                    m_mw->setMessageType(KMessageWidget::Warning);
+                    m_mw->setText(i18n("Model %1 failed its integrity check (corrupt or incomplete download) and was removed. Install it again to re-download.",
+                                       item->data(WPModelNameRole).toString()));
+                    m_mw->show();
                     deleteModel(i);
                 }
                 break;
@@ -112,15 +137,15 @@ void WhisperDownload::waitForHashChecks()
 
 void WhisperDownload::installFeedback(const QString &feedback)
 {
-    qDebug() << "__________\nSCRIPT FB: " << feedback << "\n______________";
-    if (feedback.contains(QLatin1Char('%'))) {
-        bool ok;
-        int progress = feedback.section(QLatin1Char('%'), 0, 0).simplified().toInt(&ok);
-        if (ok && progress > m_downloadProgress) {
-            // Display download progress
-            m_downloadProgress = progress;
-            m_pb->setValue(m_downloadProgress);
+    const int progress = parseDownloadPercent(feedback);
+    if (progress > m_downloadProgress) {
+        // Display download progress (monotonic: never jump backwards)
+        if (m_downloadProgress == 0 && m_pb->maximum() == 0) {
+            m_pb->setRange(0, 100);
         }
+        m_downloadProgress = progress;
+        m_pb->setValue(m_downloadProgress);
+        m_pb->setFormat(i18n("Downloading… %p%"));
     }
 }
 
@@ -131,18 +156,27 @@ void WhisperDownload::updateDownloadButton(int ix)
         return;
     }
     int installStatus = item->data(WPInstalledRole).toInt();
+    m_bd->setEnabled(true); // abort must stay clickable while downloading
     if (installStatus == InstallStatus::Downloading) {
         // We are already downloading this one
         m_bd->setIcon(QIcon::fromTheme("dialog-cancel"));
         m_bd->setText(i18n("Abort downloads"));
     } else {
-        m_bd->setEnabled(true);
         if (installStatus == InstallStatus::Installed) {
             m_bd->setIcon(QIcon::fromTheme("edit-delete-remove"));
             m_bd->setText(i18n("Remove model"));
         } else {
             m_bd->setIcon(QIcon::fromTheme("list-add"));
-            m_bd->setText(i18n("Install model"));
+            const qulonglong size = item->data(WPSizeRole).toULongLong();
+            m_bd->setText(size > 1 ? i18n("Install model (%1)", KIO::convertSize(size)) : i18n("Install model"));
+            // task=size existed in whisperquery.py but was never sent, so
+            // the size was never shown before downloading gigabytes.
+            // WPSizeRole == 1 is the "query in flight" sentinel.
+            if (size == 0 && !m_engine->hasRunningJobs()) {
+                item->setData(WPSizeRole, qulonglong(1));
+                m_engine->runConcurrentScript(QStringLiteral("whisper/whisperquery.py"),
+                                              {QStringLiteral("task=size"), QStringLiteral("model=%1").arg(item->data(WPModelNameRole).toString())});
+            }
         }
     }
 }
@@ -162,6 +196,10 @@ void WhisperDownload::downloadModel()
         QStringList args = {QStringLiteral("task=download"), QStringLiteral("model=%1").arg(modelName),
                             QStringLiteral("download_root=%1").arg(m_engine->modelFolder(true, true)), QStringLiteral("url=%1").arg(url)};
         m_downloadProgress = 0;
+        m_pb->setRange(0, 0);
+        m_pb->setValue(0);
+        m_pb->setFormat(i18n("Downloading…"));
+        m_downloadGroup->setVisible(true);
         item->setIcon(QIcon::fromTheme(QStringLiteral("task-process-1")));
         m_engine->runConcurrentScript(QStringLiteral("whisper/whisperquery.py"), args, true);
         updateDownloadButton(m_lw->row(item));
@@ -173,6 +211,11 @@ void WhisperDownload::downloadModel()
         Q_EMIT m_engine->abortScript();
         // Remove downloading models
         m_downloadProgress = 0;
+        m_pb->setRange(0, 0);
+        m_pb->setValue(0);
+        m_mw->setMessageType(KMessageWidget::Warning);
+        m_mw->setText(i18n("Download aborted; the partial model file was removed. Installing again restarts the download."));
+        m_mw->show();
         for (int i = 0; i < m_lw->count(); i++) {
             auto item = m_lw->item(i);
             if (item->data(WPInstalledRole).toInt() == InstallStatus::Downloading) {
@@ -220,25 +263,34 @@ void WhisperDownload::parseScriptFeedback(const QString &scriptName, const QStri
             for (auto &s : jobData) {
                 if (s.contains(QLatin1Char(':'))) {
                     const QString modelName = s.section(QLatin1Char(':'), 0, 0).simplified();
-                    qulonglong size = s.section(QLatin1Char(':'), 1).simplified().toULongLong();
-                    qulonglong totalSize = 0;
-                    qDebug() << "////// GOT MODEL NAME AND SIZE: " << modelName << " = " << size;
+                    const qlonglong size = s.section(QLatin1Char(':'), 1).simplified().toLongLong();
                     for (int i = 0; i < m_lw->count(); i++) {
                         QListWidgetItem *item = m_lw->item(i);
-                        qDebug() << "==== TRYING TO MATCH: " << modelName << " = " << item->data(WPModelNameRole).toString();
-                        if (size > 0 && item->data(WPModelNameRole).toString() == modelName) {
-                            // Match
-                            item->setData(WPSizeRole, size);
+                        if (item->data(WPModelNameRole).toString() != modelName) {
+                            continue;
                         }
-                        if (item->checkState() == Qt::Checked) {
-                            totalSize += item->data(WPSizeRole).toULongLong();
+                        if (size > 0) {
+                            item->setData(WPSizeRole, qulonglong(size));
+                            m_mw->setMessageType(KMessageWidget::Information);
+                            m_mw->setText(i18n("Download size: %1. Make sure you have enough free disk space.", KIO::convertSize(size)));
+                            m_mw->show();
+                        } else {
+                            // 0 = already on disk, -1 = could not query.
+                            // Keep the sentinel so selecting the item again
+                            // does not re-query (and loop) while offline.
+                            item->setData(WPSizeRole, qulonglong(1));
+                            if (size < 0) {
+                                m_mw->setMessageType(KMessageWidget::Warning);
+                                m_mw->setText(i18n("Could not determine the download size (offline?). The model can be several GB."));
+                                m_mw->show();
+                            } else {
+                                m_mw->hide();
+                            }
                         }
-                    }
-                    if (totalSize > 0) {
-                        m_mw->setText(i18n("Total download size: %1", KIO::convertSize(totalSize)));
-                        m_mw->show();
-                    } else {
-                        m_mw->hide();
+                        if (i == m_lw->currentRow()) {
+                            updateDownloadButton(i);
+                        }
+                        break;
                     }
                 }
             }
@@ -363,6 +415,8 @@ void WhisperDownload::scriptFinished(const QString &scriptName, const QStringLis
             m_downloadGroup->setVisible(m_engine->hasRunningJobs());
             m_newModelInstalled = true;
             m_downloadProgress = 0;
+            m_pb->setRange(0, 0);
+            m_pb->setValue(0);
             QString modelName;
             for (const auto &a : args) {
                 if (a.startsWith(QStringLiteral("model="))) {

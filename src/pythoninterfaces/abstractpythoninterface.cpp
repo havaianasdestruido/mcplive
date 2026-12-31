@@ -168,6 +168,9 @@ AbstractPythonInterface::AbstractPythonInterface(QObject *parent)
 AbstractPythonInterface::~AbstractPythonInterface()
 {
     qDebug() << ":::: DELETING ABSTRACT PYTHON INTERFACE.....";
+    // Kill any script still running so the waits below return promptly
+    // instead of blocking shutdown on a pip install/download.
+    Q_EMIT abortScript();
     m_watcher.waitForFinished();
 
     if (m_depsWatcher.isRunning()) {
@@ -196,30 +199,41 @@ const QString AbstractPythonInterface::getVenvBinPath()
 void AbstractPythonInterface::rebuildVenv()
 {
 #ifdef Q_OS_WIN
-    const QString pythonName = QStringLiteral("python");
+    const QString pythonName = QStringLiteral("python.exe");
 #else
     const QString pythonName = QStringLiteral("python3");
 #endif
     QDir pluginDir(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation));
-    QFileInfo pyPath(pluginDir.absoluteFilePath(pythonName));
-    if (!pyPath.exists()) { // && pyPath.isSymLink()) {
-        // Recreate venv with updated python path
-        QFile::remove(pyPath.absoluteFilePath());
-        QProcess envProcess;
-        if (pluginDir.cd(getVenvPath())) {
-            QStringList args = {QStringLiteral("-m"), QStringLiteral("venv"), pluginDir.absolutePath(), QStringLiteral("--upgrade")};
-            const QString pythonExec = systemPythonExec();
-            envProcess.start(pythonExec, args);
-            envProcess.waitForStarted();
-            envProcess.waitForFinished(-1);
-            if (envProcess.exitStatus() != QProcess::NormalExit) {
-                Q_EMIT setupMessage(envProcess.readAllStandardError(), KMessageWidget::Warning);
-            } else {
-                Q_EMIT setupMessage(i18n("Successfully rebuilt environment"), KMessageWidget::Positive);
-            }
-        } else {
-            qDebug() << ":::: CANNOT ENTER PLUGIN DIR: " << pluginDir.absoluteFilePath(getVenvPath());
-        }
+    // The venv interpreter lives in <venv>/Scripts (Windows) or
+    // <venv>/bin (POSIX). This used to probe <AppLocalData>/python,
+    // which never exists, so every call "rebuilt" a healthy venv --
+    // on Windows that also fails whenever a venv process still holds
+    // python.exe/pip.exe open, surfacing as a bogus setup error.
+    QFileInfo pyPath(pluginDir.absoluteFilePath(getVenvBinPath() + pythonName));
+    if (pyPath.exists() && pyPath.isExecutable()) {
+        return; // venv interpreter present: nothing to rebuild
+    }
+    if (!pluginDir.cd(getVenvPath())) {
+        qDebug() << ":::: CANNOT ENTER PLUGIN DIR: " << pluginDir.absoluteFilePath(getVenvPath());
+        return;
+    }
+    const QString pythonExec = systemPythonExec();
+    if (pythonExec.isEmpty()) {
+        return; // systemPythonExec() already emitted a teaching error
+    }
+    QProcess envProcess;
+    const QStringList args = {QStringLiteral("-m"), QStringLiteral("venv"), pluginDir.absolutePath(), QStringLiteral("--upgrade")};
+    envProcess.start(pythonExec, args);
+    if (!envProcess.waitForStarted(10000) || !envProcess.waitForFinished(-1)
+        || envProcess.exitStatus() != QProcess::NormalExit || envProcess.exitCode() != 0) {
+        // NormalExit with a non-zero code is still a failure (it used
+        // to be reported as "Successfully rebuilt environment").
+        const QString log = QString::fromLocal8Bit(envProcess.readAllStandardError()).trimmed();
+        Q_EMIT setupMessage(i18n("Could not rebuild the Python environment. Close anything using the plugin "
+                                 "venv, then try again.\n%1", log),
+                            KMessageWidget::Warning);
+    } else {
+        Q_EMIT setupMessage(i18n("Successfully rebuilt environment"), KMessageWidget::Positive);
     }
 }
 
@@ -273,10 +287,10 @@ AbstractPythonInterface::PythonExec AbstractPythonInterface::venvPythonExecs(boo
         QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
         envProcess.setProcessEnvironment(env);
         envProcess.start(sPython, args);
-        envProcess.waitForStarted();
-        envProcess.waitForFinished(-1);
-        if (envProcess.exitStatus() != QProcess::NormalExit) {
-            Q_EMIT setupMessage(envProcess.readAllStandardError(), KMessageWidget::Warning);
+        if (!envProcess.waitForStarted(10000) || !envProcess.waitForFinished(-1)
+            || envProcess.exitStatus() != QProcess::NormalExit || envProcess.exitCode() != 0) {
+            const QString log = QString::fromLocal8Bit(envProcess.readAllStandardError()).trimmed();
+            Q_EMIT setupMessage(i18n("Could not repair the Python environment:\n%1", log), KMessageWidget::Warning);
         } else {
             Q_EMIT setupMessage(QString());
         }
@@ -292,10 +306,11 @@ AbstractPythonInterface::PythonExec AbstractPythonInterface::venvPythonExecs(boo
 
 QString AbstractPythonInterface::systemPythonExec()
 {
-#ifdef Q_OS_WIN
-    const QString pythonName = QStringLiteral("python");
-#else
-    QString pythonName = QStringLiteral("python3");
+    // Compatible interpreters declared by a requirements file, e.g.
+    // "#python3.9,python3.10,..." on its first line. This used to be
+    // honoured only on POSIX: on Windows any "python" in PATH was
+    // accepted, including versions the packages cannot build on.
+    QStringList compatiblePython;
     for (auto i = m_dependencies.cbegin(), end = m_dependencies.cend(); i != end; ++i) {
         QFile deps(i.key());
         if (deps.open(QIODevice::ReadOnly)) {
@@ -303,24 +318,90 @@ QString AbstractPythonInterface::systemPythonExec()
             if (!in.atEnd()) {
                 const QString line = in.readLine();
                 if (line.startsWith(QStringLiteral("#python"))) {
-                    QStringList compatiblePython = line.section(QLatin1Char('#'), 1).split(QLatin1Char(','), Qt::SkipEmptyParts);
-                    for (auto &p : compatiblePython) {
-                        const QString compatPath = QStandardPaths::findExecutable(p);
-                        if (!compatPath.isEmpty()) {
-                            return compatPath;
-                        }
-                    }
-                    setStatus(Broken);
-                    Q_EMIT setupError(
-                        i18n("Cannot find a compatible python version:\n%1\nPlease install it on your system.\n", line.section(QLatin1Char('#'), 1)));
-                    return QString();
+                    compatiblePython = line.section(QLatin1Char('#'), 1).split(QLatin1Char(','), Qt::SkipEmptyParts);
                     break;
                 }
             }
         }
-        deps.close();
     }
-#endif
+
+#ifdef Q_OS_WIN
+    // The Microsoft Store ships 0-byte "python.exe" app-execution
+    // aliases under ...\Microsoft\WindowsApps: findExecutable finds
+    // them, but running one opens the Store (or fails), which made
+    // venv creation die with an empty log. Never accept the stub.
+    const auto isStoreStub = [](const QString &path) {
+        return path.contains(QLatin1String("Microsoft\\WindowsApps"), Qt::CaseInsensitive)
+               || path.contains(QLatin1String("Microsoft/WindowsApps"), Qt::CaseInsensitive);
+    };
+    // The py launcher knows every real install even when PATH does
+    // not; ask it for the interpreter path of a given version.
+    const auto viaPyLauncher = [&isStoreStub](const QString &version) {
+        const QString launcher = QStandardPaths::findExecutable(QStringLiteral("py"));
+        if (launcher.isEmpty() || isStoreStub(launcher)) {
+            return QString();
+        }
+        QProcess probe;
+        probe.start(launcher, {version, QStringLiteral("-c"),
+                               QStringLiteral("import sys; print(sys.executable)")});
+        if (!probe.waitForFinished(10000) || probe.exitStatus() != QProcess::NormalExit || probe.exitCode() != 0) {
+            return QString();
+        }
+        const QString resolved = QString::fromLocal8Bit(probe.readAllStandardOutput()).trimmed();
+        return (!resolved.isEmpty() && QFile::exists(resolved) && !isStoreStub(resolved)) ? resolved : QString();
+    };
+    for (const QString &candidate : compatiblePython) {
+        // "python3.11" -> py -3.11
+        const QString version = candidate.mid(QStringLiteral("python").size());
+        const QString resolved = viaPyLauncher(QLatin1Char('-') + version);
+        if (!resolved.isEmpty()) {
+            return resolved;
+        }
+        const QString inPath = QStandardPaths::findExecutable(candidate);
+        if (!inPath.isEmpty() && !isStoreStub(inPath)) {
+            return inPath;
+        }
+    }
+    if (!compatiblePython.isEmpty()) {
+        setStatus(Broken);
+        Q_EMIT setupError(i18n("Cannot find a compatible Python version (%1).\n"
+                               "Install one from python.org (tick \"Add python.exe to PATH\"), then restart "
+                               "the editor. The Microsoft Store \"python\" alias does not work for plugins.",
+                               compatiblePython.join(QStringLiteral(", "))));
+        return QString();
+    }
+    QString path = viaPyLauncher(QStringLiteral("-3"));
+    if (path.isEmpty()) {
+        for (const QString &name : {QStringLiteral("python"), QStringLiteral("python3")}) {
+            const QString found = QStandardPaths::findExecutable(name);
+            if (!found.isEmpty() && !isStoreStub(found)) {
+                path = found;
+                break;
+            }
+        }
+    }
+    if (path.isEmpty()) {
+        setStatus(Broken);
+        Q_EMIT setupError(i18n("Cannot find Python. Install it from python.org and tick "
+                               "\"Add python.exe to PATH\" during setup, then restart the editor.\n"
+                               "If python opens the Microsoft Store instead, turn off its alias in "
+                               "Settings > Apps > Advanced app settings > App execution aliases."));
+    }
+    return path;
+#else
+    for (const QString &candidate : compatiblePython) {
+        const QString compatPath = QStandardPaths::findExecutable(candidate);
+        if (!compatPath.isEmpty()) {
+            return compatPath;
+        }
+    }
+    if (!compatiblePython.isEmpty()) {
+        setStatus(Broken);
+        Q_EMIT setupError(i18n("Cannot find a compatible python version:\n%1\nPlease install it on your system.\n",
+                               compatiblePython.join(QStringLiteral(", "))));
+        return QString();
+    }
+    const QString pythonName = QStringLiteral("python3");
     const QString path = QStandardPaths::findExecutable(pythonName);
     if (path.isEmpty()) {
         setStatus(Broken);
@@ -330,6 +411,7 @@ QString AbstractPythonInterface::systemPythonExec()
                                pythonName));
     }
     return path;
+#endif
 }
 
 bool AbstractPythonInterface::useSystemPython()
@@ -469,13 +551,22 @@ bool AbstractPythonInterface::setupVenv()
     pluginDir.mkpath(QStringLiteral("."));
 
     QProcess envProcess;
-    // For some reason, this fails in AppImage, but when extracting the Appimage it works...
-    // No workaround found yet for AppImage
+    // AppImage (and other bundled launches) export PYTHONHOME/
+    // PYTHONPATH pointing inside the bundle; a system python picking
+    // those up cannot find its own stdlib/ensurepip, which is why
+    // venv creation "fails in AppImage but works extracted". Strip
+    // them so the system interpreter runs clean.
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    env.remove(QStringLiteral("PYTHONHOME"));
+    env.remove(QStringLiteral("PYTHONPATH"));
+    envProcess.setProcessEnvironment(env);
     QStringList args = {QStringLiteral("-m"), QStringLiteral("venv"), pluginDir.absoluteFilePath(getVenvPath())};
     envProcess.start(pythonExec, args);
-    envProcess.waitForStarted();
-    envProcess.waitForFinished(-1);
-    if (envProcess.exitStatus() == QProcess::NormalExit) {
+    const bool started = envProcess.waitForStarted(10000);
+    if (started) {
+        envProcess.waitForFinished(-1);
+    }
+    if (started && envProcess.exitStatus() == QProcess::NormalExit && envProcess.exitCode() == 0) {
         PythonExec exes = venvPythonExecs(true);
         if (!exes.python.isEmpty() && !exes.pip.isEmpty()) {
             installPackage({QStringLiteral("importlib")});
@@ -484,10 +575,24 @@ bool AbstractPythonInterface::setupVenv()
         }
     }
     m_installStatus = NotInstalled;
-    // ERROR READ JOB OUTPUT
-    QString errorLog = envProcess.readAllStandardOutput();
-    errorLog.append(QStringLiteral("\n%1").arg(envProcess.readAllStandardError()));
-    Q_EMIT setupError(i18n("Cannot create the python virtual environment:\n%1", errorLog));
+    QString errorLog = QString::fromLocal8Bit(envProcess.readAllStandardOutput());
+    errorLog.append(QLatin1Char('\n') + QString::fromLocal8Bit(envProcess.readAllStandardError()));
+    // Teach the fix for the two classic POSIX failures instead of
+    // dumping a raw traceback: Debian/Ubuntu split venv+ensurepip
+    // into a separate package, and macOS /usr/bin/python3 is a stub
+    // until the Command Line Tools are installed.
+    QString hint;
+    if (errorLog.contains(QLatin1String("ensurepip")) || errorLog.contains(QLatin1String("No module named venv"))) {
+        hint = i18n("\nYour Python is missing the venv/ensurepip module. On Debian/Ubuntu install it with "
+                    "\"sudo apt install python3-venv\" (Fedora: \"sudo dnf install python3\"), then try again.");
+    }
+#ifdef Q_OS_MAC
+    if (pythonExec.startsWith(QLatin1String("/usr/bin/python3"))) {
+        hint += i18n("\nThis is the macOS stub Python: install the Command Line Tools "
+                     "(\"xcode-select --install\") or Python from python.org, then restart the editor.");
+    }
+#endif
+    Q_EMIT setupError(i18n("Cannot create the python virtual environment:\n%1%2", errorLog.trimmed(), hint));
 
     // Install failed, remove venv
     const QString venvPath = getVenvPath();
@@ -773,7 +878,9 @@ QString AbstractPythonInterface::runPackageScript(QString mode, bool concurrent,
     QStringList deps = parseDependencies(m_dependencies.keys(), !installAction);
 
     if (concurrent) {
-        (void)QtConcurrent::run(&AbstractPythonInterface::runScript, this, QStringLiteral("checkpackages.py"), deps, mode, concurrent, displayFeedback);
+        // Tracked in m_watcher (waited on in the destructor); a discarded
+        // future let runScript touch this after destruction.
+        m_watcher.addFuture(QtConcurrent::run(&AbstractPythonInterface::runScript, this, QStringLiteral("checkpackages.py"), deps, mode, concurrent, displayFeedback));
         return {};
     } else {
         return runScript(QStringLiteral("checkpackages.py"), deps, mode, concurrent, displayFeedback);
@@ -795,7 +902,7 @@ bool AbstractPythonInterface::installRequirements(QString reqFile)
     qDebug() << "=== CHECKING SETUP...OK";
 
     const QStringList deps = {reqFile};
-    (void)QtConcurrent::run(&AbstractPythonInterface::runScript, this, QStringLiteral("checkpackages.py"), deps, QStringLiteral("--force-install"), true, true);
+    m_watcher.addFuture(QtConcurrent::run(&AbstractPythonInterface::runScript, this, QStringLiteral("checkpackages.py"), deps, QStringLiteral("--force-install"), true, true));
     return true;
 }
 

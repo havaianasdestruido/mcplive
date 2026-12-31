@@ -285,7 +285,9 @@ void SlideshowClip::parseFolder()
                 filter.remove(filter.size() - 1, 1);
             }
         }
-        QString regexp = QLatin1Char('^') + filter + QStringLiteral("\\d+\\.") + ext + QLatin1Char('$');
+        // The base name is literal text, not a pattern: names like
+        // "img[1]_" or "a+_" must not be read as regex syntax.
+        QString regexp = QLatin1Char('^') + QRegularExpression::escape(filter) + QStringLiteral("\\d+\\.") + QRegularExpression::escape(ext) + QLatin1Char('$');
         const QRegularExpression rx(regexp);
         QStringList entries;
         for (const QString &p : std::as_const(result)) {
@@ -420,6 +422,15 @@ QString SlideshowClip::selectedPath(const QUrl &url, bool isMime, QString extens
         for (int i = firstFrame; gap < 100; ++i) {
             path = filter + QString::number(i).rightJustified(precision, QLatin1Char('0'), false) + ext;
             if (dir.exists(path)) {
+                // Keep one slot per frame number in the span, with an empty
+                // entry for a missing frame: callers derive the clip
+                // duration from list.count(), and the MLT pattern below
+                // spans every number from the first to the last frame, gaps
+                // included. Counting only existing files truncated the
+                // tail of sequences with holes (e.g. 001,003,005).
+                while (list->count() < i - firstFrame) {
+                    list->append(QString());
+                }
                 (*list).append(folder + path);
                 gap = 0;
             } else {

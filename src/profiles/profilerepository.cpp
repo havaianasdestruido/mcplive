@@ -10,6 +10,7 @@
 #include <KLocalizedString>
 #include <KMessageBox>
 #include <QDir>
+#include <QSaveFile>
 #include <QStandardPaths>
 #include <algorithm>
 #include <mlt++/MltProfile.h>
@@ -38,16 +39,18 @@ void ProfileRepository::refresh()
     QWriteLocker locker(&m_mutex);
 
     // Build a spec string from a profile's key dimensions for deduplication
+    // One reserved string instead of a QStringList of eight temporaries
+    // plus a join; this runs for every profile on every refresh().
     auto make_spec = [](const std::unique_ptr<ProfileModel> &p) -> QString {
-        const QStringList properties = {QString::number(p->width()),
-            QString::number(p->height()),
-            QString::number(p->frame_rate_num()),
-            QString::number(p->frame_rate_den()),
-            QString::number(p->progressive() ? 1 : 0),
-            QString::number(p->sample_aspect_num()),
-            QString::number(p->sample_aspect_den()),
-            QString::number(p->colorspace())};
-        return properties.join(QLatin1Char('|'));
+        QString spec;
+        spec.reserve(48);
+        const int values[] = {p->width(), p->height(), p->frame_rate_num(), p->frame_rate_den(), p->progressive() ? 1 : 0, p->sample_aspect_num(),
+                              p->sample_aspect_den(), p->colorspace()};
+        for (int value : values) {
+            spec.append(QString::number(value));
+            spec.append(QLatin1Char('|'));
+        }
+        return spec;
     };
 
     // Collect specs of profiles already loaded across previous refresh() calls.
@@ -125,6 +128,13 @@ std::unique_ptr<ProfileModel> &ProfileRepository::getProfile(const QString &path
             default_profile = QStringLiteral("dv_pal");
         }
         if (m_profiles.count(default_profile) == 0) {
+            if (m_profiles.empty()) {
+                // No profile could be loaded at all (broken MLT data path):
+                // dereferencing begin() here was undefined behaviour.
+                qCCritical(KDENLIVE_LOG) << "No profile available at all, returning an invalid fallback profile.";
+                static std::unique_ptr<ProfileModel> fallback(new ProfileModel(QStringLiteral("dv_pal")));
+                return fallback;
+            }
             qCWarning(KDENLIVE_LOG) << "Default profile" << default_profile << "not found. Returning random profile instead.";
             return (*(m_profiles.begin())).second;
         }
@@ -197,16 +207,24 @@ const QString ProfileRepository::saveProfile(ProfileInfo *profile, QString profi
             profilePath = dir.absoluteFilePath(customName + QString::number(i));
         }
     }
-    QFile file(profilePath);
-    if (file.exists()) {
-        newProfile = false;
+    if (!profile->is_valid()) {
+        KMessageBox::error(nullptr, i18n("Refusing to save invalid profile (%1x%2, %3/%4 fps)", profile->width(), profile->height(),
+                                          profile->frame_rate_num(), profile->frame_rate_den()));
+        return QString();
     }
+    // Atomic write: truncating the existing profile first meant a crash or
+    // full disk destroyed it. The description is single-line sanitized so a
+    // description imported from a project file cannot inject extra
+    // "key=value" lines (e.g. a forged width) into the MLT profile file.
+    QString description = profile->description();
+    description.replace(QLatin1Char('\n'), QLatin1Char(' ')).replace(QLatin1Char('\r'), QLatin1Char(' '));
+    QSaveFile file(profilePath);
     if (!file.open(QIODevice::WriteOnly)) {
         KMessageBox::error(nullptr, i18n("Cannot open file %1", profilePath));
         return QString();
     }
     QTextStream out(&file);
-    out << "description=" << profile->description() << '\n'
+    out << "description=" << description << '\n'
         << "frame_rate_num=" << profile->frame_rate_num() << '\n'
         << "frame_rate_den=" << profile->frame_rate_den() << '\n'
         << "width=" << profile->width() << '\n'
@@ -218,11 +236,11 @@ const QString ProfileRepository::saveProfile(ProfileInfo *profile, QString profi
         << "display_aspect_num=" << profile->display_aspect_num() << '\n'
         << "display_aspect_den=" << profile->display_aspect_den() << '\n'
         << "colorspace=" << profile->colorspace() << '\n';
-    if (file.error() != QFile::NoError) {
+    out.flush();
+    if (file.error() != QFile::NoError || !file.commit()) {
         KMessageBox::error(nullptr, i18n("Cannot write to file %1", profilePath));
         profilePath.clear();
     }
-    file.close();
     if (!newProfile) {
         // We edited an existing profile, remove it to trigger a reload
         if (m_profiles.count(profilePath) > 0) {

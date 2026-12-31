@@ -6,11 +6,14 @@
 
 #include "providermodel.hpp"
 #include "kdenlive_debug.h"
+#include "mediacache.hpp"
+#include "providerkeys.hpp"
 
 #include <KConfigGroup>
 #include <KLocalizedString>
 #include <KMessageBox>
 #include <KSharedConfig>
+#include <QCryptographicHash>
 #include <QDateTime>
 #include <QDesktopServices>
 #include <QDir>
@@ -19,9 +22,76 @@
 #include <QJsonValue>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
+#include <QSslConfiguration>
+#include <QSslSocket>
+#include <QFileInfo>
+#include <QNetworkReply>
 #include <QNetworkRequest>
+#include <QStandardPaths>
 #include <QUrlQuery>
 #include <kio/storedtransferjob.h>
+
+#include <functional>
+#include <memory>
+
+namespace {
+// a14: capped, manually-redirected GET for provider API calls.
+// The previous code used Qt's default redirect handling with
+// reply->readAll() and no timeout: (1) a hostile/compromised API
+// endpoint could stream unbounded bytes into RAM; (2) Qt forwards
+// raw Authorization / x-apikey headers across hosts on redirect
+// (verified against a local server in the a14 harness), leaking the
+// user's BYOK key to whatever host a 302 names. Here redirects are
+// followed only to the same https host (max 3), the body is capped,
+// and a stalled transfer times out.
+constexpr qint64 kMaxApiResponseBytes = 8 * 1024 * 1024;
+
+void cappedApiGet(QNetworkAccessManager *manager, QNetworkRequest request, int redirectsLeft,
+                  const std::function<void(const QByteArray &, int, const QString &, const QString &)> &done)
+{
+    request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
+    request.setTransferTimeout(30000);
+    QNetworkReply *reply = manager->get(request);
+    auto body = std::make_shared<QByteArray>();
+    auto overflow = std::make_shared<bool>(false);
+    QObject::connect(reply, &QNetworkReply::readyRead, reply, [reply, body, overflow]() {
+        *body += reply->readAll();
+        if (body->size() > kMaxApiResponseBytes) {
+            *overflow = true;
+            reply->abort();
+        }
+    });
+    QObject::connect(reply, &QNetworkReply::finished, reply, [manager, request, redirectsLeft, done, reply, body, overflow]() {
+        const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const QUrl target = reply->attribute(QNetworkRequest::RedirectionTargetAttribute).toUrl();
+        const QString errorString = reply->errorString();
+        const QNetworkReply::NetworkError error = reply->error();
+        const QString retryAfter = QString::fromLatin1(reply->rawHeader("Retry-After")).trimmed();
+        reply->deleteLater();
+        if (*overflow) {
+            done(QByteArray(), status, QStringLiteral("response exceeded the size cap"), QString());
+            return;
+        }
+        if (status >= 300 && status < 400 && !target.isEmpty()) {
+            const QUrl resolved = request.url().resolved(target);
+            if (redirectsLeft <= 0 || resolved.scheme() != QStringLiteral("https") ||
+                resolved.host().toLower() != request.url().host().toLower() || !resolved.userInfo().isEmpty()) {
+                done(QByteArray(), status, QStringLiteral("refused cross-host or downgrading redirect"), QString());
+                return;
+            }
+            QNetworkRequest next = request;
+            next.setUrl(resolved);
+            cappedApiGet(manager, next, redirectsLeft - 1, done);
+            return;
+        }
+        if (error != QNetworkReply::NoError) {
+            done(QByteArray(), status, errorString, retryAfter);
+            return;
+        }
+        done(*body, status, QString(), retryAfter);
+    });
+}
+} // namespace
 
 ProviderModel::ProviderModel(const QString &path)
     : m_path(path)
@@ -59,6 +129,23 @@ ProviderModel::ProviderModel(const QString &path)
         m_download = m_doc["api"].toObject()["downloadUrls"].toObject();
         m_name = m_doc["name"].toString();
         m_clientkey = m_doc["clientkey"].toString();
+        m_providerId = m_doc["providerId"].toString();
+        m_licenseName = m_doc["licenseName"].toString();
+        m_attributionStrength = m_doc["attribution"].toString();
+        m_byok = ProviderKeys::fromJson(m_doc.object());
+        m_cacheTtlSeconds = m_doc["cacheTtlSeconds"].toInt(0);
+        if (m_byok.isByok()) {
+            // BYOK (Fase 17): only the user's own key, never embedded,
+            // never logged, never saved into the project file.
+            m_clientkey = ProviderKeys::resolve(m_byok);
+        }
+        if (m_byok.isByok() && !m_apiroot.startsWith(QStringLiteral("https://"))) {
+            // BYOK keys must never travel over plain http, whatever
+            // a provider JSON on disk claims (a13).
+            qCWarning(KDENLIVE_LOG) << "Refusing BYOK provider with non-https api root:" << m_name;
+            m_invalid = true;
+            return;
+        }
         m_attribution = m_doc["attributionHtml"].toString();
         m_homepage = m_doc["homepage"].toString();
 
@@ -66,8 +153,6 @@ ProviderModel::ProviderModel(const QString &path)
         if (!m_clientkey.isEmpty()) {
             // all these keys are registered with online-resources@kdenlive.org
             m_clientkey.replace("%freesound_apikey%", "aJuPDxHP7vQlmaPSmvqyca6YwNdP0tPaUnvmtjIn");
-            m_clientkey.replace("%pexels_apikey%", "563492ad6f91700001000001c2c34d4986e5421eb353e370ae5a89d0");
-            m_clientkey.replace("%pixabay_apikey%", "20228828-57acfa09b69e06ae394d206af");
         }
 #endif
 
@@ -107,9 +192,9 @@ void ProviderModel::initOAuth2()
     m_oauth2.setClientIdentifier(ouath2Info["clientId"].toString());
     m_oauth2.setClientIdentifierSharedKey(m_clientkey);
     connect(&m_oauth2, &QOAuth2AuthorizationCodeFlow::refreshTokenChanged, this, [&](const QString &refreshToken) {
-        KSharedConfigPtr config = KSharedConfig::openConfig();
-        KConfigGroup authGroup(config, "OAuth2Authentication" + m_name);
-        authGroup.writeEntry(QStringLiteral("refresh_token"), refreshToken);
+        // a13: refresh tokens are secrets; KWallet first, legacy
+        // config only as fallback/migration source.
+        ProviderKeys::writeSecret(QStringLiteral("oauth2_refresh_") + m_name, refreshToken, true);
     });
 
     m_oauth2.setModifyParametersFunction([&](QAbstractOAuth::Stage stage, QMultiMap<QString, QVariant> *parameters) {
@@ -146,10 +231,18 @@ void ProviderModel::authorize()
 {
     initOAuth2();
 
-    KSharedConfigPtr config = KSharedConfig::openConfig();
-    KConfigGroup authGroup(config, "OAuth2Authentication" + m_name);
-
-    QString strRefreshTokenFromSettings = authGroup.readEntry(QStringLiteral("refresh_token"));
+    QString strRefreshTokenFromSettings = ProviderKeys::readSecret(QStringLiteral("oauth2_refresh_") + m_name);
+    if (strRefreshTokenFromSettings.isEmpty()) {
+        // Pre-a13 location; read once and migrate via writeSecret.
+        KSharedConfigPtr config = KSharedConfig::openConfig();
+        KConfigGroup authGroup(config, "OAuth2Authentication" + m_name);
+        strRefreshTokenFromSettings = authGroup.readEntry(QStringLiteral("refresh_token"));
+        if (!strRefreshTokenFromSettings.isEmpty()
+            && ProviderKeys::writeSecret(QStringLiteral("oauth2_refresh_") + m_name, strRefreshTokenFromSettings)) {
+            authGroup.deleteEntry(QStringLiteral("refresh_token"));
+            config->sync();
+        }
+    }
 
     if (m_oauth2.token().isEmpty()) {
         if (!strRefreshTokenFromSettings.isEmpty()) {
@@ -275,6 +368,31 @@ bool ProviderModel::requiresLogin() const
     return false;
 }
 
+QString ProviderModel::providerId() const
+{
+    return m_providerId;
+}
+
+QString ProviderModel::licenseName() const
+{
+    return m_licenseName;
+}
+
+QString ProviderModel::attributionStrength() const
+{
+    return m_attributionStrength;
+}
+
+bool ProviderModel::hasUserKey() const
+{
+    return !m_clientkey.isEmpty();
+}
+
+ProviderKeys::ByokSpec ProviderModel::byokSpec() const
+{
+    return m_byok;
+}
+
 /**
  * @brief ProviderModel::objectGetValue
  * @param item Object containing the value
@@ -351,7 +469,10 @@ QString ProviderModel::objectGetString(QJsonObject item, const QString &key, con
         QStringList sections = result.split("{");
         for (auto &section : sections) {
             section.remove("{");
-            section.remove(section.indexOf("}"), section.length());
+            const int closeBrace = section.indexOf("}");
+            if (closeBrace >= 0) { // templates like "$https://.../license/" have no placeholder
+                section.remove(closeBrace, section.length());
+            }
 
             // "&" is a placeholder for the parent key
             if (section.startsWith("&")) {
@@ -364,6 +485,25 @@ QString ProviderModel::objectGetString(QJsonObject item, const QString &key, con
     }
 
     return result;
+}
+
+void ProviderModel::reloadUserKey()
+{
+    if (m_byok.isByok()) {
+        m_clientkey = ProviderKeys::resolve(m_byok);
+    }
+}
+
+void ProviderModel::setSearchParamOverride(const QString &key, const QString &value)
+{
+    if (key.isEmpty() || key == QStringLiteral("key") || value.contains(QStringLiteral("%clientkey%"))) {
+        return; // never let an override become a secret channel
+    }
+    if (value.isEmpty()) {
+        m_searchParamOverrides.remove(key);
+    } else {
+        m_searchParamOverrides.insert(key, value);
+    }
 }
 
 QString ProviderModel::replacePlaceholders(QString string, const QString &query, const int page, const QString &id)
@@ -395,6 +535,10 @@ QUrl ProviderModel::getSearchUrl(const QString &searchText, const int page)
     for (const auto &param : array) {
         query.addQueryItem(param.toObject().value("key").toString(), replacePlaceholders(param.toObject().value("value").toString(), searchText, page));
     }
+    for (auto it = m_searchParamOverrides.constBegin(); it != m_searchParamOverrides.constEnd(); ++it) {
+        query.removeQueryItem(it.key());
+        query.addQueryItem(it.key(), it.value());
+    }
     url.setQuery(query);
 
     return url;
@@ -406,37 +550,145 @@ QUrl ProviderModel::getSearchUrl(const QString &searchText, const int page)
  * @param page The page to request
  * Fetch metadata about the available files, if they are not included in the search response (e.g. archive.org)
  */
+QString ProviderModel::searchCacheFile(const QString &searchText, const int page) const
+{
+    // Kept for compatibility; the a12 MediaCache owns the layout.
+    // Key material deliberately excludes the user's API key: the
+    // cache file name and content must never contain the secret.
+    // Non-secret search overrides (Openverse license filter, a11)
+    // are part of the material so a filter change never serves a
+    // response cached under another filter.
+    QString extra;
+    for (auto it = m_searchParamOverrides.constBegin(); it != m_searchParamOverrides.constEnd(); ++it) {
+        extra += it.key() + QLatin1Char('=') + it.value() + QLatin1Char(';');
+    }
+    return MediaCache::searchKeyMaterial(m_providerId, m_name, searchText, page, m_perPage, extra);
+}
+
+int ProviderModel::effectiveCacheTtlSeconds() const
+{
+    const MediaCache::ProviderPolicy policy = MediaCache::policyFor(m_providerId);
+    if (!policy.cacheSearch) {
+        return 0; // no-cache providers stay no-cache (a12 policy)
+    }
+    // Provider JSON may shorten the policy TTL, never extend it
+    // past the terms-driven ceiling (Pixabay 24 h).
+    return m_cacheTtlSeconds > 0 ? qMin(m_cacheTtlSeconds, policy.searchTtlSeconds) : policy.searchTtlSeconds;
+}
+
+QByteArray ProviderModel::readSearchCache(const QString &searchText, const int page) const
+{
+    const std::optional<QByteArray> cached =
+        MediaCache::readSearch(m_providerId, searchCacheFile(searchText, page), effectiveCacheTtlSeconds());
+    return cached ? *cached : QByteArray();
+}
+
+void ProviderModel::writeSearchCache(const QString &searchText, const int page, const QByteArray &data) const
+{
+    if (effectiveCacheTtlSeconds() > 0) {
+        MediaCache::writeSearch(m_providerId, searchCacheFile(searchText, page), data);
+    }
+}
+
+void ProviderModel::getFollowingSafeRedirects(QNetworkRequest request, int redirectsLeft,
+                                              const std::function<void(QNetworkReply *)> &done,
+                                              const std::function<void(QNetworkReply *)> &onSslError)
+{
+    request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
+    QNetworkReply *reply = m_networkManager->get(request);
+    connect(reply, &QNetworkReply::sslErrors, this, [reply, onSslError](const QList<QSslError> &) {
+        onSslError(reply); // fatal: never ignoreSslErrors (a13)
+    });
+    connect(reply, &QNetworkReply::finished, this, [this, reply, request, redirectsLeft, done, onSslError]() {
+        const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const QUrl target = reply->attribute(QNetworkRequest::RedirectionTargetAttribute).toUrl();
+        if (status >= 300 && status < 400 && !target.isEmpty() && redirectsLeft > 0) {
+            const QUrl from = request.url();
+            const QUrl to = from.resolved(target);
+            reply->deleteLater();
+            if (to.scheme() != QStringLiteral("https")) {
+                Q_EMIT searchError(i18nc("@info", "%1 tried to redirect the search to a non-https URL; refused.", m_name));
+                return;
+            }
+            QNetworkRequest next = request;
+            QUrl clean = to;
+            clean.setUserInfo(QString());
+            if (clean.hasQuery()) {
+                QUrlQuery query(clean);
+                for (const QString &param : {QStringLiteral("key"), QStringLiteral("api_key"), QStringLiteral("apikey"),
+                                             QStringLiteral("token"), QStringLiteral("access_token"),
+                                             QStringLiteral("client_secret"), QStringLiteral("subscription_id")}) {
+                    query.removeAllQueryItems(param);
+                }
+                clean.setQuery(query);
+            }
+            next.setUrl(clean);
+            if (from.host().toLower() != to.host().toLower()) {
+                // The user's BYOK credential belongs to the provider
+                // host only; it must not follow a cross-host redirect.
+                next.setRawHeader("Authorization", QByteArray());
+                next.setRawHeader("x-apikey", QByteArray());
+                next.setRawHeader("api-key", QByteArray());
+            }
+            getFollowingSafeRedirects(next, redirectsLeft - 1, done, onSslError);
+            return;
+        }
+        done(reply); // done() owns deleteLater()
+    });
+}
+
 void ProviderModel::slotStartSearch(const QString &searchText, const int page)
 {
+    if (m_byok.isByok() && m_byok.required && m_clientkey.isEmpty()) {
+        // No key, no request: never fall back to a shared/embedded key.
+        Q_EMIT searchError(ProviderKeys::missingKeyMessage(m_name, m_byok));
+        return;
+    }
+    const QByteArray cached = readSearchCache(searchText, page);
+    if (!cached.isEmpty()) {
+        std::pair<QList<ResourceItemInfo>, const int> result = parseSearchResponse(cached);
+        Q_EMIT searchDone(result.first, result.second);
+        return;
+    }
     QUrl uri = getSearchUrl(searchText, page);
 
     if (m_search.value("req").toObject().value("method").toString() == "GET") {
         QNetworkRequest request(uri);
+        QSslConfiguration ssl = QSslConfiguration::defaultConfiguration();
+        ssl.setPeerVerifyMode(QSslSocket::VerifyPeer); // explicit: never ignoreSslErrors (a13)
+        request.setSslConfiguration(ssl);
 
         if (m_search.value("req").toObject().value("header").isArray()) {
             for (const auto &header : m_search.value("req").toObject().value("header").toArray()) {
-                request.setRawHeader(header.toObject().value("key").toString().toUtf8(),
-                                     replacePlaceholders(header.toObject().value("value").toString(), searchText, page).toUtf8());
+                const QString value = header.toObject().value("value").toString();
+                if (m_clientkey.isEmpty() && value.contains(QStringLiteral("%clientkey%"))) {
+                    continue; // optional BYOK: omit auth header entirely
+                }
+                request.setRawHeader(header.toObject().value("key").toString().toUtf8(), replacePlaceholders(value, searchText, page).toUtf8());
             }
         }
-        QNetworkReply *reply = m_networkManager->get(request);
-
-        connect(reply, &QNetworkReply::finished, this, [this, reply]() {
-            if (reply->error() == QNetworkReply::NoError) {
-                QByteArray response = reply->readAll();
+        // a14: cappedApiGet caps the body, times out stalls and
+        // refuses cross-host redirects so the BYOK key in the raw
+        // headers can never be forwarded to another host. TLS errors
+        // stay fatal (no ignoreSslErrors anywhere, a13); they surface
+        // as a generic HTTP 0 search error here.
+        cappedApiGet(m_networkManager, request, 3, [this, searchText, page](const QByteArray &response, int status, const QString &errorString, const QString &retryAfter) {
+            if (errorString.isEmpty()) {
+                writeSearchCache(searchText, page, response);
                 std::pair<QList<ResourceItemInfo>, const int> result = parseSearchResponse(response);
                 Q_EMIT searchDone(result.first, result.second);
-
+            } else if (m_byok.isByok() && (status == 401 || status == 403)) {
+                Q_EMIT searchError(i18nc("@info", "%1 rejected the configured API key (HTTP %2). Check your own key; no built-in key exists.", m_name, status));
+            } else if (status == 429) {
+                Q_EMIT searchError(retryAfter.isEmpty()
+                                       ? i18nc("@info", "%1 rate limit reached (HTTP 429). Wait before searching again; requests are not retried automatically.", m_name)
+                                       : i18nc("@info", "%1 rate limit reached (HTTP 429, Retry-After: %2). Requests are not retried automatically.", m_name, retryAfter));
             } else {
-                Q_EMIT searchError(QStringLiteral("HTTP ") + reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toString());
-                qCDebug(KDENLIVE_LOG) << reply->errorString();
+                Q_EMIT searchError(QStringLiteral("HTTP ") + QString::number(status));
+                // Never log the request URL: some providers carry the
+                // user's key in the query string.
+                qCDebug(KDENLIVE_LOG) << ProviderKeys::redact(errorString, m_clientkey);
             }
-            reply->deleteLater();
-        });
-
-        connect(reply, &QNetworkReply::sslErrors, this, [this, reply]() {
-            Q_EMIT searchError(QStringLiteral("HTTP ") + reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toString());
-            qCDebug(KDENLIVE_LOG) << reply->errorString();
         });
 
     } else {
@@ -478,6 +730,15 @@ std::pair<QList<ResourceItemInfo>, const int> ProviderModel::parseSearchResponse
                                                                               : QString::number(objectGetValue(item.toObject(), "id").toInt()));
             onlineItem.infoUrl = objectGetString(item.toObject(), "url");
             onlineItem.license = objectGetString(item.toObject(), "licenseUrl");
+            onlineItem.providerId = m_providerId;
+            onlineItem.licenseName = objectGetString(item.toObject(), "licenseName");
+            if (onlineItem.licenseName.isEmpty()) {
+                onlineItem.licenseName = m_licenseName;
+            }
+            onlineItem.attribution = objectGetString(item.toObject(), "attribution");
+            if (onlineItem.attribution.isEmpty()) {
+                onlineItem.attribution = m_attributionStrength;
+            }
             onlineItem.imageUrl = objectGetString(item.toObject(), "imageUrl");
             onlineItem.previewUrl = objectGetString(item.toObject(), "previewUrl");
             onlineItem.width = objectGetValue(item.toObject(), "width").toInt();
@@ -550,7 +811,12 @@ QUrl ProviderModel::getFilesUrl(const QString &id)
  */
 void ProviderModel::slotFetchFiles(const QString &id)
 {
-
+    if (m_byok.isByok() && m_byok.required && m_clientkey.isEmpty()) {
+        // Same rule as search: no key, no request (a01).
+        Q_EMIT searchError(ProviderKeys::missingKeyMessage(m_name, m_byok));
+        Q_EMIT fetchedFiles(QStringList(), QStringList());
+        return;
+    }
     QUrl uri = getFilesUrl(id);
 
     if (uri.isEmpty()) {
@@ -567,23 +833,17 @@ void ProviderModel::slotFetchFiles(const QString &id)
                                      replacePlaceholders(header.toObject().value("value").toString()).toUtf8());
             }
         }
-        QNetworkReply *reply = m_networkManager->get(request);
-
-        connect(reply, &QNetworkReply::finished, this, [this, reply, id]() {
-            if (reply->error() == QNetworkReply::NoError) {
-                QByteArray response = reply->readAll();
+        QSslConfiguration ssl = QSslConfiguration::defaultConfiguration();
+        ssl.setPeerVerifyMode(QSslSocket::VerifyPeer); // a14: same as search
+        request.setSslConfiguration(ssl);
+        cappedApiGet(m_networkManager, request, 3, [this, id](const QByteArray &response, int, const QString &errorString, const QString &) {
+            if (errorString.isEmpty()) {
                 std::pair<QStringList, QStringList> result = parseFilesResponse(response, id);
                 Q_EMIT fetchedFiles(result.first, result.second);
-                reply->deleteLater();
             } else {
                 Q_EMIT fetchedFiles(QStringList(), QStringList());
-                qCDebug(KDENLIVE_LOG) << reply->errorString();
+                qCDebug(KDENLIVE_LOG) << ProviderKeys::redact(errorString, m_clientkey);
             }
-        });
-
-        connect(reply, &QNetworkReply::sslErrors, this, [this, reply]() {
-            Q_EMIT fetchedFiles(QStringList(), QStringList());
-            qCDebug(KDENLIVE_LOG) << reply->errorString();
         });
 
     } else {

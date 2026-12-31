@@ -24,6 +24,8 @@
 #include <KMessageBox>
 
 #include <QApplication>
+
+#include <algorithm>
 #include <QFileDialog>
 
 #include <opentimelineio/externalReference.h>
@@ -87,6 +89,8 @@ void OtioExport::exportTimeline(const std::shared_ptr<TimelineItemModel> &timeli
 
     // Export guides as OTIO markers.
     const double fps = projectFps();
+    m_fps = fps;
+    m_binClipCache.clear();
     for (const CommentedTime &marker : timeline->getGuideModel()->getAllMarkers()) {
         const int position = marker.time().frames(fps);
         exportMarker(marker, OTIO_NS::TimeRange(OTIO_NS::RationalTime(position, fps), OTIO_NS::RationalTime(1, fps)), otioTimeline->tracks());
@@ -119,7 +123,7 @@ void OtioExport::exportTrack(const std::shared_ptr<TimelineItemModel> &timeline,
                              OTIO_NS::SerializableObject::Retainer<OTIO_NS::Timeline> &otioTimeline)
 {
     // Create the OTIO track.
-    const double fps = projectFps();
+    const double fps = m_fps;
     std::string trackKind = OTIO_NS::Track::Kind::video;
     if (timeline->isAudioTrack(trackId)) {
         trackKind = OTIO_NS::Track::Kind::audio;
@@ -134,30 +138,46 @@ void OtioExport::exportTrack(const std::shared_ptr<TimelineItemModel> &timeline,
     // Order clips by their position. If there are any mixes, we adjust the
     // clip in and out points to remove overlaps.
     std::vector<ClipData> orderedClips;
+    orderedClips.reserve(size_t(track->getClipsCount()));
     for (int i = 0; i < track->getClipsCount(); ++i) {
         const int clipId = track->getClipByRow(i);
         int clipPos = timeline->getClipPosition(clipId);
         std::pair<int, int> clipInOut = timeline->getClipInOut(clipId);
         const auto mixInfo = track->getMixInfo(clipId);
-        if (mixInfo.first.firstClipId != -1 && mixInfo.first.secondClipId != -1) {
-            auto clipModel = timeline->getClipPtr(clipId);
-            const int offset = clipModel->getMixDuration() - clipModel->getMixCutPosition();
-            clipPos += offset;
-            clipInOut.first += offset;
+        ClipData data;
+        data.id = clipId;
+        if (auto clipModel = timeline->getClipPtr(clipId)) {
+            data.markerModel = clipModel->getMarkerModel();
+            if (mixInfo.first.firstClipId != -1 && mixInfo.first.secondClipId != -1) {
+                const int offset = clipModel->getMixDuration() - clipModel->getMixCutPosition();
+                clipPos += offset;
+                clipInOut.first += offset;
+                data.hasStartMix = true;
+                data.transitionIn = offset;
+                data.transitionOut = mixInfo.first.mixOffset;
+            }
         }
         if (mixInfo.second.firstClipId != -1 && mixInfo.second.secondClipId != -1) {
             auto clipModel = timeline->getClipPtr(mixInfo.second.secondClipId);
             clipInOut.second -= clipModel->getMixCutPosition();
         }
-        orderedClips.push_back({clipId, clipPos, clipInOut.first, clipInOut.second});
+        data.pos = clipPos;
+        data.in = clipInOut.first;
+        data.out = clipInOut.second;
+        orderedClips.push_back(std::move(data));
     }
     std::sort(orderedClips.begin(), orderedClips.end(), [](const ClipData &a, const ClipData &b) { return a.pos < b.pos; });
 
-    // Export clips, gaps, and transitions.
+    // Export clips, gaps, and transitions. Blank size comes from a cursor
+    // over the sorted, mix-adjusted positions: getBlankSizeNearClip does
+    // linear MLT playlist scans per call, making export O(clips^2) per
+    // track on large projects.
+    int cursor = 0;
     for (const auto &clip : orderedClips) {
 
         // OTIO explicitly represents gaps.
-        const int blankSize = track->getBlankSizeNearClip(clip.id, false);
+        const int blankSize = clip.pos > cursor ? clip.pos - cursor : 0;
+        cursor = std::max(cursor, clip.pos + (clip.out - clip.in + 1));
         if (blankSize > 0) {
             OTIO_NS::SerializableObject::Retainer<OTIO_NS::Gap> otioGap(
                 new OTIO_NS::Gap(OTIO_NS::TimeRange(OTIO_NS::RationalTime(0.0, fps), OTIO_NS::RationalTime(blankSize, fps))));
@@ -165,12 +185,10 @@ void OtioExport::exportTrack(const std::shared_ptr<TimelineItemModel> &timeline,
         }
 
         // Convert mixes to OTIO transitions.
-        const auto mixInfo = track->getMixInfo(clip.id);
-        if (mixInfo.first.firstClipId != -1 && mixInfo.first.secondClipId != -1) {
-            auto clipModel = timeline->getClipPtr(clip.id);
+        if (clip.hasStartMix) {
             OTIO_NS::SerializableObject::Retainer<OTIO_NS::Transition> otioTransition(new OTIO_NS::Transition(
-                "Transition", OTIO_NS::Transition::Type::SMPTE_Dissolve,
-                OTIO_NS::RationalTime(clipModel->getMixDuration() - clipModel->getMixCutPosition(), fps), OTIO_NS::RationalTime(mixInfo.first.mixOffset, fps)));
+                "Transition", OTIO_NS::Transition::Type::SMPTE_Dissolve, OTIO_NS::RationalTime(clip.transitionIn, fps),
+                OTIO_NS::RationalTime(clip.transitionOut, fps)));
             otioTrack->append_child(otioTransition);
         }
 
@@ -184,8 +202,12 @@ void OtioExport::exportClip(const std::shared_ptr<TimelineItemModel> &timeline, 
     // Create the OTIO media reference.
     OTIO_NS::SerializableObject::Retainer<OTIO_NS::MediaReference> otioMediaReference;
     const QString clipBinId = timeline->getClipBinId(clip.id);
-    if (std::shared_ptr<ProjectClip> projectClip = pCore->projectItemModel()->getClipByBinID(clipBinId)) {
-        const double mediaFps = projectClip->getOriginalFps();
+    auto binIt = m_binClipCache.find(clipBinId);
+    if (binIt == m_binClipCache.end()) {
+        binIt = m_binClipCache.insert(clipBinId, pCore->projectItemModel()->getClipByBinID(clipBinId));
+    }
+    if (std::shared_ptr<ProjectClip> projectClip = binIt.value()) {
+        const double mediaFps = projectClip->getOriginalFps() > 0 ? projectClip->getOriginalFps() : m_fps;
         const OTIO_NS::TimeRange otioAvailableRange(OTIO_NS::RationalTime(0, mediaFps), OTIO_NS::RationalTime(projectClip->frameDuration(), mediaFps));
 
         if (projectClip->hasUrl()) {
@@ -208,22 +230,18 @@ void OtioExport::exportClip(const std::shared_ptr<TimelineItemModel> &timeline, 
     }
 
     // Create the OTIO clip.
-    auto clipModel = timeline->getClipPtr(clip.id);
-    const double fps = projectFps();
+    const double fps = m_fps;
     OTIO_NS::SerializableObject::Retainer<OTIO_NS::Clip> otioClip(
         new OTIO_NS::Clip(timeline->getClipName(clip.id).toStdString(), otioMediaReference.value,
-                          OTIO_NS::TimeRange(OTIO_NS::RationalTime(clip.in, fps), OTIO_NS::RationalTime(clip.out - clip.in + 1, fps))));
+                          OTIO_NS::TimeRange(OTIO_NS::RationalTime(clip.in, fps), OTIO_NS::RationalTime(std::max(1, clip.out - clip.in + 1), fps))));
     otioTrack->append_child(otioClip);
 
-    // Create the OTIO markers.
-    if (std::shared_ptr<ClipModel> clipModel = timeline->getClipPtr(clip.id)) {
-        if (std::shared_ptr<MarkerListModel> markerModel = clipModel->getMarkerModel()) {
-            for (const CommentedTime &marker : markerModel->getAllMarkers()) {
-
-                const int position = marker.time().frames(fps) - clip.in;
-                exportMarker(marker, OTIO_NS::TimeRange(OTIO_NS::RationalTime(position, fps), OTIO_NS::RationalTime(1, fps)),
-                             OTIO_NS::dynamic_retainer_cast<OTIO_NS::Item>(otioClip));
-            }
+    // Create the OTIO markers (markerModel captured in exportTrack).
+    if (clip.markerModel) {
+        for (const CommentedTime &marker : clip.markerModel->getAllMarkers()) {
+            const int position = marker.time().frames(fps) - clip.in;
+            exportMarker(marker, OTIO_NS::TimeRange(OTIO_NS::RationalTime(position, fps), OTIO_NS::RationalTime(1, fps)),
+                         OTIO_NS::dynamic_retainer_cast<OTIO_NS::Item>(otioClip));
         }
     }
 
@@ -263,11 +281,12 @@ QList<int> OtioExport::getOtioExportTrackOrder(const std::shared_ptr<TimelineIte
     for (int index = 0; index < tracksCount; index++) {
         const int trackId = timeline->getTrackIndexFromPosition(index);
         if (timeline->isAudioTrack(trackId)) {
-            audioTrackIds.prepend(trackId);
+            audioTrackIds.append(trackId);
         } else {
             orderedTrackIds.append(trackId);
         }
     }
+    std::reverse(audioTrackIds.begin(), audioTrackIds.end());
     orderedTrackIds << audioTrackIds;
     return orderedTrackIds;
 }

@@ -10,6 +10,7 @@
 #include <QJsonValue>
 #include <QLocalServer>
 #include <QLocalSocket>
+#include <QPointer>
 #include <QTimer>
 
 namespace Mcp {
@@ -25,6 +26,13 @@ const int kAuthTimeoutMs = 5000;
 // Bridges are per-agent; a handful is plenty. Excess connections are
 // closed immediately instead of queued unauthenticated.
 const int kMaxClients = 16;
+// The auth line is tiny (a token); capping it far below the message
+// cap keeps an unauthenticated peer from making us parse 16 MiB of
+// JSON before the token is even checked.
+const int kMaxAuthLineSize = 4096;
+// Slow-reader bound: past this much queued output the client is
+// dropped instead of growing Qt's write buffer without limit.
+const qint64 kMaxWriteBacklog = 32 * 1024 * 1024;
 
 // Constant-time token comparison: the socket is same-user only, but the
 // token is still a credential and timing oracles are free to avoid.
@@ -32,12 +40,12 @@ bool tokenMatches(const QString &presented, const QString &expected)
 {
     const QByteArray a = presented.toUtf8();
     const QByteArray b = expected.toUtf8();
-    if (a.size() != b.size()) {
-        return false;
-    }
-    unsigned char diff = 0;
-    for (int i = 0; i < a.size(); ++i) {
-        diff |= static_cast<unsigned char>(a.at(i) ^ b.at(i));
+    const int length = qMax(a.size(), b.size());
+    unsigned char diff = static_cast<unsigned char>(a.size() != b.size());
+    for (int i = 0; i < length; ++i) {
+        const unsigned char ca = i < a.size() ? static_cast<unsigned char>(a.at(i)) : 0;
+        const unsigned char cb = i < b.size() ? static_cast<unsigned char>(b.at(i)) : 0;
+        diff = static_cast<unsigned char>(diff | (ca ^ cb));
     }
     return diff == 0;
 }
@@ -74,13 +82,26 @@ bool LocalSocketTransport::listen(const QString &socketName, const QString &toke
     if (socketName.isEmpty()) {
         return fail(QStringLiteral("MCP local socket name is empty."));
     }
-    if (token.isEmpty()) {
-        return fail(QStringLiteral("Refusing to listen without an auth token."));
+    if (token.size() < 32) {
+        // Same floor as the HTTP transport: a short token on a
+        // same-user socket is still brute-forceable by reconnecting.
+        return fail(QStringLiteral("Refusing to listen with an auth token shorter than 32 characters."));
     }
     // Same OS user only; must be set before listen(). On Unix this also
     // restricts the socket file permissions.
     m_server->setSocketOptions(QLocalServer::UserAccessOption);
-    // Clear a stale socket left by a crashed instance of the same user.
+    // Clear a stale socket left by a crashed instance of the same
+    // user -- but never unlink a live instance's socket out from
+    // under it (that would hijack its name for new clients). Probe
+    // first: if something answers, it is not stale.
+    {
+        QLocalSocket probe;
+        probe.connectToServer(socketName);
+        if (probe.waitForConnected(200)) {
+            probe.abort();
+            return fail(QStringLiteral("MCP local socket \"%1\" is already served by a running instance.").arg(socketName));
+        }
+    }
     QLocalServer::removeServer(socketName);
     if (!m_server->listen(socketName)) {
         return fail(QStringLiteral("Could not listen on MCP local socket \"%1\": %2").arg(socketName, m_server->errorString()));
@@ -136,17 +157,30 @@ void LocalSocketTransport::sendMessage(quint64 clientId, const QJsonObject &mess
         return;
     }
     QByteArray line = QJsonDocument(message).toJson(QJsonDocument::Compact);
-    line.append('\n');
-    writeLine(*it, line);
+    if (line.capacity() > line.size()) {
+        writeLine(*it, line.append('\n'));
+    } else { // avoid realloc+copy of a multi-MB line just for the newline
+        writeLine(*it, line, false);
+        writeLine(*it, QByteArrayLiteral("\n"));
+    }
 }
 
 void LocalSocketTransport::broadcast(const QJsonObject &message)
 {
     QByteArray line = QJsonDocument(message).toJson(QJsonDocument::Compact);
-    line.append('\n');
-    for (Client &client : m_clients) {
-        if (client.authenticated) {
-            writeLine(client, line);
+    const bool fits = line.capacity() > line.size();
+    if (fits) {
+        line.append('\n');
+    }
+    const QList<quint64> ids = m_clients.keys();
+    for (quint64 id : ids) {
+        auto it = m_clients.find(id);
+        if (it != m_clients.end() && it->authenticated) {
+            writeLine(*it, line, fits);
+            it = m_clients.find(id); // write may have dropped the client
+            if (!fits && it != m_clients.end()) {
+                writeLine(*it, QByteArrayLiteral("\n"));
+            }
         }
     }
 }
@@ -159,6 +193,7 @@ void LocalSocketTransport::onNewConnection()
             socket->deleteLater();
             continue;
         }
+        socket->setReadBufferSize(kMaxLineSize + 64 * 1024);
         const quint64 id = m_nextClientId++;
         Client client;
         client.socket = socket;
@@ -194,44 +229,75 @@ void LocalSocketTransport::onClientDisconnected(quint64 clientId)
     dropClient(clientId);
 }
 
-void LocalSocketTransport::processBuffer(quint64 clientId, Client &client)
+void LocalSocketTransport::processBuffer(quint64 clientId, Client &clientRef)
 {
+    // Consume by offset, remove once (see StdioTransport::processBuffer):
+    // per-line left()+remove(0,n) is quadratic over pipelined messages.
+    // The Client lives in a QHash: processLine()/sendError() emit into
+    // handlers that may disconnect clients or accept new ones, and a
+    // rehash invalidates a held reference even when this client lives.
+    // Re-find the entry after every such call; never reuse the pointer.
+    Client *client = &clientRef;
+    auto refresh = [this, clientId, &client]() {
+        auto it = m_clients.find(clientId);
+        client = it == m_clients.end() ? nullptr : &it.value();
+        return client != nullptr;
+    };
+    qsizetype consumed = 0;
     for (;;) {
-        const int newline = client.buffer.indexOf('\n');
+        const qsizetype newline = client->buffer.indexOf('\n', qMax(consumed, client->scanOffset));
         if (newline < 0) {
-            if (client.buffer.size() > kMaxLineSize) {
-                if (client.authenticated) {
+            client->scanOffset = client->buffer.size();
+            if (client->buffer.size() - consumed > kMaxLineSize) {
+                if (client->authenticated) {
                     sendError(clientId, -32700, QStringLiteral("Parse error"),
                               QStringLiteral("line exceeds maximum size of %1 bytes").arg(kMaxLineSize));
-                    client.buffer.clear();
-                    client.discardingOversizedLine = true;
+                    if (!refresh()) {
+                        return;
+                    }
+                    client->buffer.clear();
+                    client->scanOffset = 0;
+                    client->discardingOversizedLine = true;
                 } else {
                     dropClient(clientId); // oversized auth line: just close
                 }
+                return;
             }
-            return;
+            break;
         }
-        const QByteArray line = client.buffer.left(newline);
-        client.buffer.remove(0, newline + 1);
-        if (client.discardingOversizedLine) {
-            client.discardingOversizedLine = false;
+        const qsizetype lineSize = newline - consumed;
+        consumed = newline + 1;
+        client->scanOffset = consumed;
+        if (client->discardingOversizedLine) {
+            client->discardingOversizedLine = false;
             continue;
         }
-        if (line.size() > kMaxLineSize) {
-            if (client.authenticated) {
+        // Size-check BEFORE mid() copies the (possibly huge) line.
+        if (lineSize > kMaxLineSize || (!client->authenticated && lineSize > kMaxAuthLineSize)) {
+            if (client->authenticated) {
                 sendError(clientId, -32700, QStringLiteral("Parse error"),
                           QStringLiteral("line exceeds maximum size of %1 bytes").arg(kMaxLineSize));
+                // sendError may have dropped this client or rehashed
+                // m_clients; re-find before touching the entry again.
+                if (!refresh()) {
+                    return;
+                }
                 continue;
             }
             dropClient(clientId);
             return;
         }
-        processLine(clientId, client, line);
-        // processLine may have dropped this client (bad auth) or a signal
-        // handler may have disconnected it; re-check before continuing.
-        if (!m_clients.contains(clientId)) {
+        processLine(clientId, *client, client->buffer.mid(newline - lineSize, lineSize));
+        // processLine may have dropped this client (bad auth), a signal
+        // handler may have disconnected it, or a new client may have
+        // rehashed m_clients; re-find before continuing.
+        if (!refresh()) {
             return;
         }
+    }
+    if (consumed > 0) {
+        client->buffer.remove(0, consumed);
+        client->scanOffset -= consumed;
     }
 }
 
@@ -265,6 +331,15 @@ void LocalSocketTransport::processLine(quint64 clientId, Client &client, const Q
     }
 
     if (parseError.error != QJsonParseError::NoError) {
+        // Bare JSON scalar: valid JSON, invalid request (-32600),
+        // matching the stdio transport.
+        QJsonParseError scalarError;
+        QJsonDocument::fromJson(QByteArray("[") + line + QByteArray("]"), &scalarError);
+        if (scalarError.error == QJsonParseError::NoError) {
+            sendError(clientId, -32600, QStringLiteral("Invalid Request"),
+                      QStringLiteral("message must be a JSON object"));
+            return;
+        }
         sendError(clientId, -32700, QStringLiteral("Parse error"), parseError.errorString());
         return;
     }
@@ -290,11 +365,24 @@ void LocalSocketTransport::sendError(quint64 clientId, int code, const QString &
     sendMessage(clientId, response);
 }
 
-void LocalSocketTransport::writeLine(Client &client, const QByteArray &line)
+void LocalSocketTransport::writeLine(Client &client, const QByteArray &line, bool flush)
 {
+    if (client.socket->bytesToWrite() > kMaxWriteBacklog) {
+        // Drop the slow reader on the next event-loop turn (aborting
+        // inline could re-enter dropClient() during broadcast()).
+        QPointer<QLocalSocket> guard(client.socket);
+        QTimer::singleShot(0, client.socket, [guard]() {
+            if (guard) {
+                guard->abort();
+            }
+        });
+        return;
+    }
     if (client.socket->state() == QLocalSocket::ConnectedState) {
         client.socket->write(line);
-        client.socket->flush();
+        if (flush) {
+            client.socket->flush();
+        }
     }
 }
 

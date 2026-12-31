@@ -52,6 +52,7 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 
 #include "kdenlive_debug.h"
 #include <QAction>
+#include <QApplication>
 #include <QCryptographicHash>
 #include <QFileDialog>
 #include <QJsonArray>
@@ -65,6 +66,7 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include <QSaveFile>
 #include <QTimeZone>
 #include <QUndoGroup>
+#include <algorithm>
 
 static int m_pendingStorage = -1;
 
@@ -76,6 +78,31 @@ static QString getProjectNameFilters(bool ark = true)
     }
     return filter;
 }
+
+namespace {
+// Apply the proxy-folder replacement patterns (set only while moving the
+// project storage folder) to a serialized scene. Each pattern costs a
+// full scan + reallocation of a multi-megabyte string; the empty-map
+// case (normal saves) is a no-op loop. Was copy-pasted at three sites.
+void applyReplacementPatterns(QString &scene, const QMap<QString, QString> &patterns)
+{
+    for (auto it = patterns.constBegin(); it != patterns.constEnd(); ++it) {
+        scene.replace(it.key(), it.value());
+    }
+}
+
+// Autosave settings come from user config; a 0/negative value would turn
+// autosave into "serialize the whole project on every edit" (timer
+// interval 0, or ops threshold already met). Clamp to sane floors.
+int autoSaveIntervalMs()
+{
+    return qMax(1, KdenliveSettings::autosave_time()) * 1000;
+}
+int autoSaveOpsThreshold()
+{
+    return qMax(1, KdenliveSettings::autosave_ops());
+}
+} // namespace
 
 ProjectManager::ProjectManager(QObject *parent)
     : QObject(parent)
@@ -152,7 +179,7 @@ void ProjectManager::init(const QUrl &projectUrl, const QStringList &clipList)
     connect(backupAction, SIGNAL(triggered(bool)), SLOT(slotOpenBackup()));
 
     m_autoSaveTimer.setSingleShot(true);
-    m_autoSaveTimer.setInterval(1000 * KdenliveSettings::autosave_time());
+    m_autoSaveTimer.setInterval(autoSaveIntervalMs());
     connect(&m_autoSaveTimer, &QTimer::timeout, this, &ProjectManager::slotAutoSave);
 }
 
@@ -430,6 +457,7 @@ bool ProjectManager::closeCurrentDocument(bool saveChanges, bool quit)
     }
     // Disable autosave
     m_autoSaveTimer.stop();
+    updateAutoSaveTimer(); // clear a possible pending 0 ms deferral interval
     m_autoSaveChangeCount = 0;
     if ((m_project != nullptr) && m_project->isModified() && saveChanges && !m_project->loading) {
         QString message;
@@ -516,6 +544,7 @@ bool ProjectManager::closeCurrentDocument(bool saveChanges, bool quit)
         delete m_project;
     } else {
         pCore->projectItemModel()->clean(true);
+        delete m_project;
     }
     m_project = nullptr;
     ::mlt_pool_purge();
@@ -612,6 +641,9 @@ bool ProjectManager::newHeadless(const QString &profileName, int videoTracks, in
     documentProperties.insert(QStringLiteral("storagetype"), QString::number(int(KdenliveSettings::defaultprojectstoragetype())));
     QUndoGroup *undoGroup = new QUndoGroup();
     KdenliveDoc *doc = new KdenliveDoc(QString(), undoGroup, profile, documentProperties, QMap<QString, QString>(), projectTracks, audioChannels, nullptr);
+    // The doc's undo stack is parented to undoGroup; give the group to the
+    // doc so it is freed with it instead of leaking per project.
+    undoGroup->setParent(doc);
     m_project = doc;
     initSequenceProperties(m_project->uuid(), {projectTracks.second, projectTracks.first});
     if (!updateTimeline(true, QString(), QString(), QDateTime(), 0)) {
@@ -636,6 +668,7 @@ bool ProjectManager::writeProjectFile(const QString &outputFileName, bool saveOv
 {
     // Disable autosave while saving
     m_autoSaveTimer.stop();
+    updateAutoSaveTimer(); // clear a possible pending 0 ms deferral interval
     m_autoSaveChangeCount = 0;
     if (interactive && pCore->monitorManager()) {
         pCore->monitorManager()->pauseActiveMonitor();
@@ -669,13 +702,7 @@ bool ProjectManager::writeProjectFile(const QString &outputFileName, bool saveOv
     checkProjectIntegrity();
     pCore->projectItemModel()->ensureRelativeTitlerPaths(saveFolder);
     QString scene = projectSceneList(saveFolder).first;
-    if (!m_replacementPattern.isEmpty()) {
-        QMapIterator<QString, QString> i(m_replacementPattern);
-        while (i.hasNext()) {
-            i.next();
-            scene.replace(i.key(), i.value());
-        }
-    }
+    applyReplacementPatterns(scene, m_replacementPattern);
     m_project->updateWorkFilesAfterSave();
     QString saveError;
     if (!m_project->saveSceneList(outputFileName, scene, saveOverExistingFile, timeStamp, interactive, &saveError)) {
@@ -696,8 +723,11 @@ bool ProjectManager::writeProjectFile(const QString &outputFileName, bool saveOv
         // Save timeline thumbnails (cache only; the GUI regenerates them)
         std::unordered_map<QString, std::vector<int>> thumbKeys = pCore->window()->getCurrentTimeline()->controller()->getThumbKeys();
         pCore->projectItemModel()->updateCacheThumbnail(thumbKeys);
-        // Remove duplicates
-        for (auto p : thumbKeys) {
+        // Remove duplicates. This used to iterate by value (`auto p`), so
+        // it sorted/deduped a copy of each vector and discarded the
+        // result: saveCachedThumbs() then re-checked every duplicate
+        // frame (linear find + stat) on the GUI thread at every save.
+        for (auto &p : thumbKeys) {
             std::sort(p.second.begin(), p.second.end());
             auto last = std::unique(p.second.begin(), p.second.end());
             p.second.erase(last, p.second.end());
@@ -920,14 +950,28 @@ bool ProjectManager::checkForBackupFile(const QUrl &url, bool newFile)
         sourceTime = sourceInfo.lastModified();
     }
     KAutoSaveFile *orphanedFile = nullptr;
+    QDateTime orphanedTime;
     if (!staleFiles.isEmpty()) {
         for (KAutoSaveFile *stale : staleFiles) {
             if (!stale->open(QIODevice::ReadWrite)) {
                 delete stale;
                 continue;
             }
-            if (!orphanedFile && (!sourceTime.isValid() || QFileInfo(stale->fileName()).lastModified() > sourceTime)) {
+            const QFileInfo staleInfo(stale->fileName());
+            // An empty stale file is the leftover of a successful save
+            // (saveFile() truncates the autosave) or of a crash during the
+            // autosave write; offering to "recover" it only leads to a
+            // corrupted-file error. Discard it.
+            if (staleInfo.size() <= 0) {
+                delete stale;
+                continue;
+            }
+            // Keep the newest recoverable autosave, not the first one the
+            // stale-file scan happened to return; the others are deleted.
+            if ((!sourceTime.isValid() || staleInfo.lastModified() > sourceTime) && (!orphanedFile || staleInfo.lastModified() > orphanedTime)) {
+                delete orphanedFile;
                 orphanedFile = stale;
+                orphanedTime = staleInfo.lastModified();
             } else {
                 delete stale;
             }
@@ -948,7 +992,11 @@ bool ProjectManager::checkForBackupFile(const QUrl &url, bool newFile)
 bool ProjectManager::isSupportedArchive(const QUrl &url)
 {
     QMimeDatabase db;
-    QMimeType mime = db.mimeTypeForUrl(url);
+    return isSupportedArchive(db.mimeTypeForUrl(url));
+}
+
+bool ProjectManager::isSupportedArchive(const QMimeType &mime)
+{
     return mime.inherits(QStringLiteral("application/x-compressed-tar")) || mime.inherits(QStringLiteral("application/zip"));
 }
 
@@ -956,7 +1004,10 @@ void ProjectManager::openFile(const QUrl &url)
 {
     // Make sure the url is a Kdenlive project file
     bool freshStart = m_project == nullptr;
-    if (isSupportedArchive(url)) {
+    // One mime lookup for both checks below: mimeTypeForUrl() can sniff
+    // the file contents, and this used to run it twice per open.
+    const QMimeType mime = QMimeDatabase().mimeTypeForUrl(url);
+    if (isSupportedArchive(mime)) {
         // Opening a compressed project file, we need to process it
         Q_EMIT pCore->GUISetupDone();
         QPointer<ArchiveWidget> ar = new ArchiveWidget(url);
@@ -985,7 +1036,7 @@ void ProjectManager::openFile(const QUrl &url)
     }
 
     if (!url.fileName().endsWith(".kdenlive")) {
-        if (!isKdenliveProjectFile(url)) {
+        if (!mime.name().contains(QLatin1String("kdenlive"))) {
             // Not a project file, open as clip
             m_loadClipsOnOpen = {url.toLocalFile()};
             m_startUrl.clear();
@@ -1405,8 +1456,10 @@ void ProjectManager::doOpenFileHeadless(const QUrl &url)
 
     // if we could not open the file, and could not recover (or user declined), stop now
     if (!openResult.isSuccessful() || !doc) {
+        delete undoGroup;
         return;
     }
+    undoGroup->setParent(doc);
 
     // Set default target tracks to upper audio / lower video tracks
     m_project = doc;
@@ -1430,7 +1483,7 @@ void ProjectManager::doOpenFileHeadless(const QUrl &url)
         activeUuid = m_project->uuid();
     }
 
-    auto timeline = m_project->getTimeline(activeUuid);
+    auto timeline = m_project->getTimeline(activeUuid, true);
     testSetActiveTimeline(timeline);
 }
 
@@ -1528,9 +1581,17 @@ void ProjectManager::slotStartAutoSave()
 {
     m_autoSaveChangeCount++;
     if (m_autoSaveChangeCount >= KdenliveSettings::autosave_ops() && m_lastSave.elapsed() > 5000) {
-        // If the project was modified a lot, force save
-        m_autoSaveTimer.stop();
-        slotAutoSave();
+        // If the project was modified a lot, force save, but not synchronously:
+        // this slot runs from QUndoStack::indexChanged, i.e. nested inside
+        // push()/undo()/redo(), possibly in the middle of a composite
+        // operation. Serializing the whole project (MLT XML consumer +
+        // prepareSave() + file write, all on the GUI thread) there stalls
+        // the edit itself and can capture an intermediate state. A 0 ms
+        // single-shot timer defers it to the next event-loop pass, after the
+        // current operation completes; further edits coalesce into the
+        // pending timer, and close/save still cancel it via stop().
+        // slotAutoSave() restores the regular interval before doing anything.
+        m_autoSaveTimer.start(0);
     } else if (!m_autoSaveTimer.isActive()) {
         m_autoSaveTimer.start(); // will trigger slotAutoSave() in 1 minute
     }
@@ -1543,13 +1604,30 @@ void ProjectManager::updateAutoSaveTimer()
 
 void ProjectManager::slotAutoSave()
 {
-    if (m_project->loading || m_project->closing) {
+    // Undo the temporary 0 ms interval used to defer a forced autosave out
+    // of the undo stack (see slotStartAutoSave), on every exit path, so a
+    // later start() waits the configured autosave_time again.
+    updateAutoSaveTimer();
+    if (m_project == nullptr || m_project->loading || m_project->closing) {
         // Dont start autosave if the project is still loading
         return;
     }
-    if (!pCore->window()->m_commandStack->activeStack()->canUndo()) {
-        // An operation is in progress, wait for its completion
-        m_autoSaveChangeCount = KdenliveSettings::autosave_ops();
+    const auto *activeStack = pCore->window() && pCore->window()->m_commandStack ? pCore->window()->m_commandStack->activeStack() : nullptr;
+    if (activeStack == nullptr || !activeStack->canUndo() || QApplication::mouseButtons() != Qt::NoButton) {
+        if (!m_project->isModified() && QApplication::mouseButtons() == Qt::NoButton) {
+            // Nothing to recover that the saved file does not already
+            // hold (e.g. the user undid back to the clean state).
+            // Keeping the change count pinned at the forced-autosave
+            // threshold would re-trigger this on every later edit
+            // burst (a13).
+            m_autoSaveChangeCount = 0;
+            return;
+        }
+        // Operation or drag in progress: defer instead of dropping
+        // the autosave or freezing mid-gesture. Re-arm in 5 s;
+        // slotAutoSave() restores the configured interval on entry.
+        m_autoSaveChangeCount = qMax(m_autoSaveChangeCount, autoSaveOpsThreshold());
+        m_autoSaveTimer.start(5000);
         return;
     }
     Q_EMIT pCore->startAutoSave();
@@ -1557,16 +1635,13 @@ void ProjectManager::slotAutoSave()
     prepareSave();
     QString saveFolder = m_project->url().adjusted(QUrl::RemoveFilename | QUrl::StripTrailingSlash).toLocalFile();
     QString scene = projectSceneList(saveFolder).first;
-    if (!m_replacementPattern.isEmpty()) {
-        QMapIterator<QString, QString> i(m_replacementPattern);
-        while (i.hasNext()) {
-            i.next();
-            scene.replace(i.key(), i.value());
-        }
-    }
-    if (!scene.contains(QLatin1String("<track "))) {
+    applyReplacementPatterns(scene, m_replacementPattern);
+    if (scene.lastIndexOf(QLatin1String("<track ")) < 0) {
         // In some unexplained cases, the MLT playlist is corrupted and all tracks are deleted. Don't save in that case.
         pCore->displayMessage(i18n("Project was corrupted, cannot backup. Please close and reopen your project file to recover last backup"), ErrorMessage);
+        m_autoSaveChangeCount = 0;
+        m_lastSave.start();
+        m_autoSaveTimer.start();
         return;
     }
     m_project->slotAutoSave(scene);
@@ -1643,11 +1718,24 @@ QString ProjectManager::documentNotes() const
         // erasing the user's notes on save.
         return pCore->projectItemModel()->preservedGuiProperty(QStringLiteral("kdenlive:documentnotes"));
     }
-    QString text = m_notesPlugin->widget()->toPlainText().simplified();
-    if (text.isEmpty()) {
-        return QString();
+    // prepareSave() runs on every autosave (60 s / 25 ops by default), so
+    // this must be cheap when the notes did not change. Previously it
+    // built toPlainText() + simplified() copies just to test emptiness,
+    // then re-serialized the whole notes document to HTML every time.
+    // QTextDocument::revision() bumps on every edit (including setHtml()
+    // when another project loads into the same widget), so it keys the
+    // cache safely together with the document identity.
+    NotesWidget *widget = m_notesPlugin->widget();
+    QTextDocument *document = widget->document();
+    if (document == m_notesCacheDocument && document->revision() == m_notesCacheRevision) {
+        return m_notesCacheHtml;
     }
-    return m_notesPlugin->widget()->toHtml();
+    const QString text = widget->toPlainText();
+    const bool hasText = std::any_of(text.cbegin(), text.cend(), [](QChar c) { return !c.isSpace(); });
+    m_notesCacheDocument = document;
+    m_notesCacheRevision = document->revision();
+    m_notesCacheHtml = hasText ? widget->toHtml() : QString();
+    return m_notesCacheHtml;
 }
 
 void ProjectManager::slotAddProjectNote()
@@ -2151,13 +2239,7 @@ void ProjectManager::saveWithUpdatedProfile(const QString &updatedProfile)
         }
         prepareSave();
         QString scene = projectSceneList(saveFolder).first;
-        if (!m_replacementPattern.isEmpty()) {
-            QMapIterator<QString, QString> i(m_replacementPattern);
-            while (i.hasNext()) {
-                i.next();
-                scene.replace(i.key(), i.value());
-            }
-        }
+        applyReplacementPatterns(scene, m_replacementPattern);
         tmpFile.write(scene.toUtf8());
         if (tmpFile.error() != QFile::NoError) {
             tmpFile.close();
@@ -2344,6 +2426,7 @@ bool ProjectManager::openTimeline(const QString &id, int ix, const QUuid &uuid, 
 
     // Disable autosave while creating timelines
     m_autoSaveTimer.stop();
+    updateAutoSaveTimer(); // clear a possible pending 0 ms deferral interval
     std::shared_ptr<ProjectClip> clip = pCore->projectItemModel()->getClipByBinID(id);
     if (clip->clipStatus() == FileStatus::StatusMissing) {
         return false;
@@ -2401,7 +2484,7 @@ bool ProjectManager::openTimeline(const QString &id, int ix, const QUuid &uuid, 
         Mlt::Properties sequenceProperties;
         sequenceProperties.pass_values(playlistProps, "kdenlive:sequenceproperties.");
         for (int i = 0; i < sequenceProperties.count(); i++) {
-            m_project->setSequenceProperty(uuid, qstrdup(sequenceProperties.get_name(i)), qstrdup(sequenceProperties.get(i)));
+            m_project->setSequenceProperty(uuid, QString(sequenceProperties.get_name(i)), QString(sequenceProperties.get(i)));
         }
         std::pair<int, int> durations = timelineModel->durations();
         int duration = durations.second > 0 ? durations.second : durations.first + 1;
@@ -2445,7 +2528,7 @@ bool ProjectManager::openTimeline(const QString &id, int ix, const QUuid &uuid, 
         Mlt::Properties sequenceProperties;
         sequenceProperties.pass_values(playlistProps, "kdenlive:sequenceproperties.");
         for (int i = 0; i < sequenceProperties.count(); i++) {
-            m_project->setSequenceProperty(uuid, qstrdup(sequenceProperties.get_name(i)), qstrdup(sequenceProperties.get(i)));
+            m_project->setSequenceProperty(uuid, QString(sequenceProperties.get_name(i)), QString(sequenceProperties.get(i)));
         }
 
         const QUuid sourceDocUuid(m_project->getSequenceProperty(uuid, QStringLiteral("documentuuid")));
@@ -2539,7 +2622,7 @@ bool ProjectManager::buildTimeline(const QString &binId, const QUuid &uuid)
     Mlt::Properties sequenceProperties;
     sequenceProperties.pass_values(playlistProps, "kdenlive:sequenceproperties.");
     for (int i = 0; i < sequenceProperties.count(); i++) {
-        m_project->setSequenceProperty(uuid, qstrdup(sequenceProperties.get_name(i)), qstrdup(sequenceProperties.get(i)));
+        m_project->setSequenceProperty(uuid, QString(sequenceProperties.get_name(i)), QString(sequenceProperties.get(i)));
     }
 
     const QUuid sourceDocUuid(m_project->getSequenceProperty(uuid, QStringLiteral("documentuuid")));

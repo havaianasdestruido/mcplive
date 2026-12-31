@@ -32,6 +32,27 @@ D3DVideoWidget::~D3DVideoWidget()
 
 void D3DVideoWidget::initialize()
 {
+    // sceneGraphInitialized can fire again; release the previous COM
+    // objects instead of leaking them by overwriting the pointers.
+    for (int i = 0; i < 3; i++) {
+        if (m_texture[i]) {
+            m_texture[i]->Release();
+            m_texture[i] = nullptr;
+        }
+    }
+    auto release = [](auto *&p) {
+        if (p) {
+            p->Release();
+            p = nullptr;
+        }
+    };
+    release(m_vs);
+    release(m_ps);
+    release(m_vbuf);
+    release(m_cbuf);
+    release(m_inputLayout);
+    release(m_rastState);
+    release(m_dsState);
     m_initialized = true;
     QSGRendererInterface *rif = quickWindow()->rendererInterface();
 
@@ -48,12 +69,17 @@ void D3DVideoWidget::initialize()
 
     const QByteArray vs = compileShader(VertexStage, m_vert, m_vertEntryPoint);
     const QByteArray fs = compileShader(FragmentStage, m_frag, m_fragEntryPoint);
+    if (vs.isEmpty() || fs.isEmpty() || !m_device || !m_context) {
+        qWarning() << "D3DVideoWidget: shader/device unavailable, monitor not initialized";
+        m_initialized = false;
+        return;
+    }
 
     HRESULT hr = m_device->CreateVertexShader(vs.constData(), vs.size(), nullptr, &m_vs);
-    if (FAILED(hr)) qFatal("Failed to create vertex shader: 0x%x", uint(hr));
+    if (FAILED(hr)) { qWarning("Failed to create vertex shader: 0x%x", uint(hr)); m_initialized = false; return; }
 
     hr = m_device->CreatePixelShader(fs.constData(), fs.size(), nullptr, &m_ps);
-    if (FAILED(hr)) qFatal("Failed to create pixel shader: 0x%x", uint(hr));
+    if (FAILED(hr)) { qWarning("Failed to create pixel shader: 0x%x", uint(hr)); m_initialized = false; return; }
 
     D3D11_BUFFER_DESC bufDesc;
     memset(&bufDesc, 0, sizeof(bufDesc));
@@ -61,39 +87,43 @@ void D3DVideoWidget::initialize()
     bufDesc.Usage = D3D11_USAGE_DEFAULT;
     bufDesc.BindFlags = D3D11_BIND_VERTEX_BUFFER;
     hr = m_device->CreateBuffer(&bufDesc, nullptr, &m_vbuf);
-    if (FAILED(hr)) qFatal("Failed to create buffer: 0x%x", uint(hr));
+    if (FAILED(hr)) { qWarning("Failed to create buffer: 0x%x", uint(hr)); m_initialized = false; return; }
 
     bufDesc.ByteWidth = sizeof(m_constants) + 0xf & 0xfffffff0; // must be a multiple of 16
     bufDesc.Usage = D3D11_USAGE_DYNAMIC;
     bufDesc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
     bufDesc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
     hr = m_device->CreateBuffer(&bufDesc, nullptr, &m_cbuf);
-    if (FAILED(hr)) qFatal("Failed to create buffer: 0x%x", uint(hr));
+    if (FAILED(hr)) { qWarning("Failed to create buffer: 0x%x", uint(hr)); m_initialized = false; return; }
 
     const D3D11_INPUT_ELEMENT_DESC inputDesc[] = {
         {"VERTEX", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0},
         {"TEXCOORD", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, sizeof(DirectX::XMFLOAT2), D3D11_INPUT_PER_VERTEX_DATA, 0},
     };
     hr = m_device->CreateInputLayout(inputDesc, ARRAYSIZE(inputDesc), vs.constData(), vs.size(), &m_inputLayout);
-    if (FAILED(hr)) qFatal("Failed to create input layout: 0x%x", uint(hr));
+    if (FAILED(hr)) { qWarning("Failed to create input layout: 0x%x", uint(hr)); m_initialized = false; return; }
 
     D3D11_RASTERIZER_DESC rastDesc;
     memset(&rastDesc, 0, sizeof(rastDesc));
     rastDesc.FillMode = D3D11_FILL_SOLID;
     rastDesc.CullMode = D3D11_CULL_NONE;
     hr = m_device->CreateRasterizerState(&rastDesc, &m_rastState);
-    if (FAILED(hr)) qFatal("Failed to create rasterizer state: 0x%x", uint(hr));
+    if (FAILED(hr)) { qWarning("Failed to create rasterizer state: 0x%x", uint(hr)); m_initialized = false; return; }
 
     D3D11_DEPTH_STENCIL_DESC dsDesc;
     memset(&dsDesc, 0, sizeof(dsDesc));
     hr = m_device->CreateDepthStencilState(&dsDesc, &m_dsState);
-    if (FAILED(hr)) qFatal("Failed to create depth/stencil state: 0x%x", uint(hr));
+    if (FAILED(hr)) { qWarning("Failed to create depth/stencil state: 0x%x", uint(hr)); m_initialized = false; return; }
 
     VideoWidget::initialize();
 }
 
 void D3DVideoWidget::beforeRendering()
 {
+    if (!m_initialized || !m_context || !m_vbuf || !m_cbuf || width() <= 0 || height() <= 0) {
+        VideoWidget::beforeRendering();
+        return;
+    }
     quickWindow()->beginExternalCommands();
     m_context->ClearState();
 
@@ -142,12 +172,20 @@ void D3DVideoWidget::beforeRendering()
     int iwidth = m_sharedFrame.get_image_width();
     int iheight = m_sharedFrame.get_image_height();
     const uint8_t *image = m_sharedFrame.get_image(mlt_image_yuv420p);
+    if (!image || iwidth <= 0 || iheight <= 0) {
+        m_mutex.unlock();
+        quickWindow()->endExternalCommands();
+        VideoWidget::beforeRendering();
+        return;
+    }
     for (int i = 0; i < 3; i++) {
         if (m_texture[i]) m_texture[i]->Release();
     }
+    const int64_t ySize = int64_t(iwidth) * iheight;
+    const int64_t cSize = int64_t(iwidth / 2) * (iheight / 2);
     m_texture[0] = initTexture(image, iwidth, iheight);
-    m_texture[1] = initTexture(image + iwidth * iheight, iwidth / 2, iheight / 2);
-    m_texture[2] = initTexture(image + iwidth * iheight + iwidth / 2 * iheight / 2, iwidth / 2, iheight / 2);
+    m_texture[1] = initTexture(image + ySize, iwidth / 2, iheight / 2);
+    m_texture[2] = initTexture(image + ySize + cSize, iwidth / 2, iheight / 2);
     m_mutex.unlock();
 
     // Update the constants
@@ -160,7 +198,7 @@ void D3DVideoWidget::beforeRendering()
         m_context->Unmap(m_cbuf, 0);
     } else {
         quickWindow()->endExternalCommands();
-        qFatal("Failed to map constant buffer: 0x%x", uint(hr));
+        qWarning("Failed to map constant buffer: 0x%x", uint(hr));
         return;
     }
 
@@ -170,7 +208,7 @@ void D3DVideoWidget::beforeRendering()
 
 void D3DVideoWidget::renderVideo()
 {
-    if (!m_texture[0]) {
+    if (!m_initialized || !m_context || !m_texture[0] || !m_texture[1] || !m_texture[2]) {
         VideoWidget::renderVideo();
         return;
     }
@@ -315,8 +353,13 @@ ID3D11ShaderResourceView *D3DVideoWidget::initTexture(const void *p, int width, 
     subresourceData.SysMemPitch = width;
     subresourceData.SysMemSlicePitch = 0;
 
-    ID3D11Texture2D *texture;
-    m_device->CreateTexture2D(&desc, &subresourceData, &texture);
+    if (!m_device || !p || width <= 0 || height <= 0) {
+        return nullptr;
+    }
+    ID3D11Texture2D *texture = nullptr;
+    if (FAILED(m_device->CreateTexture2D(&desc, &subresourceData, &texture)) || !texture) {
+        return nullptr;
+    }
 
     D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc;
     srvDesc.Format = desc.Format;
@@ -324,7 +367,10 @@ ID3D11ShaderResourceView *D3DVideoWidget::initTexture(const void *p, int width, 
     srvDesc.Texture2D.MipLevels = 1;
     srvDesc.Texture2D.MostDetailedMip = 0;
 
-    m_device->CreateShaderResourceView(texture, &srvDesc, &result);
+    result = nullptr;
+    if (FAILED(m_device->CreateShaderResourceView(texture, &srvDesc, &result))) {
+        result = nullptr;
+    }
     texture->Release();
 
     return result;

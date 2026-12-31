@@ -133,10 +133,17 @@ VideoWidget::~VideoWidget()
 {
     stop();
     m_mouseTimer.stop();
-    if (m_frameRenderer && m_frameRenderer->isRunning()) {
-        m_frameRenderer->quit();
-        m_frameRenderer->wait();
-        m_frameRenderer->deleteLater();
+    if (m_frameRenderer) {
+        disconnect(m_frameRenderer, nullptr, this, nullptr);
+        if (m_frameRenderer->isRunning()) {
+            m_frameRenderer->quit();
+            m_frameRenderer->wait();
+        }
+        // FrameRenderer moved itself to its own thread, which has now exited:
+        // deleteLater() would post to a dead event loop and leak the object
+        // (and the SharedFrame it holds) on every monitor destruction.
+        delete m_frameRenderer;
+        m_frameRenderer = nullptr;
     }
     m_blackClip.reset();
 }
@@ -167,6 +174,12 @@ void VideoWidget::updateAudioForAnalysis()
 
 void VideoWidget::initialize()
 {
+    // sceneGraphInitialized can fire again (context recreation/undock).
+    // Creating a second FrameRenderer would leak the first thread and
+    // duplicate every frameDisplayed connection.
+    if (m_frameRenderer) {
+        return;
+    }
     m_frameRenderer = new FrameRenderer();
     connect(m_frameRenderer, &FrameRenderer::frameDisplayed, this, &VideoWidget::onFrameDisplayed, Qt::QueuedConnection);
     connect(m_frameRenderer, &FrameRenderer::frameDisplayed, this, &VideoWidget::frameDisplayed, Qt::QueuedConnection);
@@ -188,12 +201,15 @@ void VideoWidget::renderVideo()
 
 QImage VideoWidget::image() const
 {
+    if (!m_frameRenderer) {
+        return QImage();
+    }
     SharedFrame frame = m_frameRenderer->getDisplayFrame();
     if (frame.is_valid()) {
         const uint8_t *image = frame.get_image(mlt_image_rgba);
-        if (image) {
-            int width = frame.get_image_width();
-            int height = frame.get_image_height();
+        int width = frame.get_image_width();
+        int height = frame.get_image_height();
+        if (image && width > 0 && height > 0) {
             QImage temp(image, width, height, QImage::Format_RGBA8888);
             return temp.copy();
         }
@@ -214,6 +230,9 @@ void VideoWidget::setFixedImageSize(const QSize fixedSize)
 void VideoWidget::resizeVideo(int width, int height, bool forceUpdate)
 {
     height -= m_displayRulerHeight;
+    if (width <= 0 || height <= 0 || m_dar <= 0.0) {
+        return;
+    }
     double this_aspect = double(width) / height;
 
     QQuickItem *rootQml = rootObject();
@@ -296,7 +315,12 @@ void VideoWidget::clear()
 
 void VideoWidget::releaseAnalyse()
 {
-    m_analyseSem.release();
+    // Callers release unconditionally (scope teardown, clipboard capture on
+    // Win/macOS where nothing was acquired); never let the count exceed the
+    // initial 1, or analysis frames stop being throttled at all.
+    if (m_analyseSem.available() < 1) {
+        m_analyseSem.release();
+    }
 }
 
 bool VideoWidget::initGPUAccel()
@@ -355,6 +379,9 @@ bool VideoWidget::isReady() const
 
 void VideoWidget::requestSeek(int position, bool noAudioScrub)
 {
+    if (!m_producer) {
+        return;
+    }
     m_producer->seek(position);
     if (!m_consumer) {
         return;
@@ -376,7 +403,7 @@ void VideoWidget::requestRefresh(bool slowRefresh)
 {
     if (m_refreshTimer.isActive()) {
         m_refreshTimer.start(slowRefresh ? 200 : 10);
-    } else if (m_producer && qFuzzyIsNull(m_producer->get_speed())) {
+    } else if (m_producer && m_consumer && qFuzzyIsNull(m_producer->get_speed())) {
         m_consumer->set("scrub_audio", 0);
         if (m_consumer->get_int("_paused_prefill_ready")) {
             // Discard cached images for faster playback
@@ -403,7 +430,7 @@ void VideoWidget::refresh()
 
 bool VideoWidget::checkFrameNumber(int pos, bool isPlaying)
 {
-    if (!m_producer) {
+    if (!m_producer || !m_consumer) {
         return false;
     }
     const double speed = m_producer->get_speed();
@@ -492,7 +519,7 @@ void VideoWidget::focusInEvent(QFocusEvent *event)
         if (!m_mouseTimer.isActive()) {
             setCursor(Qt::ArrowCursor);
         }
-        if (parentWidget()->isFullScreen()) {
+        if (parentWidget() && parentWidget()->isFullScreen()) {
             m_mouseTimer.start();
         }
     }
@@ -578,23 +605,49 @@ void VideoWidget::keyPressEvent(QKeyEvent *event)
 
 void VideoWidget::createThread(RenderThread **thread, thread_function_t function, void *data)
 {
+    if (!thread) {
+        return;
+    }
+    *thread = nullptr;
 #ifdef Q_OS_WIN
     // On Windows, MLT event consumer-thread-create is fired from the Qt main thread.
-    while (!m_isInitialized) {
-        qApp->processEvents();
+    // Bound the wait: an unbounded processEvents() spin hangs the app (and
+    // re-enters arbitrary slots) if the scene graph never initializes.
+    for (int waited = 0; !m_isInitialized && waited < 5000; waited += 10) {
+        qApp->processEvents(QEventLoop::ExcludeUserInputEvents, 10);
+    }
+    if (!m_isInitialized) {
+        qWarning() << "VideoWidget: scene graph not initialized, cannot create MLT render thread";
+        return;
     }
 #else
-    if (!m_isInitialized) {
-        m_initSem.acquire();
+    if (!m_isInitialized && !m_initSem.tryAcquire(1, 5000)) {
+        qWarning() << "VideoWidget: scene graph not initialized, cannot create MLT render thread";
+        return;
     }
 #endif
-    if (!m_renderThread) {
-        m_renderThread.reset(new RenderThread(function, data));
-        (*thread) = m_renderThread.get();
-        (*thread)->start();
-    } else {
-        m_renderThread->start();
+    if (m_renderThread && m_renderThread->isRunning()) {
+        // A second consumer thread cannot share this RenderThread: its
+        // function/data are fixed at construction. Refuse instead of
+        // silently handing MLT a running thread that never runs them.
+        qWarning() << "VideoWidget: MLT render thread already running";
+        return;
     }
+    // onThreadJoin() deletes the RenderThread (and clears m_renderThread);
+    // a finished thread also cannot be restarted with the new MLT
+    // function/data. Always hand MLT a fresh, running thread.
+    m_renderThread.reset(new RenderThread(function, data));
+    (*thread) = m_renderThread.get();
+    (*thread)->start();
+}
+
+bool VideoWidget::releaseRenderThread(RenderThread *thread)
+{
+    if (m_renderThread.get() == thread) {
+        m_renderThread.reset();
+        return true;
+    }
+    return false;
 }
 
 static void onThreadCreate(mlt_properties owner, VideoWidget *self, mlt_event_data data)
@@ -610,14 +663,20 @@ static void onThreadCreate(mlt_properties owner, VideoWidget *self, mlt_event_da
 static void onThreadJoin(mlt_properties owner, VideoWidget *self, mlt_event_data data)
 {
     Q_UNUSED(owner)
-    Q_UNUSED(self)
     auto threadData = (mlt_event_data_thread *)Mlt::EventData(data).to_object();
     if (threadData) {
         auto renderThread = (RenderThread *)threadData->thread;
         if (renderThread) {
             renderThread->quit();
             renderThread->wait();
-            delete renderThread;
+            // createThread() also owns this object via m_renderThread:
+            // deleting it here without clearing the unique_ptr left a
+            // dangling pointer that the next createThread() dereferenced
+            // and ~VideoWidget double-freed.
+            if (self && self->releaseRenderThread(renderThread)) {
+            } else {
+                delete renderThread;
+            }
             // TODO: useless ?
             // self->releaseMonitor();
         }
@@ -704,9 +763,11 @@ int VideoWidget::setProducer(const std::shared_ptr<Mlt::Producer> &producer, boo
         if (m_id == Kdenlive::ProjectMonitor) {
             // null producer happens on project close
             m_displayEvent.reset();
-            m_consumer->stop();
-            m_consumer->purge();
-            return false;
+            if (m_consumer) {
+                m_consumer->stop();
+                m_consumer->purge();
+            }
+            return 0;
         }
         m_producer = m_blackClip;
     }
@@ -772,7 +833,8 @@ void VideoWidget::resetDrops()
 
 void VideoWidget::stopCapture()
 {
-    if (strcmp(m_consumer->get("mlt_service"), "multi") == 0) {
+    const char *service = m_consumer ? m_consumer->get("mlt_service") : nullptr;
+    if (service && strcmp(service, "multi") == 0) {
         m_consumer->set("refresh", 0);
         m_consumer->purge();
         m_consumer->stop();
@@ -924,6 +986,7 @@ int VideoWidget::reconfigure()
             m_consumer->set("color_trc", "bt470bg");
             break;
         case 2020:
+        case 2021:
             // if (isDeckLinkHLG) {
             //     m_consumer->set("color_trc", "arib-std-b67");
             m_consumer->clear("color_trc");
@@ -1016,7 +1079,7 @@ void VideoWidget::onFrameDisplayed(const SharedFrame &frame)
 {
     m_mutex.lock();
     m_sharedFrame = frame;
-    m_sendFrame = sendFrameForAnalysis;
+    m_sendFrame.store(sendFrameForAnalysis.load());
     m_mutex.unlock();
     quickWindow()->update();
 }
@@ -1026,7 +1089,9 @@ void VideoWidget::purgeCache()
     if (m_consumer) {
         // m_consumer->set("buffer", 1);
         m_consumer->purge();
-        m_producer->seek(m_proxy->getPosition() + 1);
+        if (m_producer) {
+            m_producer->seek(m_proxy->getPosition() + 1);
+        }
     }
 }
 
@@ -1109,10 +1174,15 @@ void VideoWidget::resetConsumer(bool fullReset)
 void VideoWidget::on_frame_show(mlt_consumer, VideoWidget *widget, mlt_event_data data)
 {
     auto frame = Mlt::EventData(data).to_frame();
-    if (frame.is_valid() && frame.get_int("rendered")) {
-        int timeout = (widget->consumer()->get_int("real_time") > 0) ? 0 : 1000;
+    auto consumer = widget->consumer();
+    if (frame.is_valid() && consumer && frame.get_int("rendered")) {
+        int timeout = (consumer->get_int("real_time") > 0) ? 0 : 1000;
         if ((widget->m_frameRenderer != nullptr) && widget->m_frameRenderer->semaphore()->tryAcquire(1, timeout)) {
-            QMetaObject::invokeMethod(widget->m_frameRenderer, "showFrame", Qt::QueuedConnection, Q_ARG(Mlt::Frame, frame));
+            if (!QMetaObject::invokeMethod(widget->m_frameRenderer, "showFrame", Qt::QueuedConnection, Q_ARG(Mlt::Frame, frame))) {
+                // Nobody will release the permit; do it here or the
+                // semaphore drains and the monitor freezes after 3 frames.
+                widget->m_frameRenderer->semaphore()->release();
+            }
         }
     }
 }
@@ -1139,14 +1209,20 @@ RenderThread::RenderThread(thread_function_t function, void *data)
 
 RenderThread::~RenderThread()
 {
+    if (isRunning()) {
+        quit();
+        wait();
+    }
     m_surface->destroy();
 }
 
 // TODO: missing some exception handling?
 void RenderThread::run()
 {
-    Q_ASSERT(m_context->isValid());
-    m_context->makeCurrent(m_surface.get());
+    if (!m_context->isValid() || !m_context->makeCurrent(m_surface.get())) {
+        qWarning() << "RenderThread: could not make GL context current, MLT GPU thread not started";
+        return;
+    }
     m_function(m_data);
     m_context->doneCurrent();
 }
@@ -1261,12 +1337,18 @@ bool VideoWidget::loopClip(std::pair<int, int> inOut)
 
 void VideoWidget::setProducerSpeed(double speed)
 {
+    if (!m_producer) {
+        return;
+    }
     m_producer->set_speed(speed);
     m_proxy->setSpeed(speed);
 }
 
 bool VideoWidget::playZone(int in, int out, bool startFromIn, bool loop, bool zoneMode)
 {
+    if (!m_producer || !m_consumer) {
+        return false;
+    }
     double current_speed = m_producer->get_speed();
     setProducerSpeed(0);
     m_loopOut = out;
@@ -1295,6 +1377,9 @@ bool VideoWidget::playZone(int in, int out, bool startFromIn, bool loop, bool zo
 
 bool VideoWidget::restartConsumer()
 {
+    if (!m_consumer) {
+        return false;
+    }
     int result = 0;
     if (m_consumer->is_stopped()) {
         // When restarting the consumer, we need to restore the preview scaling
@@ -1333,7 +1418,9 @@ int VideoWidget::getCurrentPos() const
 void VideoWidget::setRulerInfo(int duration)
 {
     m_maxProducerPosition = duration;
-    rootObject()->setProperty("duration", duration);
+    if (rootObject()) {
+        rootObject()->setProperty("duration", duration);
+    }
 }
 
 void VideoWidget::switchRecordState(bool on)

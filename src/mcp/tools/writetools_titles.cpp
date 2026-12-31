@@ -128,6 +128,20 @@ ToolResult invalidArg(const QString &message)
     return codedError(QStringLiteral("invalid_argument"), message);
 }
 
+// The advertised inputSchema is not enforced by the server, and
+// QJsonValue coercions are silent: bold:"true" reads as false,
+// template:42 reads as "simple", folder_id:42 reads as the bin root.
+// Check types explicitly so a mistyped call fails instead of doing a
+// different edit than the caller asked for.
+bool checkArgType(const QJsonObject &args, const QString &field, QJsonValue::Type type, const QString &typeName, ToolResult &error)
+{
+    if (args.contains(field) && args.value(field).type() != type) {
+        error = invalidArg(QStringLiteral("\"%1\" must be a %2.").arg(field, typeName));
+        return false;
+    }
+    return true;
+}
+
 // ---------------------------------------------------------------------------
 // Style parameters
 // ---------------------------------------------------------------------------
@@ -148,7 +162,97 @@ struct TitleStyle {
     bool positionGiven = false;
     double x = -1.0; // normalized 0..1, -1 = from position preset
     double y = -1.0;
+    // Which fields the caller actually passed. Update must only rewrite
+    // those: rewriting everything from parsed defaults destroys titler
+    // state the tool does not model (font weight 300/900, fractional
+    // outline width, missing font-pixel-size, rich-text runs).
+    bool textGiven = false;
+    bool subtitleGiven = false;
+    bool fontFamilyGiven = false;
+    bool fontSizeGiven = false;
+    bool boldGiven = false;
+    bool italicGiven = false;
+    bool colorGiven = false;
+    bool outlineColorGiven = false;
+    bool outlineWidthGiven = false;
 };
+
+bool styleFieldGiven(const TitleStyle &style)
+{
+    return style.fontFamilyGiven || style.fontSizeGiven || style.boldGiven || style.italicGiven || style.colorGiven || style.outlineColorGiven
+           || style.outlineWidthGiven;
+}
+
+// The editable plain text of a <content> element. Titler-saved items
+// carry the plain text as direct text node(s) PLUS rich-text child
+// elements (<richtext> HTML, spacing/gradient/outline/shadow data).
+// QDomElement::text() concatenates all of it, so reading with text()
+// and writing the result back corrupts the title with its own HTML.
+QString plainTextOf(const QDomElement &content)
+{
+    QString text;
+    for (QDomNode node = content.firstChild(); !node.isNull(); node = node.nextSibling()) {
+        if (node.isText() || node.isCDATASection()) {
+            text += node.nodeValue();
+        }
+    }
+    return text;
+}
+
+bool hasRichChildren(const QDomElement &content)
+{
+    return !content.firstChildElement().isNull();
+}
+
+// Characters XML 1.0 cannot represent. QDomDocument happily serializes
+// them, producing xmldata that setContent() then refuses to parse: the
+// title (and the project file embedding it) becomes unreadable. Lone
+// UTF-16 surrogates (JSON "\ud800") similarly die on UTF-8 save.
+bool hasXmlInvalidChars(const QString &value)
+{
+    for (qsizetype i = 0; i < value.size(); ++i) {
+        const QChar c = value.at(i);
+        if (c.isHighSurrogate()) {
+            if (i + 1 >= value.size() || !value.at(i + 1).isLowSurrogate()) {
+                return true;
+            }
+            ++i;
+        } else if (c.isLowSurrogate() || c.unicode() == 0xFFFE || c.unicode() == 0xFFFF
+                   || (c.unicode() < 0x20 && c != QLatin1Char('\t') && c != QLatin1Char('\n') && c != QLatin1Char('\r'))) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool validateXmlText(const QString &value, const QString &field, ToolResult &error)
+{
+    if (hasXmlInvalidChars(value)) {
+        error = invalidArg(QStringLiteral("\"%1\" contains control characters or unpaired surrogates that cannot be stored in the title XML. "
+                                          "Remove characters below U+0020 (tab/newline are fine) and retry.")
+                               .arg(field));
+        return false;
+    }
+    return true;
+}
+
+// Optional "name": bounded, XML-safe. Returns false + teaching error.
+bool readName(const QJsonObject &args, QString &name, ToolResult &error)
+{
+    name.clear();
+    if (!args.contains(QStringLiteral("name"))) {
+        return true;
+    }
+    if (!checkArgType(args, QStringLiteral("name"), QJsonValue::String, QStringLiteral("string"), error)) {
+        return false;
+    }
+    name = args.value(QStringLiteral("name")).toString().trimmed();
+    if (name.size() > 200) {
+        error = invalidArg(QStringLiteral("\"name\" is %1 characters; the limit is 200.").arg(name.size()));
+        return false;
+    }
+    return validateXmlText(name, QStringLiteral("name"), error);
+}
 
 // Parse "#RGB", "#RRGGBB" or "#RRGGBBAA". Returns false + teaching error.
 bool parseColor(const QString &raw, const QString &field, QColor &color, ToolResult &error)
@@ -174,28 +278,57 @@ bool parseColor(const QString &raw, const QString &field, QColor &color, ToolRes
 // `requireText` for create. Returns false + teaching error on bad input.
 bool readStyle(const QJsonObject &args, bool requireText, TitleStyle &style, ToolResult &error)
 {
+    for (const QString &field : {QStringLiteral("text"), QStringLiteral("subtitle_text"), QStringLiteral("font_family"), QStringLiteral("color"),
+                                 QStringLiteral("outline_color"), QStringLiteral("background_color"), QStringLiteral("position")}) {
+        if (!checkArgType(args, field, QJsonValue::String, QStringLiteral("string"), error)) {
+            return false;
+        }
+    }
+    for (const QString &field :
+         {QStringLiteral("font_size"), QStringLiteral("outline_width"), QStringLiteral("position_x"), QStringLiteral("position_y")}) {
+        if (!checkArgType(args, field, QJsonValue::Double, QStringLiteral("number"), error)) {
+            return false;
+        }
+    }
+    for (const QString &field : {QStringLiteral("bold"), QStringLiteral("italic")}) {
+        if (!checkArgType(args, field, QJsonValue::Bool, QStringLiteral("boolean"), error)) {
+            return false;
+        }
+    }
     if (args.contains(QStringLiteral("text"))) {
+        style.textGiven = true;
         style.text = args.value(QStringLiteral("text")).toString();
     }
     if (requireText && style.text.trimmed().isEmpty()) {
         error = invalidArg(QStringLiteral("title_edit create needs a non-empty \"text\" (the title string, up to 2000 characters)."));
         return false;
     }
-    if (style.text.size() > 2000) {
+    if (style.textGiven && style.text.size() > 2000) { // an existing longer titler text must not block unrelated updates
         error = invalidArg(QStringLiteral("\"text\" is %1 characters; the limit is 2000. Shorten it or split it into several title clips.").arg(style.text.size()));
         return false;
     }
+    if (style.textGiven && !validateXmlText(style.text, QStringLiteral("text"), error)) {
+        return false;
+    }
     if (args.contains(QStringLiteral("subtitle_text"))) {
+        style.subtitleGiven = true;
         style.subtitleText = args.value(QStringLiteral("subtitle_text")).toString();
         if (style.subtitleText.size() > 2000) {
             error = invalidArg(QStringLiteral("\"subtitle_text\" is %1 characters; the limit is 2000.").arg(style.subtitleText.size()));
             return false;
         }
+        if (!validateXmlText(style.subtitleText, QStringLiteral("subtitle_text"), error)) {
+            return false;
+        }
     }
     if (args.contains(QStringLiteral("font_family"))) {
+        style.fontFamilyGiven = true;
         style.fontFamily = args.value(QStringLiteral("font_family")).toString().trimmed();
         if (style.fontFamily.isEmpty() || style.fontFamily.size() > 100) {
             error = invalidArg(QStringLiteral("\"font_family\" must be a font family name of 1-100 characters, e.g. \"Sans Serif\" (default) or \"Arial\"."));
+            return false;
+        }
+        if (!validateXmlText(style.fontFamily, QStringLiteral("font_family"), error)) {
             return false;
         }
     }
@@ -206,22 +339,31 @@ bool readStyle(const QJsonObject &args, bool requireText, TitleStyle &style, Too
                 QStringLiteral("\"font_size\" is in pixels and must be between 8 and 400 (default: about 7% of the frame height, e.g. ~75 at 1080p); got %1.").arg(size));
             return false;
         }
+        style.fontSizeGiven = true;
         style.fontSize = int(size + 0.5);
     }
     if (args.contains(QStringLiteral("bold"))) {
+        style.boldGiven = true;
         style.bold = args.value(QStringLiteral("bold")).toBool();
     }
     if (args.contains(QStringLiteral("italic"))) {
+        style.italicGiven = true;
         style.italic = args.value(QStringLiteral("italic")).toBool();
     }
-    if (args.contains(QStringLiteral("color")) && !parseColor(args.value(QStringLiteral("color")).toString(), QStringLiteral("color"), style.color, error)) {
-        return false;
+    if (args.contains(QStringLiteral("color"))) {
+        style.colorGiven = true;
+        if (!parseColor(args.value(QStringLiteral("color")).toString(), QStringLiteral("color"), style.color, error)) {
+            return false;
+        }
     }
-    if (args.contains(QStringLiteral("outline_color"))
-        && !parseColor(args.value(QStringLiteral("outline_color")).toString(), QStringLiteral("outline_color"), style.outlineColor, error)) {
-        return false;
+    if (args.contains(QStringLiteral("outline_color"))) {
+        style.outlineColorGiven = true;
+        if (!parseColor(args.value(QStringLiteral("outline_color")).toString(), QStringLiteral("outline_color"), style.outlineColor, error)) {
+            return false;
+        }
     }
     if (args.contains(QStringLiteral("outline_width"))) {
+        style.outlineWidthGiven = true;
         style.outlineWidth = args.value(QStringLiteral("outline_width")).toDouble(-1);
         if (style.outlineWidth < 0 || style.outlineWidth > 20) {
             error = invalidArg(QStringLiteral("\"outline_width\" must be between 0 (no outline) and 20 pixels (default 2); got %1.").arg(style.outlineWidth));
@@ -263,7 +405,9 @@ bool readStyle(const QJsonObject &args, bool requireText, TitleStyle &style, Too
 
 int effectiveFontSize(const TitleStyle &style, int frameHeight)
 {
-    return style.fontSize > 0 ? style.fontSize : qMax(8, int(frameHeight * 0.07 + 0.5));
+    // Clamp: an existing title can carry font-pixel-size="2147483647",
+    // and int(fontSize * 0.55) for a new subtitle would overflow.
+    return style.fontSize > 0 ? qBound(1, style.fontSize, 4000) : qBound(8, int(frameHeight * 0.07 + 0.5), 4000);
 }
 
 QString colorAttr(const QColor &color)
@@ -279,11 +423,26 @@ QString colorHex(const QColor &color)
 
 QColor colorFromAttr(const QString &attr, const QColor &fallback)
 {
-    const QStringList parts = attr.split(QLatin1Char(','));
-    if (parts.size() != 4) {
-        return fallback;
+    // "r,g,b,a" parsed in place: split() allocated a QStringList + 4
+    // QStrings per color, several times per title read/update.
+    int values[4] = {0, 0, 0, 0};
+    qsizetype start = 0;
+    for (int i = 0; i < 4; ++i) {
+        const qsizetype comma = i < 3 ? attr.indexOf(QLatin1Char(','), start) : attr.size();
+        if (comma < 0) {
+            return fallback;
+        }
+        bool ok = false;
+        values[i] = QStringView(attr).mid(start, comma - start).toInt(&ok);
+        if (!ok || values[i] < 0 || values[i] > 255) {
+            // Out-of-range makes an invalid QColor whose components read
+            // back as 0: writing it out would silently turn the text
+            // transparent black. Keep the fallback instead.
+            return fallback;
+        }
+        start = comma + 1;
     }
-    return QColor(parts.at(0).toInt(), parts.at(1).toInt(), parts.at(2).toInt(), parts.at(3).toInt());
+    return QColor(values[0], values[1], values[2], values[3]);
 }
 
 // Estimated text box so center/top/bottom presets actually center.
@@ -335,7 +494,11 @@ QDomDocument buildTitleXml(const QString &templ, const TitleStyle &style, int wi
     QDomElement root = doc.createElement(QStringLiteral("kdenlivetitle"));
     root.setAttribute(QStringLiteral("width"), width);
     root.setAttribute(QStringLiteral("height"), height);
+    // Match TitleWidget::xml(): readers prefer "duration" and fall back
+    // to "out", so both must always agree.
+    root.setAttribute(QStringLiteral("duration"), durationFrames);
     root.setAttribute(QStringLiteral("out"), qMax(0, durationFrames - 1));
+    root.setAttribute(QStringLiteral("LC_NUMERIC"), QStringLiteral("C"));
     doc.appendChild(root);
 
     const int fontSize = effectiveFontSize(style, height);
@@ -424,11 +587,17 @@ std::shared_ptr<ProjectClip> resolveTitleClip(const QString &rawId, ToolResult &
     if (model && !rawId.isEmpty()) {
         const QString bare = rawId.startsWith(QLatin1String("bin:")) ? rawId.mid(4) : rawId;
         clip = model->getClipByBinID(bare);
-        if (!clip) {
-            const QString wanted = normalizeUuidString(bare);
+        const QUuid wanted(bare);
+        if (!clip && !wanted.isNull()) {
+            // Wire ids are bin:<control-uuid>, which getClipByBinID (keyed
+            // by numeric bin id) never matches, so this scan runs on every
+            // title get/update: O(bin clips). Compare QUuids directly
+            // instead of normalizing (allocating + lower-casing) every
+            // candidate's uuid string. A real fix is a uuid->bin-id index
+            // in ProjectItemModel; see REPORT.md.
             for (const QString &binId : model->getAllClipIds()) {
                 auto candidate = model->getClipByBinID(binId);
-                if (candidate && normalizeUuidString(candidate->getControlUuid()) == wanted) {
+                if (candidate && QUuid(candidate->getControlUuid()) == wanted) {
                     clip = candidate;
                     break;
                 }
@@ -453,6 +622,9 @@ std::shared_ptr<ProjectClip> resolveTitleClip(const QString &rawId, ToolResult &
 
 bool resolveFolderId(const QJsonObject &args, QString &folderId, ToolResult &error)
 {
+    if (!checkArgType(args, QStringLiteral("folder_id"), QJsonValue::String, QStringLiteral("string"), error)) {
+        return false;
+    }
     const QString raw = args.value(QStringLiteral("folder_id")).toString();
     if (raw.isEmpty() || raw == QLatin1String("folder:root") || raw == QLatin1String("-1")) {
         folderId = QStringLiteral("-1");
@@ -488,7 +660,11 @@ QString waitForXmlData(const std::shared_ptr<ProjectClip> &clip, int waitMs = 10
 }
 
 // Describe a title clip from its xmldata (first text item = main text).
-QJsonObject titleObject(const std::shared_ptr<ProjectClip> &clip)
+// @p parsed, when given, is the already-parsed title document (built by
+// create, or parsed+mutated by update): reusing it avoids re-reading the
+// xmldata property and re-parsing the whole document just to describe
+// what this call itself wrote.
+QJsonObject titleObject(const std::shared_ptr<ProjectClip> &clip, const QDomDocument *parsed = nullptr)
 {
     QJsonObject result;
     result.insert(QStringLiteral("id"), binClipWireId(clip));
@@ -498,19 +674,34 @@ QJsonObject titleObject(const std::shared_ptr<ProjectClip> &clip)
     result.insert(QStringLiteral("duration_frames"), 0); // filled from xmldata below
     result.insert(QStringLiteral("used_in_timeline"), clip->isIncludedInTimeline());
     QDomDocument doc;
-    if (doc.setContent(clip->getProducerProperty(QStringLiteral("xmldata")))) {
-        result.insert(QStringLiteral("duration_frames"), doc.documentElement().attribute(QStringLiteral("out")).toInt() + 1);
-        const QDomNodeList items = doc.elementsByTagName(QStringLiteral("item"));
+    const QDomDocument *docPtr = parsed;
+    if (docPtr == nullptr && doc.setContent(clip->getProducerProperty(QStringLiteral("xmldata")))) {
+        docPtr = &doc;
+    }
+    if (docPtr != nullptr && docPtr->documentElement().tagName() == QLatin1String("kdenlivetitle")) {
+        const QDomElement rootEl = docPtr->documentElement();
+        const int durationAttr = rootEl.attribute(QStringLiteral("duration")).toInt();
+        result.insert(QStringLiteral("duration_frames"),
+                      durationAttr > 0 ? durationAttr
+                                       : (rootEl.hasAttribute(QStringLiteral("out")) ? qMax(0, rootEl.attribute(QStringLiteral("out")).toInt() + 1) : 0));
+        // Direct children only, like TitleDocument::loadFromXml:
+        // elementsByTagName also finds <item> nested inside other
+        // elements, which the titler ignores but update would edit.
         QJsonArray texts;
-        for (int i = 0; i < items.count(); ++i) {
-            const QDomElement item = items.at(i).toElement();
+        int textItemCount = 0;
+        for (QDomElement item = rootEl.firstChildElement(QStringLiteral("item")); !item.isNull();
+             item = item.nextSiblingElement(QStringLiteral("item"))) {
             if (item.attribute(QStringLiteral("type")) != QLatin1String("QGraphicsTextItem")) {
                 continue;
+            }
+            ++textItemCount;
+            if (texts.size() >= 100) {
+                continue; // bound the response for pathological titles
             }
             const QDomElement content = item.firstChildElement(QStringLiteral("content"));
             const QDomElement position = item.firstChildElement(QStringLiteral("position"));
             QJsonObject entry;
-            entry.insert(QStringLiteral("text"), content.text());
+            entry.insert(QStringLiteral("text"), plainTextOf(content));
             entry.insert(QStringLiteral("font_family"), content.attribute(QStringLiteral("font")));
             entry.insert(QStringLiteral("font_size"), content.attribute(QStringLiteral("font-pixel-size")).toInt());
             entry.insert(QStringLiteral("bold"), content.attribute(QStringLiteral("font-weight")).toInt() >= 63);
@@ -523,6 +714,10 @@ QJsonObject titleObject(const std::shared_ptr<ProjectClip> &clip)
             texts.append(entry);
         }
         result.insert(QStringLiteral("texts"), texts);
+        result.insert(QStringLiteral("text_item_count"), textItemCount);
+        if (textItemCount > texts.size()) {
+            result.insert(QStringLiteral("texts_truncated"), true);
+        }
         if (!texts.isEmpty()) {
             result.insert(QStringLiteral("text"), texts.first().toObject().value(QStringLiteral("text")));
         }
@@ -540,8 +735,11 @@ bool readDuration(const QJsonObject &args, int &duration, ToolResult &error)
 {
     duration = defaultDurationFrames();
     if (args.contains(QStringLiteral("duration_frames"))) {
+        if (!checkArgType(args, QStringLiteral("duration_frames"), QJsonValue::Double, QStringLiteral("number"), error)) {
+            return false;
+        }
         const double value = args.value(QStringLiteral("duration_frames")).toDouble(0);
-        if (value < 1 || value > 360000) {
+        if (value < 1 || value > 360000 || value != double(int(value))) {
             error = invalidArg(QStringLiteral("\"duration_frames\" must be between 1 and 360000 frames (default: the title duration setting, "
                                               "currently %1 frames). Frames are integers at the project fps.")
                                    .arg(duration));
@@ -564,7 +762,16 @@ ToolResult titleCreate(const QJsonObject &args, bool dryRun)
     if (!readStyle(args, true, style, error)) {
         return error;
     }
+    if (args.contains(QStringLiteral("id"))) {
+        return invalidArg(QStringLiteral("\"id\" is only for update/get; create makes a new clip. Omit it."));
+    }
+    if (!checkArgType(args, QStringLiteral("template"), QJsonValue::String, QStringLiteral("string"), error)) {
+        return error;
+    }
     const QString templ = args.value(QStringLiteral("template")).toString(QStringLiteral("simple"));
+    if (style.backgroundGiven && templ != QLatin1String("lower-third")) {
+        return invalidArg(QStringLiteral("\"background_color\" only applies to template \"lower-third\" (the bar). Use that template, or omit background_color."));
+    }
     if (templ != QLatin1String("simple") && templ != QLatin1String("lower-third")) {
         return invalidArg(QStringLiteral("\"template\" must be \"simple\" (default, centered text) or \"lower-third\" (bar + text + optional "
                                          "\"subtitle_text\" at the bottom); got '%1'.")
@@ -578,14 +785,19 @@ ToolResult titleCreate(const QJsonObject &args, bool dryRun)
     if (!resolveFolderId(args, folderId, error)) {
         return error;
     }
-    QString name = args.value(QStringLiteral("name")).toString().trimmed();
+    QString name;
+    if (!readName(args, name, error)) {
+        return error;
+    }
     if (name.isEmpty()) {
         name = style.text.simplified().left(40);
+        if (!name.isEmpty() && name.back().isHighSurrogate()) {
+            name.chop(1); // left(40) can split an emoji's surrogate pair
+        }
     }
     const int width = doc->width();
     const int height = doc->height();
-    const QDomDocument xml = buildTitleXml(templ, style, width, height, duration);
-    if (dryRun) {
+    if (dryRun) { // preview needs no DOM: build it only when creating
         QJsonObject plan;
         plan.insert(QStringLiteral("action"), QStringLiteral("create"));
         plan.insert(QStringLiteral("name"), name);
@@ -599,6 +811,7 @@ ToolResult titleCreate(const QJsonObject &args, bool dryRun)
         plan.insert(QStringLiteral("color"), colorHex(style.color));
         return ToolResult::ok(plan);
     }
+    const QDomDocument xml = buildTitleXml(templ, style, width, height, duration);
     // Upstream creation path (same as the titler dialog, minus the
     // dialog): ClipType::Text bin clip, xmldata property, undo pushed
     // inside the runMutation macro. No file is written.
@@ -615,7 +828,7 @@ ToolResult titleCreate(const QJsonObject &args, bool dryRun)
     result.insert(QStringLiteral("template"), templ);
     if (auto clip = pCore->projectItemModel()->getClipByBinID(binId)) {
         waitForXmlData(clip);
-        result.insert(QStringLiteral("title"), titleObject(clip));
+        result.insert(QStringLiteral("title"), titleObject(clip, &xml));
         result.insert(QStringLiteral("id"), binClipWireId(clip));
     } else {
         result.insert(QStringLiteral("bin_session_id"), binId);
@@ -629,6 +842,13 @@ ToolResult titleCreate(const QJsonObject &args, bool dryRun)
 ToolResult titleUpdate(const QJsonObject &args, bool dryRun)
 {
     KdenliveDoc *doc = currentDoc();
+    ToolResult typeError;
+    if (!checkArgType(args, QStringLiteral("id"), QJsonValue::String, QStringLiteral("string"), typeError)) {
+        return typeError;
+    }
+    if (args.contains(QStringLiteral("template")) || args.contains(QStringLiteral("folder_id"))) {
+        return invalidArg(QStringLiteral("\"template\" and \"folder_id\" are create-only; update edits the existing clip in place. Omit them."));
+    }
     const QString rawId = args.value(QStringLiteral("id")).toString();
     if (rawId.isEmpty()) {
         return invalidArg(QStringLiteral("title_edit update needs an \"id\" (\"bin:<uuid>\" from title_edit create or bin_list)."));
@@ -649,12 +869,17 @@ ToolResult titleUpdate(const QJsonObject &args, bool dryRun)
                               .arg(rawId));
     }
     QDomElement root = xml.documentElement();
+    if (root.tagName() != QLatin1String("kdenlivetitle")) {
+        return codedError(QStringLiteral("unsupported"),
+                          QStringLiteral("Title clip '%1' has a malformed title document (root element is not <kdenlivetitle>). "
+                                         "Recreate it with title_edit create.")
+                              .arg(rawId));
+    }
     QDomElement firstTextItem;
     QDomElement secondTextItem;
     QDomElement barItem;
-    const QDomNodeList items = root.elementsByTagName(QStringLiteral("item"));
-    for (int i = 0; i < items.count(); ++i) {
-        QDomElement item = items.at(i).toElement();
+    for (QDomElement item = root.firstChildElement(QStringLiteral("item")); !item.isNull();
+         item = item.nextSiblingElement(QStringLiteral("item"))) {
         const QString type = item.attribute(QStringLiteral("type"));
         if (type == QLatin1String("QGraphicsTextItem")) {
             if (firstTextItem.isNull()) {
@@ -665,13 +890,16 @@ ToolResult titleUpdate(const QJsonObject &args, bool dryRun)
         } else if (type == QLatin1String("QGraphicsRectItem") && barItem.isNull()) {
             barItem = item;
         }
+        if (!firstTextItem.isNull() && !secondTextItem.isNull() && !barItem.isNull()) {
+            break; // everything update needs is found
+        }
     }
     if (firstTextItem.isNull()) {
         return codedError(QStringLiteral("unsupported"),
                           QStringLiteral("Title clip '%1' contains no text item to edit. Recreate it with title_edit create.").arg(rawId));
     }
     const QDomElement content = firstTextItem.firstChildElement(QStringLiteral("content"));
-    style.text = content.text();
+    style.text = plainTextOf(content);
     style.fontFamily = content.attribute(QStringLiteral("font"), style.fontFamily);
     style.fontSize = content.attribute(QStringLiteral("font-pixel-size")).toInt();
     style.bold = content.attribute(QStringLiteral("font-weight")).toInt() >= 63;
@@ -680,63 +908,163 @@ ToolResult titleUpdate(const QJsonObject &args, bool dryRun)
     style.outlineColor = colorFromAttr(content.attribute(QStringLiteral("font-outline-color")), style.outlineColor);
     style.outlineWidth = content.attribute(QStringLiteral("font-outline")).toDouble();
     if (!secondTextItem.isNull()) {
-        style.subtitleText = secondTextItem.firstChildElement(QStringLiteral("content")).text();
+        style.subtitleText = plainTextOf(secondTextItem.firstChildElement(QStringLiteral("content")));
+    }
+    // Clamp inherited values to the same ranges readStyle enforces for
+    // explicit args: a clip authored elsewhere may carry e.g.
+    // font-pixel-size=100000 or font-outline=10000, which otherwise
+    // survives a text-only update and can hang/OOM the title producer.
+    // Marking them Given makes applyToItem rewrite the sanitized value.
+    if (style.fontSize > 400) {
+        style.fontSize = 400;
+        style.fontSizeGiven = true;
+    }
+    if (style.outlineWidth < 0 || style.outlineWidth > 20) {
+        style.outlineWidth = qBound(0.0, style.outlineWidth, 20.0);
+        style.outlineWidthGiven = true;
+    }
+    if (style.fontFamily.size() > 100) {
+        style.fontFamily = QStringLiteral("Sans Serif");
+        style.fontFamilyGiven = true;
     }
     if (!readStyle(args, false, style, error)) {
         return error;
     }
-    if (style.text.trimmed().isEmpty()) {
+    if (style.textGiven && style.text.trimmed().isEmpty()) {
         return invalidArg(QStringLiteral("\"text\" cannot be empty. Pass the new title string (up to 2000 characters), or delete the clip with bin_edit."));
     }
-    int duration = root.attribute(QStringLiteral("out")).toInt() + 1; // never frameDuration(): waits on load task headless
+    const int durationAttr = root.attribute(QStringLiteral("duration")).toInt();
+    int duration = durationAttr > 0 ? durationAttr : root.attribute(QStringLiteral("out")).toInt() + 1; // never frameDuration(): waits on load task headless
     const bool durationGiven = args.contains(QStringLiteral("duration_frames"));
+    const int previousDuration = duration;
     if (durationGiven && !readDuration(args, duration, error)) {
         return error;
     }
-    const QString newName = args.value(QStringLiteral("name")).toString().trimmed();
-    const int width = root.attribute(QStringLiteral("width")).toInt() > 0 ? root.attribute(QStringLiteral("width")).toInt() : doc->width();
-    const int height = root.attribute(QStringLiteral("height")).toInt() > 0 ? root.attribute(QStringLiteral("height")).toInt() : doc->height();
+    QString newName;
+    if (!readName(args, newName, error)) {
+        return error;
+    }
+    const int rootWidth = root.attribute(QStringLiteral("width")).toInt();
+    const int rootHeight = root.attribute(QStringLiteral("height")).toInt();
+    const int width = rootWidth > 0 ? qMin(rootWidth, 32768) : doc->width();
+    const int height = rootHeight > 0 ? qMin(rootHeight, 32768) : doc->height();
     const int fontSize = effectiveFontSize(style, height);
+
+    const int existingSubSize = secondTextItem.isNull()
+                                    ? 0
+                                    : secondTextItem.firstChildElement(QStringLiteral("content")).attribute(QStringLiteral("font-pixel-size")).toInt();
+    const bool clearSubtitle = style.subtitleGiven && style.subtitleText.isEmpty() && !secondTextItem.isNull();
+    if (style.backgroundGiven && barItem.isNull()) {
+        return invalidArg(QStringLiteral("This title has no background bar item, so \"background_color\" has nothing to recolor. "
+                                         "It applies to lower-third titles; recreate with title_edit create template \"lower-third\" if you need a bar."));
+    }
+    // Rich-text runs (<richtext> etc.) override the plain attributes in
+    // the titler/MLT, so a real text/style change must drop them or the
+    // edit would silently not show. Anything else leaves them intact.
+    auto richWouldBeRemoved = [&style](const QDomElement &item, const QString &text, bool textGiven) {
+        const QDomElement c = item.firstChildElement(QStringLiteral("content"));
+        return hasRichChildren(c) && (styleFieldGiven(style) || (textGiven && plainTextOf(c) != text));
+    };
+    const bool richRemoved = (!firstTextItem.isNull() && richWouldBeRemoved(firstTextItem, style.text, style.textGiven))
+                             || (!secondTextItem.isNull() && !clearSubtitle
+                                 && richWouldBeRemoved(secondTextItem, style.subtitleText, style.subtitleGiven));
 
     if (dryRun) {
         QJsonObject plan;
         plan.insert(QStringLiteral("action"), QStringLiteral("update"));
-        plan.insert(QStringLiteral("title"), titleObject(clip));
+        plan.insert(QStringLiteral("title"), titleObject(clip, &xml));
         plan.insert(QStringLiteral("new_text"), style.text);
         plan.insert(QStringLiteral("duration_frames"), duration);
+        plan.insert(QStringLiteral("rich_text_formatting_would_be_removed"), richRemoved);
+        plan.insert(QStringLiteral("subtitle_would_be_cleared"), clearSubtitle);
         return ToolResult::ok(plan);
     }
 
-    // Rewrite the text items in place: other items (images, rects,
-    // viewports, animation) are preserved exactly as authored.
-    auto applyToItem = [&style, fontSize](QDomElement &item, const QString &text, int size) {
+    const QString xmlBefore = xml.toString();
+
+    // Rewrite only what the caller passed, in place: other items
+    // (images, rects, viewports, animation) and unmodeled attributes
+    // (shadow, typewriter, gradient, letter-spacing, underline) are
+    // preserved exactly as authored.
+    auto applyToItem = [&style](QDomElement &item, const QString &text, bool textGiven, int size, bool sizeGiven) {
         QDomElement c = item.firstChildElement(QStringLiteral("content"));
-        c.setAttribute(QStringLiteral("font-color"), colorAttr(style.color));
-        c.setAttribute(QStringLiteral("font-outline-color"), colorAttr(style.outlineColor));
-        c.setAttribute(QStringLiteral("font-pixel-size"), size);
-        c.setAttribute(QStringLiteral("font-italic"), style.italic ? 1 : 0);
-        c.setAttribute(QStringLiteral("font-weight"), style.bold ? 75 : 50);
-        c.setAttribute(QStringLiteral("font"), style.fontFamily);
-        c.setAttribute(QStringLiteral("font-outline"), QString::number(style.outlineWidth, 'f', 1));
-        while (!c.firstChild().isNull()) {
-            c.removeChild(c.firstChild());
+        if (c.isNull()) { // malformed item: mutating a null element is a silent no-op
+            c = item.ownerDocument().createElement(QStringLiteral("content"));
+            item.appendChild(c);
         }
-        c.appendChild(item.ownerDocument().createTextNode(text));
+        if (style.colorGiven) {
+            c.setAttribute(QStringLiteral("font-color"), colorAttr(style.color));
+        }
+        if (style.outlineColorGiven) {
+            c.setAttribute(QStringLiteral("font-outline-color"), colorAttr(style.outlineColor));
+        }
+        if (sizeGiven) {
+            c.setAttribute(QStringLiteral("font-pixel-size"), size);
+        }
+        if (style.italicGiven) {
+            c.setAttribute(QStringLiteral("font-italic"), style.italic ? 1 : 0);
+        }
+        if (style.boldGiven) {
+            c.setAttribute(QStringLiteral("font-weight"), style.bold ? 75 : 50);
+        }
+        if (style.fontFamilyGiven) {
+            c.setAttribute(QStringLiteral("font"), style.fontFamily);
+        }
+        if (style.outlineWidthGiven) {
+            c.setAttribute(QStringLiteral("font-outline"), QString::number(style.outlineWidth, 'f', 1));
+        }
+        const bool textChanged = textGiven && plainTextOf(c) != text;
+        if (textChanged || styleFieldGiven(style)) {
+            // Drop rich-text child elements; keep the plain text node.
+            QDomNode node = c.firstChild();
+            while (!node.isNull()) {
+                const QDomNode next = node.nextSibling();
+                if (node.isElement()) {
+                    c.removeChild(node);
+                }
+                node = next;
+            }
+        }
+        if (textGiven) {
+            QDomNode node = c.firstChild();
+            while (!node.isNull()) {
+                const QDomNode next = node.nextSibling();
+                if (node.isText() || node.isCDATASection()) {
+                    c.removeChild(node);
+                }
+                node = next;
+            }
+            c.insertBefore(item.ownerDocument().createTextNode(text), c.firstChild());
+        }
     };
-    applyToItem(firstTextItem, style.text, fontSize);
-    if (!style.subtitleText.isEmpty()) {
+    if (style.textGiven || styleFieldGiven(style)) {
+        applyToItem(firstTextItem, style.text, style.textGiven, fontSize, style.fontSizeGiven);
+    }
+    if (clearSubtitle) {
+        root.removeChild(secondTextItem);
+    } else if (!secondTextItem.isNull() && (style.subtitleGiven || styleFieldGiven(style))) {
+        // Keep the subtitle's own size unless font_size was passed
+        // (then it tracks the main text at 55%, as on create).
+        const int subSize = style.fontSizeGiven ? qMax(8, int(fontSize * 0.55 + 0.5)) : existingSubSize;
+        applyToItem(secondTextItem, style.subtitleText, style.subtitleGiven, subSize, style.fontSizeGiven);
+    } else if (secondTextItem.isNull() && style.subtitleGiven && !style.subtitleText.isEmpty()) {
         const int subSize = qMax(8, int(fontSize * 0.55 + 0.5));
-        if (!secondTextItem.isNull()) {
-            applyToItem(secondTextItem, style.subtitleText, subSize);
-        } else {
-            const QDomElement pos = firstTextItem.firstChildElement(QStringLiteral("position"));
-            const double x = pos.attribute(QStringLiteral("x")).toDouble();
-            const double y = pos.attribute(QStringLiteral("y")).toDouble() + fontSize * 1.25;
-            root.appendChild(makeTextItem(xml, 1, style, subSize, style.subtitleText, x, y));
+        const QDomElement pos = firstTextItem.firstChildElement(QStringLiteral("position"));
+        const double x = pos.attribute(QStringLiteral("x")).toDouble();
+        const double y = pos.attribute(QStringLiteral("y")).toDouble() + fontSize * 1.25;
+        int maxZ = 0;
+        for (QDomElement child = root.firstChildElement(); !child.isNull(); child = child.nextSiblingElement()) {
+            maxZ = qMax(maxZ, child.attribute(QStringLiteral("z-index")).toInt());
         }
+        root.appendChild(makeTextItem(xml, maxZ + 1, style, subSize, style.subtitleText, x, y));
     }
     if (style.backgroundGiven && !barItem.isNull()) {
-        barItem.firstChildElement(QStringLiteral("content")).setAttribute(QStringLiteral("brushcolor"), colorAttr(style.backgroundColor));
+        QDomElement barContent = barItem.firstChildElement(QStringLiteral("content"));
+        if (barContent.isNull()) {
+            barContent = xml.createElement(QStringLiteral("content"));
+            barItem.appendChild(barContent);
+        }
+        barContent.setAttribute(QStringLiteral("brushcolor"), colorAttr(style.backgroundColor));
     }
     if (style.positionGiven || style.x >= 0 || style.y >= 0) {
         const QSizeF box = textBox(style, fontSize, style.text);
@@ -757,10 +1085,33 @@ ToolResult titleUpdate(const QJsonObject &args, bool dryRun)
             y = style.y * height;
         }
         QDomElement pos = firstTextItem.firstChildElement(QStringLiteral("position"));
+        if (pos.isNull()) {
+            pos = xml.createElement(QStringLiteral("position"));
+            firstTextItem.insertBefore(pos, firstTextItem.firstChild());
+        }
         pos.setAttribute(QStringLiteral("x"), QString::number(x, 'f', 1));
         pos.setAttribute(QStringLiteral("y"), QString::number(y, 'f', 1));
     }
     root.setAttribute(QStringLiteral("out"), qMax(0, duration - 1));
+    if (duration != previousDuration || (root.hasAttribute(QStringLiteral("duration")) && durationAttr != duration)) {
+        // Keep "duration" in sync: the titler and template loader prefer
+        // it over "out", so a stale value resurrects the old duration.
+        root.setAttribute(QStringLiteral("duration"), duration);
+    }
+
+    // A no-op update (no fields, or values already current) must not
+    // push an undo step, mark the project modified or detach the clip
+    // from an external title file.
+    const bool xmlChanged = xml.toString() != xmlBefore;
+    const bool nameChanged = !newName.isEmpty() && newName != clip->name();
+    if (!xmlChanged && !nameChanged && duration == previousDuration) {
+        QJsonObject result;
+        result.insert(QStringLiteral("action"), QStringLiteral("update"));
+        result.insert(QStringLiteral("changed"), false);
+        result.insert(QStringLiteral("title"), titleObject(clip, &xml));
+        result.insert(QStringLiteral("id"), binClipWireId(clip));
+        return ToolResult::ok(result);
+    }
 
     // Same property dance as Bin's title edit (minus the dialog):
     // xmldata + force_reload, detach from any external title file so
@@ -770,7 +1121,7 @@ ToolResult titleUpdate(const QJsonObject &args, bool dryRun)
     if (!clip->getProducerProperty(QStringLiteral("resource")).isEmpty()) {
         newProps.insert(QStringLiteral("resource"), QString());
     }
-    if (durationGiven) {
+    if (duration != previousDuration) {
         newProps.insert(QStringLiteral("out"), QString::fromUtf8(clip->framesToTime(duration - 1)));
         newProps.insert(QStringLiteral("kdenlive:duration"), QString::fromUtf8(clip->framesToTime(duration)));
     }
@@ -791,17 +1142,33 @@ ToolResult titleUpdate(const QJsonObject &args, bool dryRun)
     doc->setModified(true);
     QJsonObject result;
     result.insert(QStringLiteral("action"), QStringLiteral("update"));
-    result.insert(QStringLiteral("title"), titleObject(clip));
+    result.insert(QStringLiteral("changed"), true);
+    result.insert(QStringLiteral("rich_text_formatting_removed"), richRemoved);
+    result.insert(QStringLiteral("title"), titleObject(clip, &xml));
     result.insert(QStringLiteral("id"), binClipWireId(clip));
     return ToolResult::ok(result);
 }
 
 ToolResult titleEditTool(const QJsonObject &args)
 {
+    ToolResult typeError;
+    if (!checkArgType(args, QStringLiteral("action"), QJsonValue::String, QStringLiteral("string"), typeError)) {
+        return typeError;
+    }
     const QString action = args.value(QStringLiteral("action")).toString();
     if (action == QLatin1String("get")) {
         if (!currentDoc()) {
             return noProjectError();
+        }
+        ToolResult typeError;
+        if (!checkArgType(args, QStringLiteral("id"), QJsonValue::String, QStringLiteral("string"), typeError)) {
+            return typeError;
+        }
+        for (const QString &field : args.keys()) {
+            if (field != QLatin1String("action") && field != QLatin1String("id") && field != QLatin1String("dry_run")
+                && field != QLatin1String("expected_revision")) {
+                return invalidArg(QStringLiteral("title_edit get only takes \"id\"; got \"%1\". Use update to change a title.").arg(field));
+            }
         }
         const QString rawId = args.value(QStringLiteral("id")).toString();
         if (rawId.isEmpty()) {
@@ -811,6 +1178,14 @@ ToolResult titleEditTool(const QJsonObject &args)
         auto clip = resolveTitleClip(rawId, error);
         if (!clip) {
             return error;
+        }
+        QDomDocument xml;
+        const QString xmldata = waitForXmlData(clip, 2000);
+        if (xmldata.isEmpty() || !xml.setContent(xmldata) || xml.documentElement().tagName() != QLatin1String("kdenlivetitle")) {
+            return codedError(QStringLiteral("unsupported"),
+                              QStringLiteral("Title clip '%1' has no embedded title document (it may reference an external .kdenlivetitle file). "
+                                             "Recreate it with title_edit create so its text lives in the project.")
+                                  .arg(rawId));
         }
         QJsonObject result;
         result.insert(QStringLiteral("action"), QStringLiteral("get"));
@@ -838,33 +1213,57 @@ void registerTitlesWriteTools(ToolRegistry &registry)
     def.description = QStringLiteral(
         "Editable title clips (never rasterized images). action create (text, template simple|lower-third, subtitle_text?, name?, "
         "duration_frames?, folder_id?, font_family?, font_size?, bold?, italic?, color?, outline_color?, outline_width?, "
-        "background_color?, position center|top|bottom|lower-left, position_x/position_y 0..1) makes a bin title clip to insert with "
-        "clip_insert; update (id + any style fields) rewrites the text/style in place, preserving other title items; get (id) reads "
-        "the current text/style. Colors are \"#RRGGBB\" or \"#RRGGBBAA\". Mutations accept dry_run and expected_revision and are one "
-        "undo step.");
+        "background_color? lower-third only, position center|top|bottom|lower-left, position_x/position_y 0..1) makes a bin title clip "
+        "to insert with clip_insert; update (id + only the fields to change) rewrites those fields in place, preserving other title "
+        "items and unmodeled attributes (subtitle_text \"\" clears the second line; a no-op update reports changed:false and pushes no "
+        "undo; changing text/style of a titler-authored title drops its rich-text formatting, reported as rich_text_formatting_removed); "
+        "get (id) reads the current text/style (texts capped at 100, see text_item_count/texts_truncated). Fields that do not apply to "
+        "the action (id on create, template/folder_id on update, edit fields on get) are errors, not ignored. Colors are \"#RGB\", "
+        "\"#RRGGBB\" or \"#RRGGBBAA\" (alpha last). Mutations accept dry_run and expected_revision and are one undo step.");
     QJsonObject properties;
     properties.insert(QStringLiteral("action"),
                       enumProp(QStringLiteral("What to do."), {QStringLiteral("create"), QStringLiteral("update"), QStringLiteral("get")}));
-    properties.insert(QStringLiteral("id"), stringProp(QStringLiteral("Title bin clip id \"bin:<uuid>\" (update/get).")));
-    properties.insert(QStringLiteral("text"), stringProp(QStringLiteral("Main title text, up to 2000 characters (required for create).")));
-    properties.insert(QStringLiteral("subtitle_text"), stringProp(QStringLiteral("Smaller second line (lower-third template, or under the main text).")));
+    properties.insert(QStringLiteral("id"), stringProp(QStringLiteral("Title bin clip id \"bin:<uuid>\": required for update/get, an error on create.")));
+    QJsonObject textProp = stringProp(QStringLiteral(
+        "Main title text: non-empty, up to 2000 characters, no XML-invalid control characters (required for create; cannot be emptied on update)."));
+    textProp.insert(QStringLiteral("maxLength"), 2000);
+    properties.insert(QStringLiteral("text"), textProp);
+    QJsonObject subtitleTextProp = stringProp(QStringLiteral(
+        "Smaller second line, up to 2000 characters (lower-third template, or under the main text); \"\" on update clears it."));
+    subtitleTextProp.insert(QStringLiteral("maxLength"), 2000);
+    properties.insert(QStringLiteral("subtitle_text"), subtitleTextProp);
     properties.insert(QStringLiteral("template"),
-                      enumProp(QStringLiteral("Create template (default simple)."), {QStringLiteral("simple"), QStringLiteral("lower-third")}));
-    properties.insert(QStringLiteral("name"), stringProp(QStringLiteral("Bin clip name (default: start of the text).")));
+                      enumProp(QStringLiteral("Create template (default simple; create only, an error on update)."), {QStringLiteral("simple"), QStringLiteral("lower-third")}));
+    QJsonObject nameProp = stringProp(QStringLiteral("Bin clip name, up to 200 characters (create default: start of the text; update renames)."));
+    nameProp.insert(QStringLiteral("maxLength"), 200);
+    properties.insert(QStringLiteral("name"), nameProp);
     properties.insert(QStringLiteral("duration_frames"),
                       intProp(QStringLiteral("Clip duration in frames, 1-360000 (default: title duration setting)."), 1, 360000));
-    properties.insert(QStringLiteral("folder_id"), stringProp(QStringLiteral("Target bin folder \"folder:<id>\" from bin_list; omit for bin root (create).")));
-    properties.insert(QStringLiteral("font_family"), stringProp(QStringLiteral("Font family name (default \"Sans Serif\").")));
+    properties.insert(QStringLiteral("folder_id"),
+                      stringProp(QStringLiteral("Target bin folder \"folder:<id>\" from bin_list; omit for bin root (create only, an error on update).")));
+    QJsonObject fontFamilyProp = stringProp(QStringLiteral(
+        "Font family name, non-empty, up to 100 characters (default \"Sans Serif\"; a missing font is accepted and falls back at render)."));
+    fontFamilyProp.insert(QStringLiteral("minLength"), 1);
+    fontFamilyProp.insert(QStringLiteral("maxLength"), 100);
+    properties.insert(QStringLiteral("font_family"), fontFamilyProp);
     properties.insert(QStringLiteral("font_size"), numberProp(QStringLiteral("Font size in pixels, 8-400 (default ~7% of frame height)."), 8, 400));
     properties.insert(QStringLiteral("bold"), boolProp(QStringLiteral("Bold text (default true).")));
     properties.insert(QStringLiteral("italic"), boolProp(QStringLiteral("Italic text (default false).")));
-    properties.insert(QStringLiteral("color"), stringProp(QStringLiteral("Text color \"#RRGGBB\" or \"#RRGGBBAA\" (default \"#FFFFFF\").")));
-    properties.insert(QStringLiteral("outline_color"), stringProp(QStringLiteral("Outline color hex (default \"#000000\").")));
+    const auto colorProp = [](const QString &description) {
+        QJsonObject color = stringProp(description);
+        color.insert(QStringLiteral("pattern"), QStringLiteral("^#([0-9A-Fa-f]{3}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$"));
+        return color;
+    };
+    properties.insert(QStringLiteral("color"),
+                      colorProp(QStringLiteral("Text color \"#RGB\", \"#RRGGBB\" or \"#RRGGBBAA\" (alpha last; default \"#FFFFFF\").")));
+    properties.insert(QStringLiteral("outline_color"),
+                      colorProp(QStringLiteral("Outline color \"#RGB\", \"#RRGGBB\" or \"#RRGGBBAA\" (alpha last; default \"#000000\").")));
     properties.insert(QStringLiteral("outline_width"), numberProp(QStringLiteral("Outline width in pixels, 0-20 (default 2, 0 disables)."), 0, 20));
     properties.insert(QStringLiteral("background_color"),
-                      stringProp(QStringLiteral("Lower-third bar color hex with alpha (default \"#000000A0\").")));
+                      colorProp(QStringLiteral("Lower-third bar color \"#RGB\", \"#RRGGBB\" or \"#RRGGBBAA\" (alpha last; default \"#000000A0\"). "
+                                               "Only for template lower-third / a title with a bar item; otherwise an error, not a no-op.")));
     properties.insert(QStringLiteral("position"),
-                      enumProp(QStringLiteral("Placement preset (default center; lower-third ignores it)."),
+                      enumProp(QStringLiteral("Placement preset (default center; lower-third ignores the preset, position_x/position_y still apply)."),
                                {QStringLiteral("center"), QStringLiteral("top"), QStringLiteral("bottom"), QStringLiteral("lower-left")}));
     properties.insert(QStringLiteral("position_x"), numberProp(QStringLiteral("Exact text left edge, 0.0-1.0 of frame width (overrides preset)."), 0, 1));
     properties.insert(QStringLiteral("position_y"), numberProp(QStringLiteral("Exact text top edge, 0.0-1.0 of frame height (overrides preset)."), 0, 1));

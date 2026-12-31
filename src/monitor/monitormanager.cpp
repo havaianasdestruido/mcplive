@@ -55,8 +55,8 @@ void MonitorManager::initMonitors(Monitor *clipMonitor, Monitor *projectMonitor)
 {
     m_clipMonitor = clipMonitor;
     m_projectMonitor = projectMonitor;
-    m_monitorsList.append(clipMonitor);
-    m_monitorsList.append(projectMonitor);
+    if (!m_monitorsList.contains(clipMonitor)) m_monitorsList.append(clipMonitor);
+    if (!m_monitorsList.contains(projectMonitor)) m_monitorsList.append(projectMonitor);
 
     connect(m_clipMonitor, &Monitor::playbackChanged, this, [this](bool playing) {
         if (m_activeMonitor == m_clipMonitor && m_playAction) {
@@ -80,6 +80,15 @@ void MonitorManager::appendMonitor(AbstractMonitor *monitor)
 void MonitorManager::removeMonitor(AbstractMonitor *monitor)
 {
     m_monitorsList.removeAll(monitor);
+    if (m_activeMonitor == monitor) {
+        m_activeMonitor = nullptr;
+    }
+    if (m_clipMonitor == monitor) {
+        m_clipMonitor = nullptr;
+    }
+    if (m_projectMonitor == monitor) {
+        m_projectMonitor = nullptr;
+    }
 }
 
 AbstractMonitor *MonitorManager::monitor(Kdenlive::MonitorId monitorName)
@@ -115,6 +124,9 @@ void MonitorManager::lockMonitor(Kdenlive::MonitorId name, bool lock)
 
 void MonitorManager::focusProjectMonitor()
 {
+    if (!m_projectMonitor) {
+        return;
+    }
     if (!m_projectMonitor->isActive()) {
         activateMonitor(Kdenlive::ProjectMonitor);
     } else if (!projectMonitorVisible()) {
@@ -125,7 +137,7 @@ void MonitorManager::focusProjectMonitor()
 
 void MonitorManager::refreshProjectRange(QPair<int, int> range, bool forceRefresh)
 {
-    if (m_projectMonitor->position() >= range.first && m_projectMonitor->position() <= range.second) {
+    if (m_projectMonitor && m_projectMonitor->position() >= range.first && m_projectMonitor->position() <= range.second) {
         if (forceRefresh) {
             m_projectMonitor->refreshMonitor(false);
         } else {
@@ -136,27 +148,27 @@ void MonitorManager::refreshProjectRange(QPair<int, int> range, bool forceRefres
 
 void MonitorManager::refreshProjectMonitor(bool directUpdate, bool slowUpdate)
 {
-    m_projectMonitor->refreshMonitor(directUpdate, slowUpdate);
+    if (m_projectMonitor) m_projectMonitor->refreshMonitor(directUpdate, slowUpdate);
 }
 
 void MonitorManager::refreshClipMonitor(bool directUpdate)
 {
-    m_clipMonitor->refreshMonitor(directUpdate);
+    if (m_clipMonitor) m_clipMonitor->refreshMonitor(directUpdate);
 }
 
 void MonitorManager::forceProjectMonitorRefresh()
 {
-    m_projectMonitor->forceMonitorRefresh();
+    if (m_projectMonitor) m_projectMonitor->forceMonitorRefresh();
 }
 
 bool MonitorManager::projectMonitorVisible() const
 {
-    return (m_projectMonitor->monitorIsFullScreen() || (m_projectMonitor->isVisible() && !m_projectMonitor->visibleRegion().isEmpty()));
+    return m_projectMonitor && (m_projectMonitor->monitorIsFullScreen() || (m_projectMonitor->isVisible() && !m_projectMonitor->visibleRegion().isEmpty()));
 }
 
 bool MonitorManager::clipMonitorVisible() const
 {
-    return (m_clipMonitor->monitorIsFullScreen() || (m_clipMonitor->isVisible() && !m_clipMonitor->visibleRegion().isEmpty()));
+    return m_clipMonitor && (m_clipMonitor->monitorIsFullScreen() || (m_clipMonitor->isVisible() && !m_clipMonitor->visibleRegion().isEmpty()));
 }
 
 void MonitorManager::refreshMonitors()
@@ -287,8 +299,8 @@ bool MonitorManager::activateMonitor(Kdenlive::MonitorId name, bool raiseMonitor
 
 void MonitorManager::resetDisplay()
 {
-    m_projectMonitor->clearDisplay();
-    m_clipMonitor->clearDisplay();
+    if (m_projectMonitor) m_projectMonitor->clearDisplay();
+    if (m_clipMonitor) m_clipMonitor->clearDisplay();
 }
 
 bool MonitorManager::isActive(Kdenlive::MonitorId id) const

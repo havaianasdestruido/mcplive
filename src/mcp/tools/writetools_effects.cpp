@@ -21,6 +21,9 @@
 
 #include <QDir>
 #include <QFile>
+#include <QHash>
+#include <QMutex>
+#include <QMutexLocker>
 #include <QJsonDocument>
 #include <QDomElement>
 #include <QJsonArray>
@@ -30,6 +33,9 @@
 #include <QStandardPaths>
 #include <QString>
 #include <QStringList>
+#include <QPair>
+#include <QVariant>
+#include <QVector>
 #include <QUuid>
 
 #include <cmath>
@@ -41,6 +47,40 @@ namespace Mcp {
 namespace {
 
 constexpr const char *kMcpIdProperty = "kdenlive:mcp_id";
+
+// Strict argument typing: QJsonValue::toString()/toDouble()/toBool()
+// silently map wrong-typed values to ""/0/false, which turned e.g.
+// sequence_id:123 into "mutate the active sequence", enabled:"false"
+// into "disable", and params:"level=99" into "add with defaults".
+bool stringArg(const QJsonObject &args, const QString &name, QString &out, QString &error)
+{
+    out.clear();
+    if (!args.contains(name)) {
+        return true;
+    }
+    if (!args.value(name).isString()) {
+        error = QStringLiteral("%1 must be a string. Nothing was mutated; fix the argument type and retry.").arg(name);
+        return false;
+    }
+    out = args.value(name).toString().trimmed();
+    return true;
+}
+
+bool intArg(const QJsonObject &args, const QString &name, int &out, QString &error)
+{
+    out = -1;
+    if (!args.contains(name)) {
+        return true;
+    }
+    const QJsonValue value = args.value(name);
+    const double v = value.toDouble();
+    if (!value.isDouble() || !std::isfinite(v) || std::floor(v) != v || v < -2147483648.0 || v > 2147483647.0) {
+        error = QStringLiteral("%1 must be an integer. Nothing was mutated; fix the argument type and retry.").arg(name);
+        return false;
+    }
+    out = static_cast<int>(v);
+    return true;
+}
 
 // ---------------------------------------------------------------- helpers
 
@@ -60,7 +100,10 @@ ResolvedTimeline resolveTimeline(const QJsonObject &args)
         out.error = QStringLiteral("No project is open. Open a project first (pass a .kdenlive file to `kdenlive --mcp <project>` or open one in the GUI), then retry.");
         return out;
     }
-    const QString sequenceId = args.value(QStringLiteral("sequence_id")).toString().trimmed();
+    QString sequenceId;
+    if (!stringArg(args, QStringLiteral("sequence_id"), sequenceId, out.error)) {
+        return out;
+    }
     if (!sequenceId.isEmpty()) {
         QString uuidText = sequenceId;
         if (uuidText.startsWith(QLatin1String("sequence:"))) {
@@ -105,8 +148,12 @@ struct Target {
 Target resolveTarget(TimelineItemModel &model, const QJsonObject &args, const QString &prefix, bool required)
 {
     Target out;
-    const QString clipText = args.value(prefix + QStringLiteral("clip_id")).toString().trimmed();
-    const QString trackText = args.value(prefix + QStringLiteral("track_id")).toString().trimmed();
+    QString clipText;
+    QString trackText;
+    if (!stringArg(args, prefix + QStringLiteral("clip_id"), clipText, out.error) ||
+        !stringArg(args, prefix + QStringLiteral("track_id"), trackText, out.error)) {
+        return out;
+    }
     if (!clipText.isEmpty() && !trackText.isEmpty()) {
         out.error = QStringLiteral("Pass only one of %1clip_id / %1track_id: an effect stack belongs to one clip or one track.").arg(prefix);
         return out;
@@ -182,10 +229,16 @@ QJsonObject effectJson(const std::shared_ptr<EffectStackModel> &stack, int row, 
         return out;
     }
     const QString uuid = effectUuid(item);
-    out.insert(QStringLiteral("effect_id"), mintId ? mintEffectId(item) : (uuid.isEmpty() ? QJsonValue::Null : QJsonValue(QString(QLatin1String("effect:") + uuid))));
-    out.insert(QStringLiteral("catalog_id"), item->getAssetId());
+    const bool hasUuid = !uuid.isEmpty() && !QUuid(uuid).isNull();
+    out.insert(QStringLiteral("effect_id"),
+               mintId && !hasUuid ? QJsonValue(mintEffectId(item))
+                                  : (hasUuid ? QJsonValue(QString(QLatin1String("effect:") + uuid)) : QJsonValue::Null));
+    const QString catalogId = item->getAssetId();
+    out.insert(QStringLiteral("catalog_id"), catalogId);
     auto &repo = EffectsRepository::get();
-    out.insert(QStringLiteral("name"), repo ? repo->getName(item->getAssetId()) : item->getAssetId());
+    // getName() asserts/throws for ids outside the repository (custom or
+    // built-in stack entries); exists() is a hash lookup.
+    out.insert(QStringLiteral("name"), repo && repo->exists(catalogId) ? repo->getName(catalogId) : catalogId);
     out.insert(QStringLiteral("enabled"), item->isAssetEnabled());
     out.insert(QStringLiteral("built_in"), item->isBuiltIn());
     out.insert(QStringLiteral("audio"), item->isAudio());
@@ -209,14 +262,38 @@ QJsonArray stackJson(const std::shared_ptr<EffectStackModel> &stack, bool mintId
 /** Find an effect row by effect_id (effect:<uuid>) or index arg. */
 bool resolveEffectRow(const std::shared_ptr<EffectStackModel> &stack, const QJsonObject &args, int &row, QString &error)
 {
-    const QString idText = args.value(QStringLiteral("effect_id")).toString().trimmed();
+    QString idText;
+    if (!stringArg(args, QStringLiteral("effect_id"), idText, error)) {
+        return false;
+    }
+    int indexRow = -1;
+    const bool hasIndex = args.contains(QStringLiteral("index"));
+    if (hasIndex && !intArg(args, QStringLiteral("index"), indexRow, error)) {
+        return false;
+    }
     if (!idText.isEmpty()) {
         QString uuid = idText;
         if (uuid.startsWith(QLatin1String("effect:"))) {
             uuid = uuid.mid(7);
         }
+        // Minted ids are lowercase without braces; accept the same
+        // uuid in upper case / braced form instead of stale_id.
+        const QUuid parsed(uuid);
+        if (!parsed.isNull()) {
+            uuid = parsed.toString(QUuid::WithoutBraces);
+        }
         for (int r = 0; r < stack->rowCount(); ++r) {
-            if (effectUuid(effectAt(stack, r)) == uuid) {
+            const QString stored = effectUuid(effectAt(stack, r));
+            const QUuid storedParsed(stored);
+            if (stored == uuid || (!storedParsed.isNull() && storedParsed.toString(QUuid::WithoutBraces) == uuid)) {
+                if (hasIndex && indexRow != r) {
+                    error = QStringLiteral("effect_id '%1' is at index %2, not index %3. Pass only one of effect_id/index, or make them agree. "
+                                           "Nothing was mutated.")
+                                .arg(idText)
+                                .arg(r)
+                                .arg(indexRow);
+                    return false;
+                }
                 row = r;
                 return true;
             }
@@ -226,8 +303,8 @@ bool resolveEffectRow(const std::shared_ptr<EffectStackModel> &stack, const QJso
                     .arg(idText);
         return false;
     }
-    if (args.contains(QStringLiteral("index"))) {
-        row = args.value(QStringLiteral("index")).toInt(-1);
+    if (hasIndex) {
+        row = indexRow;
         if (row < 0 || row >= stack->rowCount()) {
             error = QStringLiteral("index %1 is out of range: this stack has %2 effect(s), so index must be 0..%3. Call effect_edit action list to see the stack.")
                         .arg(row)
@@ -277,15 +354,43 @@ struct ParamDef {
     }
 };
 
-std::vector<ParamDef> catalogParams(const QString &catalogId)
-{
+struct CatalogParams {
     std::vector<ParamDef> defs;
+    QHash<QString, int> byName; // name -> index into defs (first wins)
+};
+
+/** Parsed catalog parameter definitions for @p catalogId, cached.
+ *  EffectsRepository::getXml() deep-clones the catalog DOM node on every
+ *  call, and the walk below re-parses every attribute and re-splits every
+ *  paramlist; validating a handful of params used to pay that per call
+ *  (up to 4x in one set_color). Built-in catalog XML never changes after
+ *  repository init, so it is cached by catalog id and the cache is
+ *  consulted before getXml(). Custom/template-custom effects can be
+ *  reloaded from disk (reloadCustom), so they bypass the cache and keep
+ *  the old re-parse behaviour. */
+std::shared_ptr<const CatalogParams> catalogParams(const QString &catalogId)
+{
+    static const auto empty = std::make_shared<const CatalogParams>();
     auto &repo = EffectsRepository::get();
-    if (!repo) {
-        return defs;
+    if (!repo || !repo->exists(catalogId)) {
+        return empty;
     }
+    const AssetListType::AssetType type = repo->getType(catalogId);
+    const bool cacheable = type != AssetListType::Custom && type != AssetListType::CustomAudio && type != AssetListType::TemplateCustom
+        && type != AssetListType::TemplateCustomAudio;
+    static QHash<QString, std::shared_ptr<const CatalogParams>> cache;
+    static QMutex cacheMutex;
+    if (cacheable) {
+        QMutexLocker locker(&cacheMutex);
+        const auto cached = cache.constFind(catalogId);
+        if (cached != cache.constEnd()) {
+            return cached.value();
+        }
+    }
+    auto parsed = std::make_shared<CatalogParams>();
     const QDomElement xml = repo->getXml(catalogId);
     const QDomNodeList nodes = xml.elementsByTagName(QStringLiteral("parameter"));
+    parsed->defs.reserve(static_cast<size_t>(nodes.count()));
     for (int i = 0; i < nodes.count(); ++i) {
         const QDomElement el = nodes.item(i).toElement();
         ParamDef def;
@@ -300,9 +405,16 @@ std::vector<ParamDef> catalogParams(const QString &catalogId)
         def.max = el.attribute(QStringLiteral("max")).toDouble(&ok);
         def.hasMax = ok;
         def.factor = el.attribute(QStringLiteral("factor"), QStringLiteral("1")).toDouble(&ok);
-        if (!ok || def.factor == 0) {
+        // The core only scales by a positive factor (FactorRole users
+        // guard factor > 0); a negative/non-finite factor would flip
+        // displayMin/displayMax and reject (or admit) everything.
+        // Non-numeric factors ("%width", "100 100") fall back to 1.
+        if (!ok || !std::isfinite(def.factor) || def.factor <= 0) {
             def.factor = 1;
         }
+        // Bounds that parse to nan/inf are not bounds.
+        def.hasMin = def.hasMin && std::isfinite(def.min);
+        def.hasMax = def.hasMax && std::isfinite(def.max);
         def.defaultValue = el.attribute(QStringLiteral("default"));
         const QString list = el.attribute(QStringLiteral("paramlist"));
         if (!list.isEmpty()) {
@@ -312,25 +424,29 @@ std::vector<ParamDef> catalogParams(const QString &catalogId)
         if (!names.isEmpty()) {
             def.listNames = names.split(QLatin1Char(','));
         }
-        defs.push_back(def);
-    }
-    return defs;
-}
-
-const ParamDef *findParam(const std::vector<ParamDef> &defs, const QString &name)
-{
-    for (const ParamDef &def : defs) {
-        if (def.name == name) {
-            return &def;
+        if (!parsed->byName.contains(def.name)) {
+            parsed->byName.insert(def.name, static_cast<int>(parsed->defs.size()));
         }
+        parsed->defs.push_back(std::move(def));
     }
-    return nullptr;
+    if (cacheable) {
+        QMutexLocker locker(&cacheMutex);
+        cache.insert(catalogId, parsed);
+    }
+    return parsed;
 }
 
-QString validParamsText(const std::vector<ParamDef> &defs)
+const ParamDef *findParam(const CatalogParams &catalog, const QString &name)
+{
+    const auto it = catalog.byName.constFind(name);
+    return it == catalog.byName.constEnd() ? nullptr : &catalog.defs[static_cast<size_t>(it.value())];
+}
+
+QString validParamsText(const CatalogParams &catalog)
 {
     QStringList parts;
-    for (const ParamDef &def : defs) {
+    parts.reserve(static_cast<qsizetype>(catalog.defs.size()));
+    for (const ParamDef &def : catalog.defs) {
         parts.append(def.describe());
     }
     return parts.isEmpty() ? QStringLiteral("(no editable parameters)") : parts.join(QStringLiteral("; "));
@@ -338,17 +454,33 @@ QString validParamsText(const std::vector<ParamDef> &defs)
 
 /** Validate one user value against its catalog definition; on success
  *  @p mltValue is the string handed to AssetParameterModel::setParameter. */
-bool validateParamValue(const QString &catalogId, const std::vector<ParamDef> &defs, const QString &name, const QJsonValue &value, QString &mltValue, QString &error)
+bool validateParamValue(const QString &catalogId, const CatalogParams &catalog, const QString &name, const QJsonValue &value, QString &mltValue, QString &error)
 {
-    const ParamDef *def = findParam(defs, name);
+    const ParamDef *def = findParam(catalog, name);
     if (def == nullptr) {
         error = QStringLiteral("Effect '%1' has no parameter '%2'. Valid parameters: %3. Fix the name (or drop it) and retry.")
-                    .arg(catalogId, name, validParamsText(defs));
+                    .arg(catalogId, name, validParamsText(catalog));
         return false;
     }
     const QString &type = def->type;
-    const bool numeric = type == QLatin1String("double") || type == QLatin1String("animated") || type == QLatin1String("colorwheel") ||
-                         type == QLatin1String("position") || type == QLatin1String("keyframe");
+    // Fixed/hidden/readonly parameters are owned by the effect itself
+    // (AssetParameterModel keeps fixed params out of the editable rows);
+    // multiswitch/filterjob/effectbuttons encode composite state in the
+    // name/value that a raw string would corrupt. Refuse them instead
+    // of forwarding an unchecked string to MLT.
+    if (type == QLatin1String("fixed") || type == QLatin1String("hidden") || type == QLatin1String("readonly") ||
+        type == QLatin1String("multiswitch") || type == QLatin1String("filterjob") || type == QLatin1String("effectbuttons")) {
+        error = QStringLiteral("Parameter '%1' of '%2' has type %3 and is not directly editable. Valid parameters: %4.")
+                    .arg(name, catalogId, type, validParamsText(catalog));
+        return false;
+    }
+    // Every numeric catalog type must be here: anything missing falls
+    // through to the string branch below, where "999999"/"nan" would
+    // bypass the catalog range entirely. "constant" alone is ~1/3 of
+    // the shipped catalog (769 of 2413 parameters in data/effects).
+    const bool numeric = type == QLatin1String("double") || type == QLatin1String("float") || type == QLatin1String("constant") ||
+                         type == QLatin1String("integer") || type == QLatin1String("animated") || type == QLatin1String("colorwheel") ||
+                         type == QLatin1String("position") || type == QLatin1String("keyframe") || type == QLatin1String("simplekeyframe");
     if (numeric) {
         if (!value.isDouble()) {
             error = QStringLiteral("Parameter '%1' of '%2' must be a number: %3. Retry with a JSON number in that range.")
@@ -356,7 +488,14 @@ bool validateParamValue(const QString &catalogId, const std::vector<ParamDef> &d
             return false;
         }
         const double v = value.toDouble();
-        if (!std::isfinite(v) || (def->hasMin && v < def->displayMin()) || (def->hasMax && v > def->displayMax())) {
+        // A missing/unparseable bound (max="%width") must not admit
+        // 1e308 into MLT geometry/audio math; cap unbounded sides.
+        // A paramlist on a numeric parameter is an enumeration.
+        const bool enumerated = !def->listValues.isEmpty() && !def->listValues.contains(QString::number(v, 'g', 10));
+        const bool unboundedExtreme = (!def->hasMin && v < -10000000.0) || (!def->hasMax && v > 10000000.0);
+        const bool nonInteger = type == QLatin1String("integer") && std::floor(v) != v;
+        if (!std::isfinite(v) || enumerated || unboundedExtreme || nonInteger || (def->hasMin && v < def->displayMin()) ||
+            (def->hasMax && v > def->displayMax())) {
             error = QStringLiteral("Parameter '%1' value %2 is out of range for '%3': %4. Retry with a value inside the range (default %5).")
                         .arg(name)
                         .arg(v)
@@ -378,9 +517,9 @@ bool validateParamValue(const QString &catalogId, const std::vector<ParamDef> &d
         error = QStringLiteral("Parameter '%1' of '%2' is a boolean: pass true or false (default %3).").arg(name, catalogId, def->defaultValue);
         return false;
     }
-    if (type == QLatin1String("list")) {
+    if (type == QLatin1String("list") || type == QLatin1String("listdependency")) {
         QString candidate;
-        if (value.isDouble()) {
+        if (value.isDouble() && std::isfinite(value.toDouble())) {
             candidate = QString::number(value.toDouble(), 'g', 10);
         } else if (value.isString()) {
             candidate = value.toString();
@@ -389,7 +528,7 @@ bool validateParamValue(const QString &catalogId, const std::vector<ParamDef> &d
                 candidate = def->listValues.at(byName);
             }
         }
-        if (!def->listValues.isEmpty() && !def->listValues.contains(candidate)) {
+        if (candidate.isEmpty() || (!def->listValues.isEmpty() && !def->listValues.contains(candidate))) {
             error = QStringLiteral("Parameter '%1' value '%2' is not valid for '%3': %4%5. Retry with one of those values.")
                         .arg(name, candidate, catalogId, def->describe(),
                              def->listNames.isEmpty() ? QString() : QStringLiteral(" (names: %1)").arg(def->listNames.join(QStringLiteral(", "))));
@@ -408,42 +547,147 @@ bool validateParamValue(const QString &catalogId, const std::vector<ParamDef> &d
         mltValue = text;
         return true;
     }
-    if (type == QLatin1String("animatedrect") || type == QLatin1String("rect") || type == QLatin1String("geometry")) {
-        const QString text = value.toString().trimmed();
-        const QStringList parts = text.split(QLatin1Char(' '), Qt::SkipEmptyParts);
-        bool allNumbers = parts.size() >= 4;
-        for (const QString &part : parts) {
+    const bool rectLike = type == QLatin1String("animatedrect") || type == QLatin1String("rect") || type == QLatin1String("geometry") ||
+                          type == QLatin1String("fakerect") || type == QLatin1String("animatedfakerect");
+    const bool pointLike = type == QLatin1String("point") || type == QLatin1String("fakepoint") || type == QLatin1String("animatedpoint") ||
+                           type == QLatin1String("animatedfakepoint");
+    if (rectLike || pointLike) {
+        const QString text = value.isString() ? value.toString().trimmed() : QString();
+        static const QRegularExpression whitespace(QStringLiteral("\\s+"));
+        const QStringList parts = text.split(whitespace, Qt::SkipEmptyParts);
+        // QString::toDouble() accepts "nan"/"inf" (ok=true): without
+        // finiteness/magnitude checks a rect string poisons MLT
+        // geometry. Components past opacity were forwarded unchecked.
+        // Fake rects/points may carry "%" components (catalog defaults
+        // like "0 0 100% 100%"); the suffix is kept, the number checked.
+        const bool percentOk = type.startsWith(QLatin1String("fake")) || type.startsWith(QLatin1String("animatedfake"));
+        bool valid = value.isString() && (pointLike ? parts.size() == 2 : (parts.size() == 4 || parts.size() == 5));
+        QStringList normalized;
+        for (int i = 0; valid && i < parts.size(); ++i) {
+            QString token = parts.at(i);
+            const bool percent = percentOk && token.endsWith(QLatin1Char('%'));
+            if (percent) {
+                token.chop(1);
+            }
             bool ok = false;
-            part.toDouble(&ok);
-            allNumbers = allNumbers && ok;
+            const double v = token.toDouble(&ok);
+            valid = ok && std::isfinite(v) && std::abs(v) <= 1000000.0 && (pointLike || i < 2 || i > 3 || v > 0) && (pointLike || i < 4 || (v >= 0 && v <= 1));
+            if (valid) {
+                normalized.append(QString::number(v, 'g', 10) + (percent ? QStringLiteral("%") : QString()));
+            }
         }
-        if (!allNumbers) {
-            error = QStringLiteral("Parameter '%1' of '%2' is a rectangle: pass \"x y width height opacity\" in pixels (e.g. \"0 0 1920 1080 1\"), not '%3'. "
+        if (!valid) {
+            error = QStringLiteral("Parameter '%1' of '%2' is a %3: pass \"%4\" with finite numbers%5, not '%6'. "
                                    "Tip: effect_edit action set_transform takes x/y/width/height/opacity/rotation as separate numbers.")
-                        .arg(name, catalogId, text);
+                        .arg(name, catalogId, pointLike ? QStringLiteral("point") : QStringLiteral("rectangle"),
+                             pointLike ? QStringLiteral("x y") : QStringLiteral("x y width height opacity"),
+                             pointLike ? QString() : QStringLiteral(" (width/height > 0, opacity 0..1)"), text);
             return false;
+        }
+        mltValue = normalized.join(QLatin1Char(' '));
+        return true;
+    }
+    if (type == QLatin1String("roto-spline")) {
+        // Stored as JSON {"<frame>": [[[x,y],[x,y],[x,y]], ...]} (or a bare
+        // spline array); coordinates are frame-relative (0..1 is the frame).
+        // Unvalidated, coordinates around 1e6 segfault melt and >=1000 hang
+        // it for minutes per frame; garbage silently renders unmasked
+        // (a26-masks). Empty string is the catalog default (no mask yet).
+        if (!value.isString()) {
+            error = QStringLiteral("Parameter '%1' of '%2' is a roto spline: pass the JSON spline string.").arg(name, catalogId);
+            return false;
+        }
+        const QString text = value.toString().trimmed();
+        if (!text.isEmpty()) {
+            QJsonParseError parseError;
+            const QJsonDocument doc = QJsonDocument::fromJson(text.toUtf8(), &parseError);
+            auto validSpline = [](const QJsonValue &v) {
+                if (!v.isArray() || v.toArray().size() > 10000) {
+                    return false;
+                }
+                for (const QJsonValue &point : v.toArray()) {
+                    if (!point.isArray() || point.toArray().size() != 3) {
+                        return false;
+                    }
+                    for (const QJsonValue &tuple : point.toArray()) {
+                        if (!tuple.isArray() || tuple.toArray().size() != 2) {
+                            return false;
+                        }
+                        for (const QJsonValue &coord : tuple.toArray()) {
+                            // 10 = 10x frame size: generous off-screen room,
+                            // still far below MLT's hang/crash magnitudes.
+                            if (!coord.isDouble() || !std::isfinite(coord.toDouble()) || std::abs(coord.toDouble()) > 10.0) {
+                                return false;
+                            }
+                        }
+                    }
+                }
+                return true;
+            };
+            bool valid = parseError.error == QJsonParseError::NoError && (doc.isArray() ? validSpline(QJsonValue(doc.array())) : doc.isObject());
+            if (valid && doc.isObject()) {
+                for (auto it = doc.object().constBegin(); it != doc.object().constEnd(); ++it) {
+                    bool frameOk = false;
+                    it.key().toInt(&frameOk);
+                    if (!frameOk || !validSpline(it.value())) {
+                        valid = false;
+                        break;
+                    }
+                }
+            }
+            if (!valid) {
+                error = QStringLiteral("Parameter '%1' of '%2' must be a roto spline JSON object like "
+                                       "{\"0\": [[[x,y],[x,y],[x,y]]]} (3 handles of [x,y] per point, finite coordinates within -10..10), or empty.")
+                            .arg(name, catalogId);
+                return false;
+            }
         }
         mltValue = text;
         return true;
     }
-    // url / keywords / fontfamily / curve / spline / other string-ish types:
-    // accept a string, refuse anything else with the type named.
+    // Known string-ish types only. An unrecognized catalog type must
+    // fail closed: paramTypeFromStr() defaults unknown types to
+    // Double in the core, so forwarding a raw string for one is the
+    // range bypass this validation exists to prevent.
+    static const QStringList stringTypes = {QStringLiteral("url"),       QStringLiteral("urllist"),  QStringLiteral("keywords"),
+                                            QStringLiteral("fontfamily"), QStringLiteral("curve"),   QStringLiteral("av_curve"),
+                                            QStringLiteral("bezier_spline"), QStringLiteral("roto-spline"), QStringLiteral("gradient_editor"),
+                                            QStringLiteral("wipe"),      QStringLiteral("text"),     QStringLiteral("string")};
+    if (!stringTypes.contains(type)) {
+        error = QStringLiteral("Parameter '%1' of '%2' has unsupported type %3 and cannot be set through effect_edit. Valid parameters: %4.")
+                    .arg(name, catalogId, type, validParamsText(catalog));
+        return false;
+    }
     if (!value.isString()) {
         error = QStringLiteral("Parameter '%1' of '%2' has type %3 and takes a string value (default %4). Retry with a JSON string.")
                     .arg(name, catalogId, type, def->defaultValue);
         return false;
     }
-    mltValue = value.toString();
+    const QString text = value.toString();
+    // Curve/spline payloads are numeric token soup parsed downstream
+    // with toDouble(), which accepts nan/inf; refuse those tokens and
+    // unbounded payloads instead of poisoning the filter.
+    static const QRegularExpression nonFiniteToken(QStringLiteral("(^|[^a-zA-Z])(nan|inf|infinity)([^a-zA-Z]|$)"), QRegularExpression::CaseInsensitiveOption);
+    if (text.size() > 200000 || nonFiniteToken.match(text).hasMatch()) {
+        error = QStringLiteral("Parameter '%1' of '%2' (%3) must be at most 200000 characters and contain only finite numbers; nan/inf tokens are refused.")
+                    .arg(name, catalogId, type);
+        return false;
+    }
+    mltValue = text;
     return true;
 }
 
 /** Validate a params object; returns name -> MLT string pairs. */
 bool validateParams(const QString &catalogId, const QJsonObject &params, std::vector<std::pair<QString, QString>> &out, QString &error)
 {
-    const std::vector<ParamDef> defs = catalogParams(catalogId);
+    if (params.isEmpty()) {
+        return true; // nothing to validate: skip the catalog entirely
+    }
+    const std::shared_ptr<const CatalogParams> catalog = catalogParams(catalogId);
+    out.reserve(out.size() + static_cast<size_t>(params.size()));
     for (auto it = params.constBegin(); it != params.constEnd(); ++it) {
         QString mltValue;
-        if (!validateParamValue(catalogId, defs, it.key(), it.value(), mltValue, error)) {
+        if (!validateParamValue(catalogId, *catalog, it.key(), it.value(), mltValue, error)) {
             return false;
         }
         out.emplace_back(it.key(), mltValue);
@@ -459,13 +703,23 @@ void applyParams(const std::shared_ptr<EffectItemModel> &item, const std::vector
         return;
     }
     std::vector<std::pair<QString, QString>> before;
+    before.reserve(params.size());
     for (const auto &pair : params) {
-        before.emplace_back(pair.first, item->getParam(pair.first));
+        // Capture the pre-call value once per name: with a duplicated
+        // name (possible from a preset file) capturing before every
+        // set made undo restore an intermediate value, not the original.
+        bool seen = false;
+        for (const auto &captured : before) {
+            seen = seen || captured.first == pair.first;
+        }
+        if (!seen) {
+            before.emplace_back(pair.first, item->getParam(pair.first));
+        }
         item->setParameter(pair.first, pair.second);
     }
     Fun undo = [item, before]() {
-        for (const auto &pair : before) {
-            item->setParameter(pair.first, pair.second);
+        for (auto it = before.rbegin(); it != before.rend(); ++it) {
+            item->setParameter(it->first, it->second);
         }
         return true;
     };
@@ -476,6 +730,78 @@ void applyParams(const std::shared_ptr<EffectItemModel> &item, const std::vector
         return true;
     };
     pCore->pushUndo(new FunctionalUndoCommand(undo, redo, label));
+}
+
+/** Validate preset-file values before applyParams. Presets are plain
+ *  JSON on disk (GUI store): names/values were forwarded to
+ *  setParameter unchecked, so a hand-edited preset could write
+ *  unknown parameters or nan/out-of-range values that params
+ *  validation would refuse. Keyframe strings ("0=1;25=2") are checked
+ *  segment by segment against the same catalog rules. */
+bool validatePresetParams(const QString &catalogId, const QVector<QPair<QString, QVariant>> &loaded,
+                          std::vector<std::pair<QString, QString>> &out, QString &error)
+{
+    const std::shared_ptr<const CatalogParams> catalog = catalogParams(catalogId);
+    static const QRegularExpression nonFiniteToken(QStringLiteral("(^|[^a-zA-Z])(nan|inf|infinity)([^a-zA-Z]|$)"),
+                                                   QRegularExpression::CaseInsensitiveOption);
+    for (const auto &pair : loaded) {
+        const QString name = pair.first.trimmed();
+        const QString text = pair.second.toString();
+        const ParamDef *def = findParam(*catalog, name);
+        if (name.isEmpty() || def == nullptr) {
+            error = QStringLiteral("Preset for '%1' contains unknown parameter '%2'; refusing to apply it. Valid parameters: %3. "
+                                   "Fix or re-save the preset, then retry. Nothing was mutated.")
+                        .arg(catalogId, pair.first, validParamsText(*catalog));
+            return false;
+        }
+        if (text.size() > 200000 || nonFiniteToken.match(text).hasMatch()) {
+            error = QStringLiteral("Preset value for '%1' of '%2' is oversized or contains nan/inf; refusing to apply it. Nothing was mutated.")
+                        .arg(name, catalogId);
+            return false;
+        }
+        // Fixed/hidden values ride along in GUI presets; they are the
+        // effect's own state, already screened for nan/inf above.
+        if (def->type == QLatin1String("fixed") || def->type == QLatin1String("hidden") || def->type == QLatin1String("readonly")) {
+            out.emplace_back(name, text);
+            continue;
+        }
+        QString mltValue;
+        QString valueError;
+        if (validateParamValue(catalogId, *catalog, name, QJsonValue::fromVariant(pair.second), mltValue, valueError)) {
+            out.emplace_back(name, mltValue);
+            continue;
+        }
+        // Keyframed form: frame=value segments (value may itself be a
+        // rect/color). Validate each segment value, keep the string.
+        bool keyframed = text.contains(QLatin1Char('='));
+        if (keyframed) {
+            for (const QString &segment : text.split(QLatin1Char(';'), Qt::SkipEmptyParts)) {
+                const int eq = segment.lastIndexOf(QLatin1Char('='));
+                const QString segmentValue = eq >= 0 ? segment.mid(eq + 1).trimmed() : QString();
+                bool segmentOk = false;
+                const double numericValue = segmentValue.toDouble(&segmentOk);
+                QString segmentMlt;
+                QString segmentError;
+                if (segmentOk && std::isfinite(numericValue)) {
+                    segmentOk = validateParamValue(catalogId, *catalog, name, QJsonValue(numericValue), segmentMlt, segmentError);
+                } else {
+                    segmentOk = validateParamValue(catalogId, *catalog, name, QJsonValue(segmentValue), segmentMlt, segmentError) ||
+                                QRegularExpression(QStringLiteral("^0x[0-9a-fA-F]{6,8}$")).match(segmentValue).hasMatch();
+                }
+                if (!segmentOk) {
+                    keyframed = false;
+                    break;
+                }
+            }
+        }
+        if (!keyframed) {
+            error = QStringLiteral("Preset value for '%1' of '%2' is invalid (%3); refusing to apply the preset. Nothing was mutated.")
+                        .arg(name, catalogId, valueError);
+            return false;
+        }
+        out.emplace_back(name, text);
+    }
+    return true;
 }
 
 QJsonObject baseResult(const ResolvedTimeline &timeline, const QString &action, const Target &target)
@@ -511,7 +837,19 @@ int findRowByCatalogId(const std::shared_ptr<EffectStackModel> &stack, const QSt
 
 ToolResult effectEdit(const QJsonObject &args)
 {
-    const QString action = args.value(QStringLiteral("action")).toString();
+    QString action;
+    QString actionError;
+    if (!stringArg(args, QStringLiteral("action"), action, actionError)) {
+        return ToolResult::error(actionError);
+    }
+
+    static const QStringList knownActions = {QStringLiteral("list"),       QStringLiteral("add"),        QStringLiteral("update"),
+                                             QStringLiteral("remove"),     QStringLiteral("reorder"),    QStringLiteral("copy"),
+                                             QStringLiteral("preset_list"), QStringLiteral("preset_apply"), QStringLiteral("preset_save"),
+                                             QStringLiteral("set_transform"), QStringLiteral("set_color")};
+    if (!knownActions.contains(action)) {
+        return ToolResult::error(QStringLiteral("Unknown action '%1'. Use one of: %2. Nothing was mutated.").arg(action, knownActions.join(QStringLiteral(", "))));
+    }
 
     // Read actions bypass runMutation so read-only clients can inspect.
     if (action == QLatin1String("list") || action == QLatin1String("preset_list")) {
@@ -521,7 +859,11 @@ ToolResult effectEdit(const QJsonObject &args)
         }
         TimelineItemModel &model = *timeline.model;
         if (action == QLatin1String("preset_list")) {
-            QString catalogId = args.value(QStringLiteral("catalog_id")).toString().trimmed();
+            QString catalogId;
+            QString catalogError;
+            if (!stringArg(args, QStringLiteral("catalog_id"), catalogId, catalogError)) {
+                return ToolResult::error(catalogError);
+            }
             if (catalogId.isEmpty()) {
                 Target target = resolveTarget(model, args, QString(), true);
                 if (!target.error.isEmpty()) {
@@ -547,9 +889,21 @@ ToolResult effectEdit(const QJsonObject &args)
             QJsonArray presets;
             QFile file(presetFileFor(catalogId));
             if (file.open(QIODevice::ReadOnly)) {
-                const QJsonObject root = QJsonDocument::fromJson(file.readAll()).object();
-                for (auto it = root.constBegin(); it != root.constEnd(); ++it) {
-                    presets.append(it.key());
+                // savePreset writes an array of {name: [...]} objects;
+                // the object form is the legacy layout loadPreset also
+                // accepts. Reading only the object form listed nothing
+                // for every GUI-saved preset.
+                const QJsonDocument doc = QJsonDocument::fromJson(file.readAll());
+                if (doc.isArray()) {
+                    for (const QJsonValue &entry : doc.array()) {
+                        for (const QString &key : entry.toObject().keys()) {
+                            presets.append(key);
+                        }
+                    }
+                } else {
+                    for (const QString &key : doc.object().keys()) {
+                        presets.append(key);
+                    }
                 }
             }
             QJsonObject out = baseResult(timeline, action, Target());
@@ -584,7 +938,11 @@ ToolResult effectEdit(const QJsonObject &args)
         }
 
         if (action == QLatin1String("add")) {
-            const QString catalogId = args.value(QStringLiteral("catalog_id")).toString().trimmed();
+            QString error;
+            QString catalogId;
+            if (!stringArg(args, QStringLiteral("catalog_id"), catalogId, error)) {
+                return ToolResult::error(error);
+            }
             if (catalogId.isEmpty()) {
                 return ToolResult::error(QStringLiteral("catalog_id is required for action add (e.g. \"brightness\"). Use effects_catalog action list/query to discover ids."));
             }
@@ -592,7 +950,9 @@ ToolResult effectEdit(const QJsonObject &args)
                 return ToolResult::error(QStringLiteral("No effect with catalog_id '%1' in the catalog. Use effects_catalog action list (optionally with query) to find valid ids, then retry.").arg(catalogId));
             }
             std::vector<std::pair<QString, QString>> params;
-            QString error;
+            if (args.contains(QStringLiteral("params")) && !args.value(QStringLiteral("params")).isObject()) {
+                return ToolResult::error(QStringLiteral("params must be an object of parameter values by name; nothing was added."));
+            }
             if (!validateParams(catalogId, args.value(QStringLiteral("params")).toObject(), params, error)) {
                 return ToolResult::error(error);
             }
@@ -600,7 +960,7 @@ ToolResult effectEdit(const QJsonObject &args)
             out.insert(QStringLiteral("name"), repo->getName(catalogId));
             if (dryRun) {
                 out.insert(QStringLiteral("would_add"), true);
-                out.insert(QStringLiteral("valid_parameters"), validParamsText(catalogParams(catalogId)));
+                out.insert(QStringLiteral("valid_parameters"), validParamsText(*catalogParams(catalogId)));
                 return ToolResult::ok(out);
             }
             const int before = target.stack->rowCount();
@@ -613,11 +973,18 @@ ToolResult effectEdit(const QJsonObject &args)
             }
             const int row = target.stack->rowCount() - 1;
             const auto item = effectAt(target.stack, row);
-            if (item) {
-                applyParams(item, params, QStringLiteral("Set effect parameters"));
+            if (!item || item->getAssetId() != catalogId) {
+                // Params would silently land nowhere (group entry) or
+                // on a different effect; error so the macro rolls the
+                // add back instead of reporting a false success.
+                return ToolResult::error(QStringLiteral("Adding '%1' did not produce that effect at the top of the stack; the add was rolled back. "
+                                                        "Re-read effect_edit list and retry.")
+                                             .arg(catalogId));
             }
-            out.insert(QStringLiteral("effect"), effectJson(target.stack, row, true));
-            out.insert(QStringLiteral("effects"), stackJson(target.stack, true));
+            applyParams(item, params, QStringLiteral("Set effect parameters"));
+            QJsonArray effects = stackJson(target.stack, true);
+            out.insert(QStringLiteral("effect"), effects.at(row));
+            out.insert(QStringLiteral("effects"), effects);
             return ToolResult::ok(out);
         }
 
@@ -634,6 +1001,15 @@ ToolResult effectEdit(const QJsonObject &args)
             std::vector<Edit> edits;
             QString error;
             if (action == QLatin1String("set_transform")) {
+                for (const QString &field :
+                     {QStringLiteral("x"), QStringLiteral("y"), QStringLiteral("width"), QStringLiteral("height"), QStringLiteral("opacity"),
+                      QStringLiteral("rotation")}) {
+                    if (args.contains(field) && (!args.value(field).isDouble() || !std::isfinite(args.value(field).toDouble()) ||
+                                                  std::abs(args.value(field).toDouble()) > 1000000.0)) {
+                        return ToolResult::error(
+                            QStringLiteral("%1 must be a finite JSON number within +/-1000000 (pixels, or degrees for rotation). Nothing was mutated.").arg(field));
+                    }
+                }
                 const double opacity = args.contains(QStringLiteral("opacity")) ? args.value(QStringLiteral("opacity")).toDouble() : 1.0;
                 const double rotation = args.contains(QStringLiteral("rotation")) ? args.value(QStringLiteral("rotation")).toDouble() : 0.0;
                 if (opacity < 0 || opacity > 1) {
@@ -648,10 +1024,13 @@ ToolResult effectEdit(const QJsonObject &args)
                 if (existing >= 0) {
                     const QStringList parts = effectAt(target.stack, existing)->getParam(QStringLiteral("rect")).split(QLatin1Char(' '), Qt::SkipEmptyParts);
                     if (parts.size() >= 4) {
-                        x = parts.at(0).toDouble();
-                        y = parts.at(1).toDouble();
-                        w = parts.at(2).toDouble();
-                        h = parts.at(3).toDouble();
+                        const double parsed[4] = {parts.at(0).toDouble(), parts.at(1).toDouble(), parts.at(2).toDouble(), parts.at(3).toDouble()};
+                        double *slots[4] = {&x, &y, &w, &h};
+                        for (int i = 0; i < 4; ++i) {
+                            if (std::isfinite(parsed[i]) && std::abs(parsed[i]) <= 1000000.0) {
+                                *slots[i] = parsed[i];
+                            }
+                        }
                     }
                 }
                 if (args.contains(QStringLiteral("x"))) x = args.value(QStringLiteral("x")).toDouble();
@@ -664,7 +1043,9 @@ ToolResult effectEdit(const QJsonObject &args)
                 Edit edit;
                 edit.catalogId = QStringLiteral("qtblend");
                 edit.params.emplace_back(QStringLiteral("rect"),
-                                         QStringLiteral("%1 %2 %3 %4 %5").arg(x).arg(y).arg(w).arg(h).arg(opacity));
+                                         QStringList{QString::number(x, 'g', 10), QString::number(y, 'g', 10), QString::number(w, 'g', 10),
+                                                     QString::number(h, 'g', 10), QString::number(opacity, 'g', 10)}
+                                             .join(QLatin1Char(' ')));
                 if (args.contains(QStringLiteral("rotation"))) {
                     edit.params.emplace_back(QStringLiteral("rotation"), QString::number(rotation, 'g', 10));
                 }
@@ -762,13 +1143,19 @@ ToolResult effectEdit(const QJsonObject &args)
                 return ToolResult::error(QStringLiteral("That stack entry is an effect group; update applies to single effects. Pick an effect index from effect_edit list."));
             }
             std::vector<std::pair<QString, QString>> params;
+            if (args.contains(QStringLiteral("params")) && !args.value(QStringLiteral("params")).isObject()) {
+                return ToolResult::error(QStringLiteral("params must be an object of parameter values by name; nothing was mutated."));
+            }
+            if (args.contains(QStringLiteral("enabled")) && !args.value(QStringLiteral("enabled")).isBool()) {
+                return ToolResult::error(QStringLiteral("enabled must be a boolean (true/false); nothing was mutated."));
+            }
             if (!validateParams(item->getAssetId(), args.value(QStringLiteral("params")).toObject(), params, error)) {
                 return ToolResult::error(error);
             }
             const bool hasEnabled = args.contains(QStringLiteral("enabled"));
             if (params.empty() && !hasEnabled) {
                 return ToolResult::error(QStringLiteral("update needs params and/or enabled. Valid parameters for '%1': %2.")
-                                             .arg(item->getAssetId(), validParamsText(catalogParams(item->getAssetId()))));
+                                             .arg(item->getAssetId(), validParamsText(*catalogParams(item->getAssetId()))));
             }
             if (dryRun) {
                 out.insert(QStringLiteral("would_update"), true);
@@ -793,6 +1180,7 @@ ToolResult effectEdit(const QJsonObject &args)
                 out.insert(QStringLiteral("would_remove"), true);
                 return ToolResult::ok(out);
             }
+            const int rowsBeforeRemove = target.stack->rowCount();
             if (item) {
                 target.stack->removeEffect(item);
             } else {
@@ -803,6 +1191,9 @@ ToolResult effectEdit(const QJsonObject &args)
                 target.stack->removeEffectWithUndo(group ? QString() : QString(), effectName, row, undo, redo);
                 pCore->pushUndo(undo, redo, QStringLiteral("Delete effect group"));
             }
+            if (target.stack->rowCount() >= rowsBeforeRemove) {
+                return ToolResult::error(QStringLiteral("The editor did not remove that effect; the call was rolled back. Re-read effect_edit list and retry."));
+            }
             out.insert(QStringLiteral("removed"), true);
             out.insert(QStringLiteral("effects"), stackJson(target.stack, true));
             return ToolResult::ok(out);
@@ -812,7 +1203,10 @@ ToolResult effectEdit(const QJsonObject &args)
             if (!args.contains(QStringLiteral("to_index"))) {
                 return ToolResult::error(QStringLiteral("to_index is required for reorder (0..%1). Effects apply top to bottom; index 0 runs first.").arg(target.stack->rowCount() - 1));
             }
-            const int to = args.value(QStringLiteral("to_index")).toInt(-1);
+            int to = -1;
+            if (!intArg(args, QStringLiteral("to_index"), to, error)) {
+                return ToolResult::error(error);
+            }
             if (to < 0 || to >= target.stack->rowCount()) {
                 return ToolResult::error(QStringLiteral("to_index %1 is out of range: this stack has %2 effect(s), so to_index must be 0..%3.")
                                              .arg(to)
@@ -823,8 +1217,20 @@ ToolResult effectEdit(const QJsonObject &args)
                 out.insert(QStringLiteral("would_move_to"), to);
                 return ToolResult::ok(out);
             }
+            const QString movingUuid = effectUuid(item);
+            const QString movingCatalog = item ? item->getAssetId() : QString();
             if (to != row) {
-                target.stack->moveEffectByRow(to, row);
+                // moveEffectByRow takes an insertion index in the pre-move
+                // list (final row is destRow-1 when moving down), not the
+                // final row: translate, or moving down lands one row short
+                // and the last row is unreachable.
+                target.stack->moveEffectByRow(to > row ? to + 1 : to, row);
+            }
+            const auto landed = effectAt(target.stack, to);
+            const bool landedOk = item ? (landed && (movingUuid.isEmpty() ? landed->getAssetId() == movingCatalog : effectUuid(landed) == movingUuid))
+                                       : landed == nullptr;
+            if (!landedOk) {
+                return ToolResult::error(QStringLiteral("The editor did not move that effect to index %1; the call was rolled back. Re-read effect_edit list and retry.").arg(to));
             }
             out.insert(QStringLiteral("effects"), stackJson(target.stack, true));
             return ToolResult::ok(out);
@@ -846,18 +1252,31 @@ ToolResult effectEdit(const QJsonObject &args)
             }
             const auto source = target.stack->getEffectStackRow(row);
             const int before = dest.stack->rowCount();
-            if (!source || !dest.stack->copyEffect(source, dest.state) || dest.stack->rowCount() <= before) {
+            const bool copyOk = source && dest.stack->copyEffect(source, dest.state);
+            // Copying a built-in effect onto a stack that already has it
+            // merges the parameters into the existing effect instead of
+            // adding a row, so an unchanged row count is not a refusal.
+            const bool mergedBuiltin = copyOk && dest.stack->rowCount() <= before && item && item->isBuiltIn();
+            if (!copyOk || (dest.stack->rowCount() <= before && !mergedBuiltin)) {
                 return ToolResult::error(QStringLiteral("The editor refused to copy this effect to the destination %1. Audio/video kind mismatch is the usual cause; "
                                                         "check effects_catalog isAudio against the destination kind and retry.")
                                              .arg(dest.kind));
             }
-            const int newRow = dest.stack->rowCount() - 1;
-            const auto copied = effectAt(dest.stack, newRow);
-            if (copied) {
-                mintEffectId(copied, true); // never share the source identity
+            QJsonArray effects = stackJson(dest.stack, true);
+            if (!mergedBuiltin) {
+                const int newRow = dest.stack->rowCount() - 1;
+                const auto copied = effectAt(dest.stack, newRow);
+                if (item && (!copied || copied->getAssetId() != item->getAssetId())) {
+                    return ToolResult::error(QStringLiteral("Copying did not produce '%1' on the destination; the call was rolled back. Re-read effect_edit list and retry.")
+                                                 .arg(item->getAssetId()));
+                }
+                if (copied) {
+                    mintEffectId(copied, true); // never share the source identity
+                }
+                out.insert(QStringLiteral("effect"), effects.at(newRow));
             }
-            out.insert(QStringLiteral("effect"), effectJson(dest.stack, newRow, true));
-            out.insert(QStringLiteral("effects"), stackJson(dest.stack, true));
+            out.insert(QStringLiteral("merged_into_existing_builtin"), mergedBuiltin);
+            out.insert(QStringLiteral("effects"), effects);
             return ToolResult::ok(out);
         }
 
@@ -865,7 +1284,10 @@ ToolResult effectEdit(const QJsonObject &args)
             if (!item) {
                 return ToolResult::error(QStringLiteral("That stack entry is an effect group; presets apply to single effects. Pick an effect index from effect_edit list."));
             }
-            const QString presetName = args.value(QStringLiteral("preset_name")).toString().trimmed();
+            QString presetName;
+            if (!stringArg(args, QStringLiteral("preset_name"), presetName, error)) {
+                return ToolResult::error(error);
+            }
             if (presetName.isEmpty()) {
                 return ToolResult::error(QStringLiteral("preset_name is required for %1. Use preset_list to see saved presets for '%2'.").arg(action, item->getAssetId()));
             }
@@ -889,8 +1311,8 @@ ToolResult effectEdit(const QJsonObject &args)
                                              .arg(presetName, item->getAssetId()));
             }
             std::vector<std::pair<QString, QString>> params;
-            for (const auto &pair : loaded) {
-                params.emplace_back(pair.first, pair.second.toString());
+            if (!validatePresetParams(item->getAssetId(), loaded, params, error)) {
+                return ToolResult::error(error);
             }
             if (dryRun) {
                 out.insert(QStringLiteral("would_apply_preset"), presetName);

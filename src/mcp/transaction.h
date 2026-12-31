@@ -59,6 +59,13 @@ namespace Mcp {
  * retries after the in-flight call returns. Intentional nesting (a
  * batch tool calling other mutations) must use runMutationNested().
  *
+ * @p fn must not throw and must report failure via ToolResult: the
+ * app builds with -fno-exceptions, so there is no try/catch
+ * containment here and an exception escaping @p fn unwinds through
+ * frames with no cleanup registered (the depth/dry-run/batch guards
+ * would not run). A fatal error inside @p fn takes the process down,
+ * like anywhere else in the app.
+ *
  * Main thread only, like every tool handler.
  */
 ToolResult runMutation(const QString &name, const QJsonObject &args, const std::function<ToolResult(bool dryRun)> &fn);

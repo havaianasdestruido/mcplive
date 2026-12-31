@@ -56,7 +56,6 @@ Item {
         }
     }
     onRect_anchorChanged: {
-        console.log('RECT ANCHOR CHANGED TO: ', rect_anchor)
         updateRotationAnchor()
     }
 
@@ -130,7 +129,6 @@ Item {
     {
         transformedFrame.rotationAnchorX = transformedFrame.width * root.rect_anchor.x;
         transformedFrame.rotationAnchorY = transformedFrame.height * root.rect_anchor.y;
-        console.log("updated rotation anchor to", transformedFrame.rotationAnchorX, transformedFrame.rotationAnchorY, "mode", root.rotationAnchorMode, "MonitorGeometryScene.RotationAnchorModes.TopLeft", K.MonitorGeometryScene.RotationAnchorModes.TopLeft);
     }
 
     onRotationAnchorModeChanged: updateRotationAnchor()

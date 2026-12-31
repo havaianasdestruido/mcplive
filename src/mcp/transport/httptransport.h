@@ -29,7 +29,10 @@ namespace Mcp {
  * reasoning. Not wired into main() yet.
  *
  * Behaviour (one request per connection, `Connection: close` always):
- * - binds only to 127.0.0.1, never to a routable interface;
+ * - binds only to loopback (127.0.0.1, plus [::1] on the same port when
+ *   IPv6 loopback is available), never to a routable interface. Dual
+ *   binding matters on Windows/macOS, where `localhost` often resolves
+ *   to ::1 first and not every MCP client falls back to IPv4;
  * - accepts a single POST with a JSON body at `/mcp` (or `/`) and answers
  *   with a single `application/json` response. Server-Sent Events streaming
  *   is NOT implemented in this phase: a request is answered with one JSON
@@ -58,9 +61,15 @@ namespace Mcp {
  *   (or any unknown method) is `404` + `-32601`. All such errors echo
  *   the request's JSON-RPC id;
  * - `Host` and `Origin` are validated (DNS-rebinding protection), answering
- *   `403 Forbidden` for anything that is not a loopback name;
- * - a bearer token is mandatory: requests without
- *   `Authorization: Bearer <token>` get `401 Unauthorized`;
+ *   `403 Forbidden` for anything that is not a loopback name; a port in
+ *   `Host`, when present, must be the actual bound port. A validated
+ *   loopback `Origin` is reflected in CORS headers and its `OPTIONS`
+ *   preflight is answered before authentication (preflights carry no
+ *   credentials; the bearer token still gates every actual request), so
+ *   browser-based MCP clients on a loopback origin can connect;
+ * - a bearer token is mandatory and must be at least 32 characters:
+ *   requests without `Authorization: Bearer <token>` get
+ *   `401 Unauthorized`;
  * - header block, body size, connection count and the time to deliver a
  *   complete request / to produce a response are all bounded.
  *
@@ -80,11 +89,16 @@ public:
      * @brief Start listening on 127.0.0.1:@p port.
      *
      * @p port may be 0 to let the OS pick an ephemeral port (read it back
-     * with serverPort()). @p bearerToken must not be empty; an empty token
-     * is refused so the endpoint can never come up unauthenticated by
-     * accident. Returns false if already listening or if the bind fails.
+     * with serverPort(); prefer this over a fixed, squattable port).
+     * @p bearerToken must be at least 32 characters; a shorter token is
+     * refused so the endpoint can never come up weakly authenticated by
+     * accident. Returns false if already listening or if the bind fails;
+     * listenError() then carries an actionable, token-free reason.
      */
     bool listen(quint16 port, const QString &bearerToken);
+
+    /// Why the last listen() failed, or empty. Never contains the token.
+    QString listenError() const;
 
     /// Stop listening and drop every pending connection.
     void close();
@@ -132,6 +146,8 @@ private:
         int headerBytes = 0;
         QByteArray method;
         QByteArray target;
+        // Validated loopback Origin, reflected in CORS response headers.
+        QByteArray corsOrigin;
         QHash<QByteArray, QByteArray> headers;
     };
 
@@ -147,9 +163,10 @@ private:
         // Modern-era request: sendResponse() maps JSON-RPC error codes
         // to the HTTP statuses the modern revision mandates.
         bool modern = false;
+        QByteArray corsOrigin;
     };
 
-    void onNewConnection();
+    void onNewConnection(QTcpServer *server);
     void onReadyRead(QTcpSocket *socket);
     void onDisconnected(QTcpSocket *socket);
     void onTimeout(QTcpSocket *socket);
@@ -168,6 +185,8 @@ private:
     void dropConnection(QTcpSocket *socket);
 
     QTcpServer *m_server = nullptr;
+    QTcpServer *m_server6 = nullptr;
+    QString m_listenError;
     QByteArray m_bearerToken;
     QHash<QTcpSocket *, Connection> m_connections;
     QHash<quint64, Pending> m_pending;

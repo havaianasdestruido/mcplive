@@ -777,7 +777,8 @@ QWidget *ClipPropertiesController::constructPropertiesPage()
         // Colorspace
         options = {{ProfileRepository::getColorspaceDescription(170), 170}, {ProfileRepository::getColorspaceDescription(240), 240},
                    {ProfileRepository::getColorspaceDescription(601), 601}, {ProfileRepository::getColorspaceDescription(709), 709},
-                   {ProfileRepository::getColorspaceDescription(470), 470}, {ProfileRepository::getColorspaceDescription(2020), 2020}};
+                   {ProfileRepository::getColorspaceDescription(470), 470}, {ProfileRepository::getColorspaceDescription(2020), 2020},
+                   {ProfileRepository::getColorspaceDescription(2021), 2021}};
 
         QString defaultValue;
         int colorspace = m_controller->getProducerIntProperty(QStringLiteral("meta.media.colorspace"));
@@ -1304,7 +1305,9 @@ void ClipPropertiesController::slotEnableForce(int state)
         } else if (param == QLatin1String("force_colorspace") || param == QLatin1String("force_progressive") || param == QLatin1String("force_tff") ||
                    param == QLatin1String("color_range")) {
             auto *combo = findChild<QComboBox *>(param + QStringLiteral("_value"));
-            if (!combo) {
+            if (!combo || combo->currentIndex() < 0) {
+                // No selection (e.g. stored value not among the options):
+                // writing currentData().toInt() would force 0.
                 return;
             }
             properties.insert(param, QString::number(combo->currentData().toInt()));

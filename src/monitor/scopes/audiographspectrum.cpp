@@ -208,6 +208,9 @@ void AudioGraphWidget::drawChanLabels(QPainter &p, const QRect &rect, int barWid
         chanLabelWidth = width > chanLabelWidth ? width : chanLabelWidth;
     }
     int length = rect.width();
+    if (length <= 0) {
+        return; // otherwise the stride loop below never terminates
+    }
     while (chanLabelWidth * chanLabelCount / stride > length) {
         stride++;
     }
@@ -366,7 +369,7 @@ void AudioGraphSpectrum::dockVisible(bool visible)
         if (!visible) {
             disconnect(m_manager, &MonitorManager::frameDisplayed, this, &ScopeWidget::onNewFrame);
         } else {
-            connect(m_manager, &MonitorManager::frameDisplayed, this, &ScopeWidget::onNewFrame);
+            connect(m_manager, &MonitorManager::frameDisplayed, this, &ScopeWidget::onNewFrame, Qt::UniqueConnection);
         }
     }
 }
@@ -415,6 +418,9 @@ void AudioGraphSpectrum::processSpectrum()
     QVector<float> bands(AUDIBLE_BAND_COUNT);
     auto *bins = static_cast<float *>(m_filter->get_data("bins"));
     int bin_count = m_filter->get_int("bin_count");
+    if (bins == nullptr || bin_count < 0) {
+        bin_count = 0;
+    }
     float bin_width = float(m_filter->get_double("bin_width"));
 
     int band = 0;

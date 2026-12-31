@@ -93,7 +93,6 @@ Item {
             var p2 = convertPoint(root.centerPoints[1])
             var p3 = convertPoint(root.centerPoints[2])
             var p4 = convertPoint(root.centerPoints[3])
-            //console.log('paint' + p1);
 
           // Handles
           if ((root.controller.isKeyframe || K.KdenliveSettings.autoKeyframe) && !root.cursorOutsideEffect) {

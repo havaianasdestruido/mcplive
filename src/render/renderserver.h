@@ -36,8 +36,16 @@ private Q_SLOTS:
 
 private:
     void readMessages(QLocalSocket *socket);
+    /** @brief Remember which socket speaks for @p url; if the user already
+     *  asked to abort this job before its renderer connected/registered,
+     *  deliver that abort now instead of losing the cancellation. */
+    void registerJobSocket(const QString &url, QLocalSocket *socket);
     QLocalServer m_server;
     QHash<QString, QLocalSocket*> m_jobSocket;
+    /** @brief Abort requests (dest url -> epoch ms) received before the
+     *  renderer registered its socket. Entries expire so a stale request
+     *  cannot kill a later, unrelated job writing the same file. */
+    QHash<QString, qint64> m_pendingAborts;
     /** @brief Data received from each job that is not a complete message yet */
     QHash<QLocalSocket *, QByteArray> m_buffers;
 };

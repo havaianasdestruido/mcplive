@@ -180,6 +180,12 @@ QString SpeechToTextWhisper::speechScript()
 
 bool SpeechToTextWhisper::installNewModel(const QString &modelName)
 {
+    if (qobject_cast<QApplication *>(QCoreApplication::instance()) == nullptr) {
+        // Headless/MCP: a modal dialog can never be answered. Fail loudly
+        // instead of hanging; programmatic download is the MCP models tool.
+        Q_EMIT setupError(i18n("Whisper model download needs the graphical interface (Settings > Plugins > Speech to text) or the MCP models tool."));
+        return false;
+    }
     WhisperDownload d(this, modelName, QApplication::activeWindow());
     d.exec();
     bool installedNew = d.newModelsInstalled();
@@ -192,28 +198,46 @@ const QString SpeechToTextWhisper::modelFolder(bool mainFolder, bool create)
     if (mainFolder) {
         folder = KdenliveSettings::whisperModelFolder();
         if (folder.isEmpty() || !QFileInfo::exists(folder)) {
-            bool useXdgPath = !qgetenv("XDG_CACHE_HOME").isEmpty();
-            if (create) {
-                if (useXdgPath) {
-                    QDir dir(QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation));
-                    dir.mkpath("whisper");
-                } else {
-                    QDir dir(QStandardPaths::writableLocation(QStandardPaths::HomeLocation));
-                    dir.mkpath(".cache/whisper");
-                }
-            }
-            if (useXdgPath) {
-                folder = QStandardPaths::locate(QStandardPaths::GenericCacheLocation, QStringLiteral("/whisper"), QStandardPaths::LocateDirectory);
+            // Platform cache dir (Linux ~/.cache, macOS ~/Library/Caches,
+            // Windows %LOCALAPPDATA%\cache) instead of ~/.cache everywhere.
+            // An existing legacy ~/.cache/whisper with models is adopted so
+            // nobody re-downloads gigabytes after upgrading.
+            const QString legacy = QDir(QStandardPaths::writableLocation(QStandardPaths::HomeLocation)).absoluteFilePath(QStringLiteral(".cache/whisper"));
+            const QString platform = QDir(QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation)).absoluteFilePath(QStringLiteral("whisper"));
+            if (platform != legacy && QDir(legacy).exists() && !QDir(legacy).entryList({QStringLiteral("*.pt")}, QDir::Files).isEmpty()) {
+                folder = legacy;
             } else {
-                folder = QStandardPaths::locate(QStandardPaths::HomeLocation, QStringLiteral("/.cache/whisper"), QStandardPaths::LocateDirectory);
+                folder = platform;
+                if (create) {
+                    QDir().mkpath(folder);
+                }
             }
         }
     } else {
-        folder = QStandardPaths::locate(QStandardPaths::HomeLocation, QStringLiteral("/.cache/huggingface/hub/models--facebook--seamless-m4t-v2-large"),
-                                        QStandardPaths::LocateDirectory);
+        // SeamlessM4T Hugging Face cache: honor HF_HOME /
+        // HUGGINGFACE_HUB_CACHE like transformers does, then the platform
+        // cache, then the legacy ~/.cache location.
+        const QString modelDir = QStringLiteral("models--facebook--seamless-m4t-v2-large");
+        QStringList candidates;
+        const QString hubCache = qEnvironmentVariable("HUGGINGFACE_HUB_CACHE");
+        const QString hfHome = qEnvironmentVariable("HF_HOME");
+        if (!hubCache.isEmpty()) {
+            candidates << QDir(hubCache).absoluteFilePath(modelDir);
+        }
+        if (!hfHome.isEmpty()) {
+            candidates << QDir(hfHome).absoluteFilePath(QStringLiteral("hub/") + modelDir);
+        }
+        candidates << QDir(QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation)).absoluteFilePath(QStringLiteral("huggingface/hub/") + modelDir);
+        candidates << QDir(QStandardPaths::writableLocation(QStandardPaths::HomeLocation))
+                          .absoluteFilePath(QStringLiteral(".cache/huggingface/hub/") + modelDir);
+        for (const QString &candidate : candidates) {
+            if (QFileInfo::exists(candidate)) {
+                folder = candidate;
+                break;
+            }
+        }
     }
     if (folder.isEmpty()) {
-        // No folder found for whisper models
         return {};
     }
     QDir modelsFolder(folder);
@@ -237,10 +261,14 @@ const QStringList SpeechToTextWhisper::getInstalledModels()
         modelsMap.insert(m.section(QLatin1Char('='), 1), m.section(QLatin1Char('='), 0, 0));
     }
     for (int i = 0; i < files.count(); i++) {
-        if (modelsMap.contains(files.at(i))) {
+        // A zero-byte .pt is a failed/aborted download, not an installed
+        // model; listing it makes transcription fail far from the cause.
+        if (modelsMap.contains(files.at(i)) && QFileInfo(modelsFolder.absoluteFilePath(files.at(i))).size() > 0 &&
+            !installedModels.contains(modelsMap.value(files.at(i)))) {
             installedModels << modelsMap.value(files.at(i));
         }
     }
+    installedModels.sort();
     return installedModels;
 }
 

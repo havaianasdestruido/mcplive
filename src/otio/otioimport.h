@@ -37,6 +37,9 @@ struct OtioImportData
     QMap<QString, QString> otioExternalRefToBinId;
     QMap<QString, QString> binIdToTimecode;
     QMap<QString, QString> otioColorGeneratorRefToBinId;
+    // Cached once after parsing: Timeline::duration() walks every track
+    // and clip, so asking per clip made import O(clips^2).
+    OTIO_NS::RationalTime timelineDuration;
     int binClipCount = 0;
     int completedBinClips = 0;
 };
@@ -76,7 +79,8 @@ public Q_SLOTS:
 private:
     void importTimeline(const std::shared_ptr<OtioImportData> &);
     void importTrack(const std::shared_ptr<OtioImportData> &, const OTIO_NS::SerializableObject::Retainer<OTIO_NS::Track> &, int trackId);
-    int importClip(const std::shared_ptr<OtioImportData> &, const OTIO_NS::SerializableObject::Retainer<OTIO_NS::Clip> &, int trackId);
+    int importClip(const std::shared_ptr<OtioImportData> &, const OTIO_NS::SerializableObject::Retainer<OTIO_NS::Clip> &, int trackId, int position,
+                   int duration);
     void importMarker(const OTIO_NS::SerializableObject::Retainer<OTIO_NS::Marker> &, const GenTime &, const std::shared_ptr<MarkerListModel> &);
     /** @brief Reorder OTIO tracks into Timeline insertion order: Vn, Vn-1, ..., V1, A1, ..., An-1, An. */
     std::vector<OTIO_NS::SerializableObject::Retainer<OTIO_NS::Track>>

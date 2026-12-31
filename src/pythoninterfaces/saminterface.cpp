@@ -53,13 +53,18 @@ const QStringList SamInterface::getInstalledModels()
     QStringList installedModels;
     QStringList files = modelsFolder.entryList({QStringLiteral("*.pt")}, QDir::Files);
     for (auto &f : files) {
-        installedModels << modelsFolder.absoluteFilePath(f);
+        // Zero-byte .pt = aborted download, not an installed model.
+        if (QFileInfo(modelsFolder.absoluteFilePath(f)).size() > 0) {
+            installedModels << modelsFolder.absoluteFilePath(f);
+        }
     }
+    installedModels.sort();
     return installedModels;
 }
 
 bool SamInterface::installNewModel(const QString &)
 {
+    Q_EMIT setupError(i18n("SAM2 models are downloaded in Settings > Plugins > Object Segmentation (Download models), or via the MCP models tool."));
     return false;
 }
 
@@ -109,7 +114,8 @@ AbstractPythonInterface::PythonExec SamInterface::venvPythonExecs(bool checkPip)
         const QString pythonName = QStringLiteral("python3");
         const QString pipName = QStringLiteral("pip3");
 #endif
-        const QStringList pythonPaths = {QFileInfo(KdenliveSettings::sam_system_python_path()).dir().absolutePath()};
+        const QString configured = KdenliveSettings::sam_system_python_path();
+        const QStringList pythonPaths = configured.isEmpty() ? QStringList() : QStringList{QFileInfo(configured).dir().absolutePath()};
         const QString pythonExe = QStandardPaths::findExecutable(pythonName, pythonPaths);
         QString pipExe;
         if (checkPip) {

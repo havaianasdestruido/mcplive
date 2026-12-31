@@ -65,7 +65,10 @@ AbstractPythonInterface::PythonExec SpeechToText::venvPythonExecs(bool checkPip)
         const QString pythonName = QStringLiteral("python3");
         const QString pipName = QStringLiteral("pip3");
 #endif
-        const QStringList pythonPaths = {QFileInfo(KdenliveSettings::speech_system_python_path()).dir().absolutePath()};
+        // Empty path must mean "search PATH": QFileInfo("").dir() is ".",
+        // which would happily pick up a ./python in the working directory.
+        const QString configured = KdenliveSettings::speech_system_python_path();
+        const QStringList pythonPaths = configured.isEmpty() ? QStringList() : QStringList{QFileInfo(configured).dir().absolutePath()};
         const QString pythonExe = QStandardPaths::findExecutable(pythonName, pythonPaths);
         QString pipExe;
         if (checkPip) {

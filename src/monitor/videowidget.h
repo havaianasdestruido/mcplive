@@ -17,6 +17,7 @@
 #include <QSemaphore>
 #include <QThread>
 #include <QTimer>
+#include <atomic>
 
 #include "scopes/sharedframe.h"
 
@@ -61,6 +62,7 @@ public:
 
     int requestedSeekPosition;
     void createThread(RenderThread **thread, thread_function_t function, void *data);
+    bool releaseRenderThread(RenderThread *thread);
     void startGlsl();
     void stopGlsl();
     void clear();
@@ -80,7 +82,7 @@ public:
     QSize profileSize() const;
     QRect displayRect() const;
     /** @brief set to true if we want to emit a QImage of the frame for analysis */
-    bool sendFrameForAnalysis;
+    std::atomic<bool> sendFrameForAnalysis;
     /** @brief delete and rebuild consumer, for example when external display is switched */
     void resetConsumer(bool fullReset);
     int droppedFrames() const;
@@ -202,14 +204,14 @@ protected:
     bool refreshZoom{false};
     bool m_fullScreen{false};
     SharedFrame m_sharedFrame;
-    bool m_sendFrame;
+    std::atomic<bool> m_sendFrame;
     QSemaphore m_analyseSem;
     float m_zoom;
     QRectF m_rect;
     QPointF m_monitorOffset;
     QSize m_profileSize;
     QMutex m_mutex;
-    bool m_isInitialized{false};
+    std::atomic<bool> m_isInitialized{false};
     int m_maxProducerPosition{0};
     bool m_nearestNeighborInterpolation{false};
 

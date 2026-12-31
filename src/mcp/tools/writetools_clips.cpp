@@ -27,7 +27,10 @@
 #include <QUuid>
 #include <QUndoStack>
 
+#include <algorithm>
+#include <cmath>
 #include <memory>
+#include <unordered_map>
 #include <unordered_set>
 #include <utility>
 #include <vector>
@@ -83,14 +86,42 @@ ResolvedTimeline resolveTimeline(const QJsonObject &args)
     return out;
 }
 
+/** Per-batch resolution cache (timeline_batch only; nullptr for single
+ *  ops). resolveId() on a persistent id scans every entity of that kind
+ *  in every loaded sequence (ids.cpp), and persistentIdFor() re-scans
+ *  plus refreshes the whole fingerprint map on every call, so a batch
+ *  that touches the same clip/track/bin clip repeatedly paid that full
+ *  scan per operation. Entries are revalidated with O(1) model lookups
+ *  (isClip/isTrack/getClipByBinID) before use, so a clip removed by an
+ *  earlier op in the batch still fails with the usual stale_id error.
+ *  The cache lives for one batch call only: no cross-project staleness. */
+struct IdCache {
+    std::unordered_map<QString, int> clipIds;
+    std::unordered_map<QString, int> trackIds;
+    std::unordered_map<QString, QString> binIds;
+    // (sessionId << 1) | mint -> display id; only persistent-backed
+    // results are stored (a session-form fallback may become persistent
+    // later in the same batch and must not be frozen).
+    std::unordered_map<long long, QString> clipDisplayIds;
+};
+
 /** Resolve a clip id argument (clip:<uuid> persistent or clip:<session>)
  *  through ids.h and check the clip exists on this timeline. */
-int resolveClip(const std::shared_ptr<TimelineItemModel> &model, const QJsonObject &args, const QString &key, QString &error)
+int resolveClip(const std::shared_ptr<TimelineItemModel> &model, const QJsonObject &args, const QString &key, QString &error, IdCache *cache = nullptr)
 {
     const QString text = args.value(key).toString().trimmed();
     if (text.isEmpty()) {
         error = QStringLiteral("Missing %1. Pass a clip id as returned by timeline_get/clip_get (clip:<uuid> or clip:<session id>).").arg(key);
         return -1;
+    }
+    if (cache != nullptr) {
+        const auto cached = cache->clipIds.find(text);
+        if (cached != cache->clipIds.end()) {
+            if (model->isClip(cached->second)) {
+                return cached->second;
+            }
+            cache->clipIds.erase(cached); // removed earlier in the batch
+        }
     }
     const auto resolved = resolveId(text);
     if (!resolved.has_value() || resolved->kind != QLatin1String("clip") || resolved->sessionId < 0) {
@@ -101,46 +132,87 @@ int resolveClip(const std::shared_ptr<TimelineItemModel> &model, const QJsonObje
         error = QStringLiteral("Clip %1 does not exist on this sequence (it may have been removed, or belong to another sequence). Re-list with timeline_get.").arg(text);
         return -1;
     }
+    if (cache != nullptr) {
+        cache->clipIds[text] = resolved->sessionId;
+    }
     return resolved->sessionId;
 }
 
 /** Resolve track_id (track:<session id> from timeline_get). */
-int resolveTrack(const std::shared_ptr<TimelineItemModel> &model, const QJsonObject &args, const QString &key, QString &error)
+int resolveTrack(const std::shared_ptr<TimelineItemModel> &model, const QJsonObject &args, const QString &key, QString &error, IdCache *cache = nullptr)
 {
     const QString text = args.value(key).toString().trimmed();
     if (text.isEmpty()) {
         error = QStringLiteral("Missing %1. Pass a track id as returned by timeline_get (track:<id>).").arg(key);
         return -1;
     }
-    const auto resolved = resolveId(text);
-    if (!resolved.has_value() || resolved->kind != QLatin1String("track") || resolved->sessionId < 0 || !model->isTrack(resolved->sessionId)) {
-        error = QStringLiteral("'%1' is not a track on this sequence. Re-list with timeline_get and use a current track:<id>.").arg(text);
-        return -1;
+    int trackId = -1;
+    if (cache != nullptr) {
+        const auto cached = cache->trackIds.find(text);
+        if (cached != cache->trackIds.end() && model->isTrack(cached->second)) {
+            trackId = cached->second;
+        }
     }
-    if (model->trackIsLocked(resolved->sessionId)) {
+    if (trackId < 0) {
+        const auto resolved = resolveId(text);
+        if (!resolved.has_value() || resolved->kind != QLatin1String("track") || resolved->sessionId < 0 || !model->isTrack(resolved->sessionId)) {
+            error = QStringLiteral("'%1' is not a track on this sequence. Re-list with timeline_get and use a current track:<id>.").arg(text);
+            return -1;
+        }
+        trackId = resolved->sessionId;
+        if (cache != nullptr) {
+            cache->trackIds[text] = trackId;
+        }
+    }
+    if (model->trackIsLocked(trackId)) {
         error = QStringLiteral("Track %1 is locked. Unlock it first (track_edit) or choose another track.").arg(text);
         return -1;
     }
-    return resolved->sessionId;
+    return trackId;
 }
 
-QString clipIdJson(int sessionId, bool mint)
+QString clipIdJson(int sessionId, bool mint, IdCache *cache = nullptr)
 {
+    // mint and non-mint results are cached separately: persistentIdFor
+    // may re-mint a duplicated UUID where existingPersistentId would
+    // return the shared one, so one must never answer for the other.
+    const long long key = (static_cast<long long>(sessionId) << 1) | (mint ? 1 : 0);
+    if (cache != nullptr) {
+        const auto cached = cache->clipDisplayIds.find(key);
+        if (cached != cache->clipDisplayIds.end()) {
+            return cached->second;
+        }
+    }
     // Persistent id when we may mint (real mutation) or one already
     // exists; dry runs never mint (reading must not mutate).
     const QString persistent = mint ? persistentIdFor(QStringLiteral("clip"), sessionId)
                                     : existingPersistentId(QStringLiteral("clip"), sessionId);
+    QString result;
     if (!persistent.isEmpty()) {
-        return persistent.startsWith(QLatin1String("clip:")) ? persistent
-                                                             : QString(QLatin1String("clip:") + persistent);
+        result = persistent.startsWith(QLatin1String("clip:")) ? persistent
+                                                               : QString(QLatin1String("clip:") + persistent);
+        if (cache != nullptr) {
+            cache->clipDisplayIds[key] = result;
+        }
+    } else {
+        result = QString(QLatin1String("clip:") + QString::number(sessionId));
     }
-    return QString(QLatin1String("clip:") + QString::number(sessionId));
+    return result;
 }
 
-QJsonObject clipSummary(const std::shared_ptr<TimelineItemModel> &model, int clipId, bool mint)
+// Frames are int in the model; INT_MAX positions overflow pos+playtime
+// arithmetic in trim/split/insert. 100M frames is ~46 days at 25fps.
+constexpr int kMaxFrame = 100000000;
+
+bool frameInRange(int frame)
+{
+    return frame >= 0 && frame <= kMaxFrame;
+}
+
+QJsonObject clipSummary(const std::shared_ptr<TimelineItemModel> &model, int clipId, bool mint, IdCache *cache = nullptr)
 {
     QJsonObject out;
-    out.insert(QStringLiteral("clip_id"), clipIdJson(clipId, mint));
+    out.insert(QStringLiteral("clip_id"), clipIdJson(clipId, mint, cache));
     out.insert(QStringLiteral("track_id"), QString(QLatin1String("track:") + QString::number(model->getClipTrackId(clipId))));
     out.insert(QStringLiteral("start_frame"), model->getClipPosition(clipId));
     out.insert(QStringLiteral("duration_frames"), model->getClipPlaytime(clipId));
@@ -150,40 +222,57 @@ QJsonObject clipSummary(const std::shared_ptr<TimelineItemModel> &model, int cli
     return out;
 }
 
+void collectTrackClipIds(const std::shared_ptr<TimelineItemModel> &model, const QModelIndex &trackIndex, std::unordered_set<int> &ids)
+{
+    const int items = model->rowCount(trackIndex);
+    for (int i = 0; i < items; ++i) {
+        const int id = model->data(model->index(i, 0, trackIndex), TimelineModel::ItemIdRole).toInt();
+        if (model->isClip(id)) {
+            ids.insert(id);
+        }
+    }
+}
+
 /** All clip session ids currently on the timeline (for split diffs). */
 std::unordered_set<int> allClipIds(const std::shared_ptr<TimelineItemModel> &model)
 {
     std::unordered_set<int> ids;
     const int tracks = model->rowCount();
+    int items = 0;
     for (int row = 0; row < tracks; ++row) {
-        const QModelIndex trackIndex = model->index(row, 0);
-        const int items = model->rowCount(trackIndex);
-        for (int i = 0; i < items; ++i) {
-            const int id = model->data(model->index(i, 0, trackIndex), TimelineModel::ItemIdRole).toInt();
-            if (model->isClip(id)) {
-                ids.insert(id);
-            }
-        }
+        items += model->rowCount(model->index(row, 0));
+    }
+    ids.reserve(static_cast<size_t>(items)); // upper bound; avoids rehashing
+    for (int row = 0; row < tracks; ++row) {
+        collectTrackClipIds(model, model->index(row, 0), ids);
     }
     return ids;
 }
 
-/** Next clip starting at/after frame on the same track, or -1. */
-int nextClipOnTrack(const std::shared_ptr<TimelineItemModel> &model, int trackId, int frame)
+/** Clip session ids on the given tracks only (single-clip split diff:
+ *  requestClipCut only splits group elements, which live on these
+ *  tracks, so scanning every track of a large timeline is waste). */
+std::unordered_set<int> clipIdsOnTracks(const std::shared_ptr<TimelineItemModel> &model, const std::vector<int> &trackIds)
 {
-    int best = -1;
-    int bestPos = -1;
-    for (int id : allClipIds(model)) {
-        if (model->getClipTrackId(id) != trackId) {
-            continue;
-        }
-        const int pos = model->getClipPosition(id);
-        if (pos >= frame && (best == -1 || pos < bestPos)) {
-            best = id;
-            bestPos = pos;
-        }
+    std::unordered_set<int> ids;
+    int clips = 0;
+    for (int trackId : trackIds) {
+        clips += model->getTrackClipsCount(trackId);
     }
-    return best;
+    ids.reserve(static_cast<size_t>(clips));
+    for (int trackId : trackIds) {
+        collectTrackClipIds(model, model->makeTrackIndexFromID(trackId), ids);
+    }
+    return ids;
+}
+
+/** Clip starting exactly at frame on the track, or -1. The only caller
+ *  (roll) requires exact adjacency and rejected anything else, so the
+ *  previous scan of every clip on every track (plus a locked hash
+ *  lookup per clip) collapses to the model's per-track start lookup. */
+int adjacentClipOnTrack(const std::shared_ptr<TimelineItemModel> &model, int trackId, int frame)
+{
+    return model->getClipByStartPosition(trackId, frame);
 }
 
 // ------------------------------------------------------------ operations
@@ -191,7 +280,7 @@ int nextClipOnTrack(const std::shared_ptr<TimelineItemModel> &model, int trackId
 // validates and describes. Returns false + actionable error on failure;
 // a false return mid-mutation makes runMutation roll the macro back.
 
-bool execInsert(const ResolvedTimeline &tl, const QJsonObject &args, bool dryRun, QJsonObject &out, QString &error)
+bool execInsert(const ResolvedTimeline &tl, const QJsonObject &args, bool dryRun, QJsonObject &out, QString &error, IdCache *cache)
 {
     const QString binText = args.value(QStringLiteral("bin_id")).toString().trimmed();
     if (binText.isEmpty()) {
@@ -199,21 +288,36 @@ bool execInsert(const ResolvedTimeline &tl, const QJsonObject &args, bool dryRun
         return false;
     }
     QString binClipId;
-    if (binText.startsWith(QLatin1String("bin:"))) {
-        // getControlUuid() is braced ("{uuid}"); ids we expose are not.
-        QString uuid = binText.mid(4);
-        if (!uuid.startsWith(QLatin1Char('{'))) {
-            uuid = QLatin1Char('{') + uuid + QLatin1Char('}');
+    if (cache != nullptr) {
+        // getBinClipIdByUuid() rebuilds the recursive child-clip list
+        // and linear-scans it; a batch inserting the same bin clip
+        // repeatedly should pay that once. getClipByBinID() is a hash
+        // lookup and revalidates the cached mapping.
+        const auto cached = cache->binIds.find(binText);
+        if (cached != cache->binIds.end() && pCore->projectItemModel()->getClipByBinID(cached->second)) {
+            binClipId = cached->second;
         }
-        binClipId = pCore->projectItemModel()->getBinClipIdByUuid(uuid);
-    } else {
-        binClipId = binText; // numeric bin id, as the model uses internally
+    }
+    if (binClipId.isEmpty()) {
+        if (binText.startsWith(QLatin1String("bin:"))) {
+            // getControlUuid() is braced ("{uuid}"); ids we expose are not.
+            QString uuid = binText.mid(4);
+            if (!uuid.startsWith(QLatin1Char('{'))) {
+                uuid = QLatin1Char('{') + uuid + QLatin1Char('}');
+            }
+            binClipId = pCore->projectItemModel()->getBinClipIdByUuid(uuid);
+        } else {
+            binClipId = binText; // numeric bin id, as the model uses internally
+        }
     }
     if (binClipId.isEmpty() || !pCore->projectItemModel()->getClipByBinID(binClipId)) {
         error = QStringLiteral("Bin clip '%1' not found. List the bin with bin_list and use a current bin:<uuid> id (import media first with bin_import if needed).").arg(binText);
         return false;
     }
-    const int trackId = resolveTrack(tl.model, args, QStringLiteral("track_id"), error);
+    if (cache != nullptr) {
+        cache->binIds[binText] = binClipId;
+    }
+    const int trackId = resolveTrack(tl.model, args, QStringLiteral("track_id"), error, cache);
     if (trackId < 0) {
         return false;
     }
@@ -222,12 +326,16 @@ bool execInsert(const ResolvedTimeline &tl, const QJsonObject &args, bool dryRun
     if (mode == QLatin1String("append")) {
         position = tl.model->duration();
     }
-    if (position < 0) {
-        error = QStringLiteral("Missing/invalid frame: pass the target start frame (>= 0), or mode=append to place at the end of the timeline.");
+    if (!frameInRange(position)) {
+        error = QStringLiteral("Missing/invalid frame: pass the target start frame (0..%1), or mode=append to place at the end of the timeline.").arg(kMaxFrame);
         return false;
     }
     const int inFrame = args.value(QStringLiteral("in_frame")).toInt(-1);
     const int outFrame = args.value(QStringLiteral("out_frame")).toInt(-1);
+    if ((inFrame >= 0 && !frameInRange(inFrame)) || (outFrame >= 0 && !frameInRange(outFrame))) {
+        error = QStringLiteral("in_frame/out_frame must be within 0..%1.").arg(kMaxFrame);
+        return false;
+    }
     if ((inFrame < 0) != (outFrame < 0) || (inFrame >= 0 && outFrame < inFrame)) {
         error = QStringLiteral("in_frame/out_frame must be given together with out_frame >= in_frame (source frames of the bin clip), or both omitted for the whole clip.");
         return false;
@@ -257,35 +365,35 @@ bool execInsert(const ResolvedTimeline &tl, const QJsonObject &args, bool dryRun
             error = QStringLiteral("Inserted, but could not slip to in_frame %1 (outside the source?). The whole operation was rolled back.").arg(inFrame);
             return false;
         }
-        const int wanted = outFrame - inFrame + 1;
+        const int wanted = int(qint64(outFrame) - inFrame + 1);
         if (tl.model->requestItemResize(newId, wanted, true, true, -1, false) < 0) {
             error = QStringLiteral("Inserted, but could not trim to out_frame %1. The whole operation was rolled back.").arg(outFrame);
             return false;
         }
     }
-    out = clipSummary(tl.model, newId, true);
+    out = clipSummary(tl.model, newId, true, cache);
     out.insert(QStringLiteral("mode"), mode);
     return true;
 }
 
-bool execMove(const ResolvedTimeline &tl, const QJsonObject &args, bool dryRun, QJsonObject &out, QString &error)
+bool execMove(const ResolvedTimeline &tl, const QJsonObject &args, bool dryRun, QJsonObject &out, QString &error, IdCache *cache)
 {
-    const int clipId = resolveClip(tl.model, args, QStringLiteral("clip_id"), error);
+    const int clipId = resolveClip(tl.model, args, QStringLiteral("clip_id"), error, cache);
     if (clipId < 0) {
         return false;
     }
-    const int trackId = args.contains(QStringLiteral("track_id")) ? resolveTrack(tl.model, args, QStringLiteral("track_id"), error)
+    const int trackId = args.contains(QStringLiteral("track_id")) ? resolveTrack(tl.model, args, QStringLiteral("track_id"), error, cache)
                                                                     : tl.model->getClipTrackId(clipId);
     if (trackId < 0) {
         return false;
     }
     const int position = args.value(QStringLiteral("frame")).toInt(-1);
-    if (position < 0) {
-        error = QStringLiteral("Missing/invalid frame: pass the target start frame (>= 0).");
+    if (!frameInRange(position)) {
+        error = QStringLiteral("Missing/invalid frame: pass the target start frame (0..%1).").arg(kMaxFrame);
         return false;
     }
     const QString mode = args.value(QStringLiteral("mode")).toString(QStringLiteral("normal"));
-    out = clipSummary(tl.model, clipId, false);
+    out = clipSummary(tl.model, clipId, false, cache);
     out.insert(QStringLiteral("to_track_id"), QString(QLatin1String("track:") + QString::number(trackId)));
     out.insert(QStringLiteral("to_frame"), position);
     out.insert(QStringLiteral("mode"), mode);
@@ -304,25 +412,29 @@ bool execMove(const ResolvedTimeline &tl, const QJsonObject &args, bool dryRun, 
         error = QStringLiteral("Move failed: the clip (or its A/V partner) does not fit at frame %1 on that track. Pick a free span (timeline_get shows occupancy), or mode=insert/overwrite.").arg(position);
         return false;
     }
-    out = clipSummary(tl.model, clipId, true);
+    out = clipSummary(tl.model, clipId, true, cache);
     out.insert(QStringLiteral("mode"), mode);
     return true;
 }
 
-bool execTrim(const ResolvedTimeline &tl, const QJsonObject &args, bool dryRun, QJsonObject &out, QString &error)
+bool execTrim(const ResolvedTimeline &tl, const QJsonObject &args, bool dryRun, QJsonObject &out, QString &error, IdCache *cache)
 {
-    const int clipId = resolveClip(tl.model, args, QStringLiteral("clip_id"), error);
+    const int clipId = resolveClip(tl.model, args, QStringLiteral("clip_id"), error, cache);
     if (clipId < 0) {
         return false;
     }
     const QString mode = args.value(QStringLiteral("mode")).toString(QStringLiteral("trim_out"));
     const int pos = tl.model->getClipPosition(clipId);
     const int playtime = tl.model->getClipPlaytime(clipId);
-    out = clipSummary(tl.model, clipId, false);
+    out = clipSummary(tl.model, clipId, false, cache);
     out.insert(QStringLiteral("mode"), mode);
 
     if (mode == QLatin1String("slip")) {
         const int offset = args.value(QStringLiteral("offset_frames")).toInt(0);
+        if (offset > kMaxFrame || offset < -kMaxFrame) {
+            error = QStringLiteral("offset_frames must be within +/-%1.").arg(kMaxFrame);
+            return false;
+        }
         if (offset == 0) {
             error = QStringLiteral("slip needs a non-zero offset_frames (source window shift, position/duration unchanged).");
             return false;
@@ -335,14 +447,14 @@ bool execTrim(const ResolvedTimeline &tl, const QJsonObject &args, bool dryRun, 
             error = QStringLiteral("Slip of %1 frames failed: not enough source handle on that side. Reduce |offset_frames|.").arg(offset);
             return false;
         }
-        out = clipSummary(tl.model, clipId, true);
+        out = clipSummary(tl.model, clipId, true, cache);
         out.insert(QStringLiteral("mode"), mode);
         return true;
     }
 
     const int frame = args.value(QStringLiteral("frame")).toInt(-1);
-    if (frame < 0) {
-        error = QStringLiteral("Missing/invalid frame: pass the new edge frame for mode=%1.").arg(mode);
+    if (!frameInRange(frame)) {
+        error = QStringLiteral("Missing/invalid frame: pass the new edge frame (0..%2) for mode=%1.").arg(mode).arg(kMaxFrame);
         return false;
     }
     const bool right = mode != QLatin1String("trim_in") && mode != QLatin1String("ripple_in");
@@ -355,7 +467,7 @@ bool execTrim(const ResolvedTimeline &tl, const QJsonObject &args, bool dryRun, 
     }
     int rollPartner = -1;
     if (mode == QLatin1String("roll")) {
-        rollPartner = nextClipOnTrack(tl.model, tl.model->getClipTrackId(clipId), pos + playtime);
+        rollPartner = adjacentClipOnTrack(tl.model, tl.model->getClipTrackId(clipId), pos + playtime);
         if (rollPartner < 0 || tl.model->getClipPosition(rollPartner) != pos + playtime) {
             error = QStringLiteral("roll needs a clip directly adjacent after this one on the same track; none found. Use trim_out instead.");
             return false;
@@ -386,9 +498,9 @@ bool execTrim(const ResolvedTimeline &tl, const QJsonObject &args, bool dryRun, 
             error = QStringLiteral("Roll: first edge moved but the partner clip could not follow; the whole operation was rolled back.");
             return false;
         }
-        out.insert(QStringLiteral("roll_partner"), clipSummary(tl.model, rollPartner, true));
+        out.insert(QStringLiteral("roll_partner"), clipSummary(tl.model, rollPartner, true, cache));
     }
-    QJsonObject summary = clipSummary(tl.model, clipId, true);
+    QJsonObject summary = clipSummary(tl.model, clipId, true, cache);
     for (auto it = out.begin(); it != out.end(); ++it) {
         if (!summary.contains(it.key())) {
             summary.insert(it.key(), it.value());
@@ -398,17 +510,17 @@ bool execTrim(const ResolvedTimeline &tl, const QJsonObject &args, bool dryRun, 
     return true;
 }
 
-bool execSplit(const ResolvedTimeline &tl, const QJsonObject &args, bool dryRun, QJsonObject &out, QString &error)
+bool execSplit(const ResolvedTimeline &tl, const QJsonObject &args, bool dryRun, QJsonObject &out, QString &error, IdCache *cache)
 {
     const int frame = args.value(QStringLiteral("frame")).toInt(-1);
-    if (frame < 1) {
+    if (frame < 1 || frame > kMaxFrame) {
         error = QStringLiteral("Missing/invalid frame: pass the split frame (> 0). To split at the playhead, read it from app_status/project and pass it explicitly.");
         return false;
     }
     const bool allTracks = args.value(QStringLiteral("all_tracks")).toBool(false);
     int clipId = -1;
     if (!allTracks) {
-        clipId = resolveClip(tl.model, args, QStringLiteral("clip_id"), error);
+        clipId = resolveClip(tl.model, args, QStringLiteral("clip_id"), error, cache);
         if (clipId < 0) {
             return false;
         }
@@ -425,7 +537,25 @@ bool execSplit(const ResolvedTimeline &tl, const QJsonObject &args, bool dryRun,
         out.insert(QStringLiteral("would_split"), true);
         return true;
     }
-    const std::unordered_set<int> before = allClipIds(tl.model);
+    // Single-clip cut: only group elements split, on their own tracks.
+    // Restrict the before/after diff to those tracks instead of
+    // scanning every item of the timeline twice. all_tracks (or a
+    // clip with no resolvable track) keeps the full scan.
+    std::vector<int> splitTracks;
+    if (!allTracks) {
+        for (int cid : tl.model->getGroupElements(clipId)) {
+            if (!tl.model->isClip(cid)) {
+                continue;
+            }
+            const int tid = tl.model->getClipTrackId(cid);
+            if (tid >= 0 && tl.model->isTrack(tid)) {
+                splitTracks.push_back(tid);
+            }
+        }
+        std::sort(splitTracks.begin(), splitTracks.end());
+        splitTracks.erase(std::unique(splitTracks.begin(), splitTracks.end()), splitTracks.end());
+    }
+    const std::unordered_set<int> before = splitTracks.empty() ? allClipIds(tl.model) : clipIdsOnTracks(tl.model, splitTracks);
     const bool ok = allTracks ? TimelineFunctions::requestClipCutAll(tl.model, frame)
                               : TimelineFunctions::requestClipCut(tl.model, clipId, frame);
     if (!ok) {
@@ -433,26 +563,26 @@ bool execSplit(const ResolvedTimeline &tl, const QJsonObject &args, bool dryRun,
         return false;
     }
     QJsonArray created;
-    for (int id : allClipIds(tl.model)) {
+    for (int id : (splitTracks.empty() ? allClipIds(tl.model) : clipIdsOnTracks(tl.model, splitTracks))) {
         if (before.count(id) == 0) {
-            created.append(clipSummary(tl.model, id, true));
+            created.append(clipSummary(tl.model, id, true, cache));
         }
     }
     out.insert(QStringLiteral("created_clips"), created);
     if (clipId >= 0 && tl.model->isClip(clipId)) {
-        out.insert(QStringLiteral("clip"), clipSummary(tl.model, clipId, true));
+        out.insert(QStringLiteral("clip"), clipSummary(tl.model, clipId, true, cache));
     }
     return true;
 }
 
-bool execRemove(const ResolvedTimeline &tl, const QJsonObject &args, bool dryRun, QJsonObject &out, QString &error)
+bool execRemove(const ResolvedTimeline &tl, const QJsonObject &args, bool dryRun, QJsonObject &out, QString &error, IdCache *cache)
 {
-    const int clipId = resolveClip(tl.model, args, QStringLiteral("clip_id"), error);
+    const int clipId = resolveClip(tl.model, args, QStringLiteral("clip_id"), error, cache);
     if (clipId < 0) {
         return false;
     }
     const QString mode = args.value(QStringLiteral("mode")).toString(QStringLiteral("lift"));
-    out = clipSummary(tl.model, clipId, false);
+    out = clipSummary(tl.model, clipId, false, cache);
     out.insert(QStringLiteral("mode"), mode);
     out.insert(QStringLiteral("effect"), mode == QLatin1String("extract")
                                              ? QStringLiteral("clip removed and the gap closed (later clips ripple left)")
@@ -480,9 +610,9 @@ bool execRemove(const ResolvedTimeline &tl, const QJsonObject &args, bool dryRun
     return true;
 }
 
-bool execEdit(const ResolvedTimeline &tl, const QJsonObject &args, bool dryRun, QJsonObject &out, QString &error)
+bool execEdit(const ResolvedTimeline &tl, const QJsonObject &args, bool dryRun, QJsonObject &out, QString &error, IdCache *cache)
 {
-    const int clipId = resolveClip(tl.model, args, QStringLiteral("clip_id"), error);
+    const int clipId = resolveClip(tl.model, args, QStringLiteral("clip_id"), error, cache);
     if (clipId < 0) {
         return false;
     }
@@ -497,7 +627,7 @@ bool execEdit(const ResolvedTimeline &tl, const QJsonObject &args, bool dryRun, 
         error = QStringLiteral("speed must be non-zero within [-100, 100] (negative = reverse). Got %1.").arg(speed);
         return false;
     }
-    out = clipSummary(tl.model, clipId, false);
+    out = clipSummary(tl.model, clipId, false, cache);
     if (hasSpeed) {
         out.insert(QStringLiteral("speed"), speed);
     }
@@ -521,7 +651,7 @@ bool execEdit(const ResolvedTimeline &tl, const QJsonObject &args, bool dryRun, 
         // Returns false when already in that state: not an error.
         TimelineFunctions::setClipsEnabled(tl.model, {clipId}, enabled);
     }
-    QJsonObject summary = clipSummary(tl.model, clipId, true);
+    QJsonObject summary = clipSummary(tl.model, clipId, true, cache);
     for (auto it = out.begin(); it != out.end(); ++it) {
         if (!summary.contains(it.key())) {
             summary.insert(it.key(), it.value());
@@ -531,7 +661,7 @@ bool execEdit(const ResolvedTimeline &tl, const QJsonObject &args, bool dryRun, 
     return true;
 }
 
-using ExecFn = bool (*)(const ResolvedTimeline &, const QJsonObject &, bool, QJsonObject &, QString &);
+using ExecFn = bool (*)(const ResolvedTimeline &, const QJsonObject &, bool, QJsonObject &, QString &, IdCache *);
 
 ExecFn execForOp(const QString &op)
 {
@@ -553,10 +683,9 @@ ToolResult runOp(const QString &op, const QJsonObject &args)
         }
         QJsonObject out;
         QString error;
-        if (!execForOp(op)(tl, args, dryRun, out, error)) {
+        if (!execForOp(op)(tl, args, dryRun, out, error, nullptr)) {
             return ToolResult::error(error, out);
         }
-        out.insert(QStringLiteral("revision"), static_cast<double>(currentRevision()));
         return ToolResult::ok(out);
     });
 }
@@ -573,7 +702,7 @@ std::optional<ToolResult> confirmGate(const QString &tool, const QJsonObject &ar
     }
     QJsonObject out = summary;
     out.insert(QStringLiteral("requires_confirmation"), true);
-    out.insert(QStringLiteral("confirm_token"), issueConfirmToken(tool, summary));
+    out.insert(QStringLiteral("confirm_token"), issueBoundConfirmToken(tool, args, summary));
     out.insert(QStringLiteral("hint"), QStringLiteral("Nothing was changed. Repeat the same call with this confirm_token to execute."));
     return ToolResult::ok(out);
 }
@@ -603,6 +732,7 @@ QJsonObject frameProp(const QString &description)
 {
     QJsonObject p = prop(QStringLiteral("integer"), description);
     p.insert(QStringLiteral("minimum"), 0);
+    p.insert(QStringLiteral("maximum"), kMaxFrame);
     return p;
 }
 
@@ -731,6 +861,7 @@ void registerClipWriteTools(ToolRegistry &registry)
                                       for (const QJsonValue &v : operations) {
                                           if (v.toObject().value(QStringLiteral("op")).toString() == QLatin1String("clip_remove")) {
                                               hasRemove = true;
+                                              break;
                                           }
                                       }
                                       if (hasRemove) {
@@ -747,6 +878,7 @@ void registerClipWriteTools(ToolRegistry &registry)
                                               return ToolResult::error(tl.error);
                                           }
                                           QJsonArray results;
+                                          IdCache cache; // shared across the batch; see IdCache
                                           for (int i = 0; i < operations.size(); ++i) {
                                               const QJsonObject opArgs = operations.at(i).toObject();
                                               const QString op = opArgs.value(QStringLiteral("op")).toString();
@@ -756,12 +888,34 @@ void registerClipWriteTools(ToolRegistry &registry)
                                                       QStringLiteral("Operation %1: unknown op '%2'. Valid: clip_insert, clip_move, clip_trim, clip_split, clip_remove, clip_edit. Nothing was applied (batch rolled back).")
                                                           .arg(i).arg(op));
                                               }
+                                              // Batch ops bypass schema validation
+                                              // (items schema is a bare object), so
+                                              // reject non-integer / out-of-range
+                                              // numerics here instead of letting
+                                              // toInt() truncate 1.5 or 1e18.
+                                              for (const char *field : {"frame", "in_frame", "out_frame", "offset_frames"}) {
+                                                  const QJsonValue v = opArgs.value(QLatin1String(field));
+                                                  if (!v.isUndefined()
+                                                      && (!v.isDouble() || v.toDouble() != std::floor(v.toDouble())
+                                                          || v.toDouble() < -kMaxFrame || v.toDouble() > kMaxFrame)) {
+                                                      return ToolResult::error(
+                                                          QStringLiteral("Operation %1 (%2): %3 must be an integer frame within +/-%4. Nothing was applied (batch rolled back).")
+                                                              .arg(i).arg(op, QLatin1String(field)).arg(kMaxFrame));
+                                                  }
+                                              }
+                                              if (opArgs.contains(QStringLiteral("speed"))) {
+                                                  const QJsonValue v = opArgs.value(QStringLiteral("speed"));
+                                                  if (!v.isDouble() || !std::isfinite(v.toDouble())) {
+                                                      return ToolResult::error(
+                                                          QStringLiteral("Operation %1 (%2): speed must be a finite number. Nothing was applied (batch rolled back).").arg(i).arg(op));
+                                                  }
+                                              }
                                               QJsonObject opOut;
                                               QString error;
                                               // Dry-run validates each op against the
                                               // current state; ops depending on earlier
                                               // ops' effects may only fail for real.
-                                              if (!exec(tl, opArgs, dryRun, opOut, error)) {
+                                              if (!exec(tl, opArgs, dryRun, opOut, error, &cache)) {
                                                   QJsonObject detail;
                                                   detail.insert(QStringLiteral("failed_operation"), i);
                                                   detail.insert(QStringLiteral("op"), op);
@@ -776,7 +930,6 @@ void registerClipWriteTools(ToolRegistry &registry)
                                           QJsonObject out;
                                           out.insert(QStringLiteral("results"), results);
                                           out.insert(QStringLiteral("applied"), dryRun ? 0 : operations.size());
-                                          out.insert(QStringLiteral("revision"), static_cast<double>(currentRevision()));
                                           return ToolResult::ok(out);
                                       });
                                   }));

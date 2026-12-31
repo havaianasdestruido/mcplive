@@ -21,6 +21,7 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include "kdenlive_debug.h"
 #include "project/projectmanager.h"
 #include <KArchiveDirectory>
+#include <KArchiveFile>
 #include <KGuiItem>
 #include <KLocalizedString>
 #include <KMessageBox>
@@ -33,19 +34,28 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include <QStorageInfo>
 #include <QTreeWidget>
 #include <QtConcurrent/QtConcurrentRun>
+#include <limits>
 #include <utility>
 
 namespace {
-bool archiveContainsUnsafeEntry(const KArchiveDirectory *rootDirectory)
+// Reject anything that must not land on disk during extraction, and report
+// the total uncompressed size so the caller can check free space first
+// (decompression bomb). Same entry-count cap as the model archive check in
+// pluginssettings.cpp.
+bool archiveContainsUnsafeEntry(const KArchiveDirectory *rootDirectory, qint64 *totalUncompressedSize)
 {
+    if (totalUncompressedSize) {
+        *totalUncompressedSize = 0;
+    }
     QList<const KArchiveDirectory *> pendingDirectories{rootDirectory};
+    int entryCount = 0;
     while (!pendingDirectories.isEmpty()) {
         const KArchiveDirectory *directory = pendingDirectories.takeLast();
         for (const QString &entryName : directory->entries()) {
             // KArchiveDirectory::entries() should only return direct children.
             // Do not rely on that when deciding where archive data lands.
-            if (entryName.isEmpty() || entryName == QLatin1String(".") || entryName == QLatin1String("..") || entryName.contains(QLatin1Char('/')) ||
-                entryName.contains(QLatin1Char('\\')) || entryName.contains(QChar::Null)) {
+            if (++entryCount > 100000 || entryName.isEmpty() || entryName == QLatin1String(".") || entryName == QLatin1String("..") ||
+                entryName.contains(QLatin1Char('/')) || entryName.contains(QLatin1Char('\\')) || entryName.contains(QChar::Null)) {
                 return true;
             }
 
@@ -53,8 +63,28 @@ bool archiveContainsUnsafeEntry(const KArchiveDirectory *rootDirectory)
             if (!entry || !entry->symLinkTarget().isEmpty()) {
                 return true;
             }
+            // Only regular files and directories belong in a project
+            // archive. Reject devices/fifos/sockets and setuid/setgid/
+            // sticky bits, which copyTo() would otherwise recreate with
+            // the archived permissions. A zero file-type (zip written
+            // without unix attributes) is fine.
+            const mode_t mode = entry->permissions();
+            const mode_t fileType = mode & 0170000;
+            if ((fileType != 0 && fileType != 0100000 && fileType != 0040000) || (mode & 07000) != 0) {
+                return true;
+            }
             if (entry->isDirectory()) {
                 pendingDirectories.append(static_cast<const KArchiveDirectory *>(entry));
+            } else if (entry->isFile()) {
+                if (totalUncompressedSize) {
+                    const qint64 entrySize = static_cast<const KArchiveFile *>(entry)->size();
+                    if (entrySize < 0 || *totalUncompressedSize > std::numeric_limits<qint64>::max() - entrySize) {
+                        return true;
+                    }
+                    *totalUncompressedSize += entrySize;
+                }
+            } else {
+                return true;
             }
         }
     }
@@ -370,6 +400,9 @@ ArchiveWidget::ArchiveWidget(QUrl url, QWidget *parent)
 
 ArchiveWidget::~ArchiveWidget()
 {
+    // Worker threads dereference `this` (and m_archive): never destroy the
+    // dialog while one is still running.
+    m_archiveThread.waitForFinished();
     delete m_archive;
     delete m_progressTimer;
 }
@@ -420,14 +453,14 @@ void ArchiveWidget::openArchiveForExtraction()
 
     if (!m_archive->isOpen() && !m_archive->open(QIODevice::ReadOnly)) {
         Q_EMIT showMessage(QStringLiteral("dialog-close"), i18n("Cannot open archive file:\n %1", m_extractUrl.toLocalFile()));
-        groupBox->setEnabled(false);
+        QMetaObject::invokeMethod(this, [this]() { groupBox->setEnabled(false); }, Qt::QueuedConnection);
         return;
     }
 
-    if (archiveContainsUnsafeEntry(m_archive->directory())) {
+    if (archiveContainsUnsafeEntry(m_archive->directory(), &m_archiveUncompressedSize)) {
         Q_EMIT showMessage(QStringLiteral("dialog-close"), i18n("Archive contains an unsafe path or symbolic link"));
-        groupBox->setEnabled(false);
-        buttonBox->button(QDialogButtonBox::Apply)->setEnabled(false);
+        QMetaObject::invokeMethod(this, [this]() { groupBox->setEnabled(false); }, Qt::QueuedConnection);
+        QMetaObject::invokeMethod(this, [this]() { buttonBox->button(QDialogButtonBox::Apply)->setEnabled(false); }, Qt::QueuedConnection);
         return;
     }
 
@@ -450,11 +483,11 @@ void ArchiveWidget::openArchiveForExtraction()
 
     if (!isProjectArchive) {
         Q_EMIT showMessage(QStringLiteral("dialog-close"), i18n("File %1\n is not an archived Kdenlive project", m_extractUrl.toLocalFile()));
-        groupBox->setEnabled(false);
-        buttonBox->button(QDialogButtonBox::Apply)->setEnabled(false);
+        QMetaObject::invokeMethod(this, [this]() { groupBox->setEnabled(false); }, Qt::QueuedConnection);
+        QMetaObject::invokeMethod(this, [this]() { buttonBox->button(QDialogButtonBox::Apply)->setEnabled(false); }, Qt::QueuedConnection);
         return;
     }
-    buttonBox->button(QDialogButtonBox::Apply)->setEnabled(true);
+    QMetaObject::invokeMethod(this, [this]() { buttonBox->button(QDialogButtonBox::Apply)->setEnabled(true); }, Qt::QueuedConnection);
     Q_EMIT showMessage(QStringLiteral("dialog-ok"), i18n("Ready"));
 }
 
@@ -477,6 +510,11 @@ void ArchiveWidget::closeEvent(QCloseEvent *e)
 
 bool ArchiveWidget::closeAccepted()
 {
+    if (m_extractMode && m_archiveThread.isRunning()) {
+        // Opening/extracting runs on a worker thread using `this`; wait for
+        // it before the caller deletes the dialog.
+        m_archiveThread.waitForFinished();
+    }
     if (!m_extractMode && !archive_url->isEnabled()) {
         // Archiving in progress, should we stop?
         if (KMessageBox::warningContinueCancel(this, i18n("Archiving in progress, do you want to stop it?"), i18n("Stop Archiving"),
@@ -880,6 +918,9 @@ bool ArchiveWidget::writeTmpFile(bool isArchive, const QString &playList, const 
         m_temp = new QTemporaryFile();
         if (!m_temp->open()) {
             KMessageBox::error(this, i18n("Cannot create temporary file"));
+            delete m_temp;
+            m_temp = nullptr;
+            return false;
         }
         m_temp->write(playList.toUtf8());
         m_temp->close();
@@ -946,7 +987,9 @@ void ArchiveWidget::slotArchivingProgress(KJob *, qulonglong size)
     if (m_requestedSize == 0) {
         progressBar->setValue(100);
     } else {
-        progressBar->setValue(static_cast<int>(100 * size / m_requestedSize));
+        if (m_requestedSize > 0) {
+            progressBar->setValue(qBound(0, static_cast<int>(100.0 * static_cast<double>(size) / static_cast<double>(m_requestedSize)), 100));
+        }
     }
 }
 
@@ -979,6 +1022,9 @@ bool ArchiveWidget::processProjectFile()
         m_temp = new QTemporaryFile;
         if (!m_temp->open()) {
             KMessageBox::error(this, i18n("Cannot create temporary file"));
+            delete m_temp;
+            m_temp = nullptr;
+            return false;
         }
         m_temp->write(playList.toUtf8());
         m_temp->close();
@@ -1324,7 +1370,8 @@ void ArchiveWidget::createArchive()
         int max = m_filesList.count();
         while (i.hasNext()) {
             i.next();
-            m_infoMessage->setText(i18n("Archiving %1", i.key()));
+            const QString archivingKey = i.key();
+            QMetaObject::invokeMethod(this, [this, archivingKey]() { m_infoMessage->setText(i18n("Archiving %1", archivingKey)); }, Qt::QueuedConnection);
             success = m_archive->addLocalFile(i.key(), i.value());
             Q_EMIT archiveProgress(100 * ix / max);
             ix++;
@@ -1338,6 +1385,12 @@ void ArchiveWidget::createArchive()
     }
 
     if (m_abortArchive) {
+        // Do not leave a partial archive behind that looks complete, and
+        // do not leak the temp project file / open archive handle.
+        m_archive->close();
+        QFile::remove(m_archiveName);
+        delete m_temp;
+        m_temp = nullptr;
         return;
     }
 
@@ -1403,8 +1456,22 @@ void ArchiveWidget::slotStartExtracting()
         return;
     }
 
+    // Decompression bomb guard: refuse to start when the uncompressed
+    // payload cannot fit on the destination filesystem.
+    if (m_archiveUncompressedSize > 0) {
+        const QStorageInfo storage(destination);
+        if (storage.isValid() && storage.bytesAvailable() >= 0 && m_archiveUncompressedSize > storage.bytesAvailable()) {
+            KMessageBox::error(this, i18n("Not enough free space to extract this archive: it needs %1 but only %2 are available.",
+                                          KIO::convertSize(static_cast<KIO::filesize_t>(m_archiveUncompressedSize)),
+                                          KIO::convertSize(static_cast<KIO::filesize_t>(storage.bytesAvailable()))));
+            return;
+        }
+    }
+
     QFileInfo f(m_extractUrl.toLocalFile());
     m_requestedSize = static_cast<KIO::filesize_t>(f.size());
+    m_extractDestination = destination;
+    m_extracting = true;
     slotDisplayMessage(QStringLiteral("system-run"), i18n("Extracting…"));
     buttonBox->button(QDialogButtonBox::Apply)->setText(i18n("Abort"));
     buttonBox->button(QDialogButtonBox::Apply)->setEnabled(true);
@@ -1414,32 +1481,50 @@ void ArchiveWidget::slotStartExtracting()
 
 void ArchiveWidget::slotExtractProgress()
 {
-    QFuture<KIO::filesize_t> future = QtConcurrent::run(&MainWindow::fetchFolderSize, pCore->window(), archive_url->url().toLocalFile());
+    const QString destination = m_extractDestination.isEmpty() ? archive_url->url().toLocalFile() : m_extractDestination;
+    QFuture<KIO::filesize_t> future = QtConcurrent::run(&MainWindow::fetchFolderSize, pCore->window(), destination);
     QFutureWatcher<KIO::filesize_t> *watcher = new QFutureWatcher<KIO::filesize_t>(this);
     watcher->setFuture(future);
     connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher] {
         KIO::filesize_t size = watcher->result();
-        progressBar->setValue(static_cast<int>(100 * size / m_requestedSize));
+        if (m_requestedSize > 0) {
+            progressBar->setValue(qBound(0, static_cast<int>(100.0 * static_cast<double>(size) / static_cast<double>(m_requestedSize)), 100));
+        }
         watcher->deleteLater();
     });
 }
 
 void ArchiveWidget::doExtracting()
 {
-    bool result = m_archive->directory()->copyTo(archive_url->url().toLocalFile() + QLatin1Char('/'));
+    // Worker thread: use the destination captured on the GUI thread and
+    // queue all widget/dialog interaction back to it. A failed copyTo
+    // (corrupt/truncated archive, disk full) leaves partial files in the
+    // destination, which then fails the "must be empty" check on retry;
+    // tell the user so they can clean it up or pick another folder.
+    const QString destination = m_extractDestination;
+    bool result = m_archive->directory()->copyTo(destination + QLatin1Char('/'));
     m_archive->close();
+    m_extracting = false;
     if (result) {
         Q_EMIT extractingFinished();
     } else {
-        m_progressTimer->stop();
-        KMessageBox::error(QApplication::activeWindow(), i18n("Cannot open project file %1", extractedProjectFile()), i18n("Cannot open file"));
-        reject();
+        QMetaObject::invokeMethod(
+            this,
+            [this, destination]() {
+                m_progressTimer->stop();
+                KMessageBox::error(QApplication::activeWindow(),
+                                   i18n("Extraction failed. The archive may be corrupted, and partially extracted files were left in %1.", destination),
+                                   i18n("Cannot open file"));
+                reject();
+            },
+            Qt::QueuedConnection);
     }
 }
 
 QString ArchiveWidget::extractedProjectFile() const
 {
-    return QDir(archive_url->url().toLocalFile()).absoluteFilePath(m_projectFileName);
+    const QString destination = m_extractDestination.isEmpty() ? archive_url->url().toLocalFile() : m_extractDestination;
+    return QDir(destination).absoluteFilePath(m_projectFileName);
 }
 
 void ArchiveWidget::slotExtractingFinished()

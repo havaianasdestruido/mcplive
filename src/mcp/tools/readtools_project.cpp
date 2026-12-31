@@ -56,9 +56,9 @@ QString normalizeUuidString(QString value)
 // id we emitted or the bare uuid/bin id.
 QString stripKindPrefix(const QString &id, const QString &kind)
 {
-    const QString prefix = kind + QLatin1Char(':');
-    if (id.startsWith(prefix)) {
-        return id.mid(prefix.size());
+    // No prefix QString allocation per call.
+    if (id.size() > kind.size() && id.startsWith(kind) && id.at(kind.size()) == QLatin1Char(':')) {
+        return id.mid(kind.size() + 1);
     }
     return id;
 }
@@ -97,11 +97,14 @@ QJsonObject objectSchema(const QJsonObject &properties, const QStringList &requi
     return schema;
 }
 
-QJsonObject stringProp(const QString &description)
+QJsonObject stringProp(const QString &description, int maxLength = 0)
 {
     QJsonObject prop;
     prop.insert(QStringLiteral("type"), QStringLiteral("string"));
     prop.insert(QStringLiteral("description"), description);
+    if (maxLength > 0) {
+        prop.insert(QStringLiteral("maxLength"), maxLength);
+    }
     return prop;
 }
 
@@ -148,8 +151,9 @@ ToolResult noProjectError(const QString &what)
 QJsonObject projectInfo(KdenliveDoc *doc)
 {
     QJsonObject info;
+    const QString docUuid = uuidString(doc->uuid());
     info.insert(QStringLiteral("open"), true);
-    info.insert(QStringLiteral("id"), QString(QLatin1String("project:") + uuidString(doc->uuid())));
+    info.insert(QStringLiteral("id"), QString(QLatin1String("project:") + docUuid));
     info.insert(QStringLiteral("name"), doc->projectName());
     const QUrl url = doc->url();
     info.insert(QStringLiteral("path"), url.toLocalFile());
@@ -160,7 +164,7 @@ QJsonObject projectInfo(KdenliveDoc *doc)
     info.insert(QStringLiteral("height"), doc->height());
     const std::pair<int, int> fps = pCore->getProjectFpsInfo();
     info.insert(QStringLiteral("fps"), fpsObject(fps.first, fps.second));
-    info.insert(QStringLiteral("main_sequence_id"), QString(QLatin1String("sequence:") + uuidString(doc->uuid())));
+    info.insert(QStringLiteral("main_sequence_id"), QString(QLatin1String("sequence:") + docUuid));
     info.insert(QStringLiteral("active_sequence_id"),
                 doc->activeUuid.isNull() ? QJsonValue() : QJsonValue(QString(QLatin1String("sequence:") + uuidString(doc->activeUuid))));
     info.insert(QStringLiteral("sequence_count"), int(doc->getTimelinesUuids().size()));
@@ -262,8 +266,9 @@ QString sequenceName(const std::shared_ptr<TimelineItemModel> &model)
 QJsonObject sequenceObject(KdenliveDoc *doc, const QUuid &uuid, bool detailed)
 {
     QJsonObject seq;
-    seq.insert(QStringLiteral("id"), QString(QLatin1String("sequence:") + uuidString(uuid)));
-    seq.insert(QStringLiteral("uuid"), uuidString(uuid));
+    const QString uuidStr = uuidString(uuid);
+    seq.insert(QStringLiteral("id"), QString(QLatin1String("sequence:") + uuidStr));
+    seq.insert(QStringLiteral("uuid"), uuidStr);
     seq.insert(QStringLiteral("active"), uuid == doc->activeUuid);
     seq.insert(QStringLiteral("main"), uuid == doc->uuid());
 
@@ -300,24 +305,40 @@ QJsonObject sequenceObject(KdenliveDoc *doc, const QUuid &uuid, bool detailed)
     return seq;
 }
 
-QJsonObject sequencesList(KdenliveDoc *doc)
+QJsonObject sequencesList(KdenliveDoc *doc, int limit = 1000, int offset = 0)
 {
-    QList<QUuid> uuids = doc->getTimelinesUuids();
     // Deterministic order: main sequence first, then by uuid. The underlying
     // QMap iteration order is not a contract clients should rely on.
-    std::sort(uuids.begin(), uuids.end(), [doc](const QUuid &a, const QUuid &b) {
-        if ((a == doc->uuid()) != (b == doc->uuid())) {
-            return a == doc->uuid();
-        }
-        return uuidString(a) < uuidString(b);
-    });
-    QJsonArray sequences;
+    // Decorate-sort-undecorate: uuidString() allocates twice per call and
+    // must not run inside the comparator O(n log n) times.
+    const QUuid mainUuid = doc->uuid();
+    std::vector<std::pair<QString, QUuid>> decorated;
+    const QList<QUuid> uuids = doc->getTimelinesUuids();
+    decorated.reserve(size_t(uuids.size()));
     for (const QUuid &uuid : uuids) {
-        sequences.append(sequenceObject(doc, uuid, false));
+        decorated.emplace_back(uuidString(uuid), uuid);
+    }
+    std::sort(decorated.begin(), decorated.end(), [mainUuid](const auto &a, const auto &b) {
+        if ((a.second == mainUuid) != (b.second == mainUuid)) {
+            return a.second == mainUuid;
+        }
+        return a.first < b.first;
+    });
+    // Serialize only the requested page: a project with thousands of
+    // sequences used to build (and ship) every sequenceObject per call,
+    // including via the mcplive://sequences resource.
+    const int total = int(decorated.size());
+    const int begin = std::clamp(offset, 0, total);
+    const int end = std::min(begin + std::clamp(limit, 1, 1000), total);
+    QJsonArray sequences;
+    for (int i = begin; i < end; ++i) {
+        sequences.append(sequenceObject(doc, decorated[size_t(i)].second, false));
     }
     QJsonObject result;
     result.insert(QStringLiteral("sequences"), sequences);
     result.insert(QStringLiteral("count"), int(sequences.size()));
+    result.insert(QStringLiteral("total"), total);
+    result.insert(QStringLiteral("next_cursor"), end < total ? QJsonValue(QString::number(end)) : QJsonValue());
     result.insert(QStringLiteral("active_sequence_id"),
                   doc->activeUuid.isNull() ? QJsonValue() : QJsonValue(QString(QLatin1String("sequence:") + uuidString(doc->activeUuid))));
     return result;
@@ -331,7 +352,17 @@ ToolResult sequencesTool(const QJsonObject &args)
     }
     const QString action = args.value(QStringLiteral("action")).toString(QStringLiteral("list"));
     if (action == QLatin1String("list")) {
-        return ToolResult::ok(sequencesList(doc));
+        int offset = 0;
+        const QString cursor = args.value(QStringLiteral("cursor")).toString().trimmed();
+        if (!cursor.isEmpty()) {
+            bool ok = false;
+            offset = cursor.toInt(&ok);
+            if (!ok || offset < 0 || cursor.size() > 10) {
+                return ToolResult::error(QStringLiteral("Invalid sequences cursor. Pass the \"next_cursor\" value from a previous "
+                                                        "sequences response unchanged, or omit \"cursor\" for the first page."));
+            }
+        }
+        return ToolResult::ok(sequencesList(doc, args.value(QStringLiteral("limit")).toInt(1000), offset));
     }
     if (action == QLatin1String("get")) {
         const QString rawId = args.value(QStringLiteral("id")).toString();
@@ -411,116 +442,196 @@ QString clipStatusName(FileStatus::ClipStatus status)
     }
 }
 
+// Lightweight bin entry: filtering/pagination run over these, and the
+// full JSON object is built only for the delivered page. Building a
+// QJsonObject (description/tags/url/...) for every item in a giant bin
+// and discarding all but <=500 was the dominant bin_list cost.
 struct BinEntry {
-    QJsonObject json;
-    QString kind; // folder | clip | subclip | sequence
-    QString folderPath;
+    std::shared_ptr<AbstractProjectItem> item;
+    // folder | clip | subclip | sequence; empty until binKind() resolves
+    // it (a05: resolving "sequence" costs a dynamic_cast per item, and
+    // most bin_list calls filter on neither clip nor sequence).
+    QString kind;
+    QString name;
+    QString path;
+    QString sessionId;
+    // Ancestor folder session ids: subtree membership by identity, not
+    // by path prefix (a folder/clip name containing '/' used to make
+    // the prefix test match unrelated entries).
+    QStringList ancestorFolderIds;
 };
 
-void collectBinEntries(const std::shared_ptr<AbstractProjectItem> &item, const QString &parentPath, std::vector<BinEntry> &out)
+constexpr int kMaxBinDepth = 64;
+constexpr std::size_t kMaxBinEntries = 200000;
+
+void collectBinEntries(const std::shared_ptr<AbstractProjectItem> &item, const QString &parentPath,
+                       const QStringList &ancestorFolderIds, int depth, std::vector<BinEntry> &out, bool &truncated)
 {
-    for (int row = 0; row < item->childCount(); ++row) {
+    if (depth > kMaxBinDepth) {
+        truncated = true; // pathological nesting must not overflow the stack
+        return;
+    }
+    const int rows = item->childCount();
+    for (int row = 0; row < rows; ++row) {
+        if (out.size() >= kMaxBinEntries) {
+            truncated = true;
+            return;
+        }
         const std::shared_ptr<AbstractProjectItem> child = std::dynamic_pointer_cast<AbstractProjectItem>(item->child(row));
         if (!child) {
             continue;
         }
         const QString name = child->name();
         const QString path = parentPath.isEmpty() ? name : parentPath + QLatin1Char('/') + name;
-
-        QJsonObject entry;
-        entry.insert(QStringLiteral("name"), name);
-        entry.insert(QStringLiteral("path"), path);
-        entry.insert(QStringLiteral("bin_session_id"), child->clipId());
-        if (!child->description().isEmpty()) {
-            entry.insert(QStringLiteral("description"), child->description());
+        // a05 rejected hunk, adapted: collect refs only. Kind (RTTI for
+        // sequence) and url are resolved lazily by the filter/serializer,
+        // not for every entry up front.
+        const bool isFolder = child->itemType() == AbstractProjectItem::FolderItem;
+        out.push_back({child, isFolder ? QStringLiteral("folder") : QString(), name, path, child->clipId(), ancestorFolderIds});
+        if (child->childCount() > 0) {
+            QStringList childAncestors = ancestorFolderIds;
+            if (isFolder) {
+                childAncestors.append(child->clipId());
+            }
+            collectBinEntries(child, path, childAncestors, depth + 1, out, truncated);
         }
+    }
+}
 
-        QString kind;
-        if (child->itemType() == AbstractProjectItem::FolderItem) {
-            kind = QStringLiteral("folder");
-            // Folders have no persistent uuid; their bin id is the handle.
-            entry.insert(QStringLiteral("id"), QString(QLatin1String("folder:") + child->clipId()));
-            entry.insert(QStringLiteral("child_count"), child->childCount());
-        } else {
-            const std::shared_ptr<ProjectClip> clip = std::dynamic_pointer_cast<ProjectClip>(child);
-            const bool isSequence = std::dynamic_pointer_cast<SequenceClip>(child) != nullptr;
-            kind = isSequence ? QStringLiteral("sequence")
-                              : (child->itemType() == AbstractProjectItem::ClipItem ? QStringLiteral("clip") : QStringLiteral("subclip"));
-            if (clip) {
-                const QString controlUuid = normalizeUuidString(clip->getControlUuid());
-                // bin:<uuid> is the persistent identity (kdenlive:control_uuid);
-                // fall back to the session bin id if a clip somehow lacks one.
-                entry.insert(QStringLiteral("id"),
-                             QString(QLatin1String("bin:") + (controlUuid.isEmpty() ? child->clipId() : controlUuid)));
-                if (!controlUuid.isEmpty()) {
-                    entry.insert(QStringLiteral("uuid"), controlUuid);
-                }
-                if (isSequence && !controlUuid.isEmpty()) {
-                    entry.insert(QStringLiteral("sequence_id"), QString(QLatin1String("sequence:") + controlUuid));
-                }
-                entry.insert(QStringLiteral("clip_type"), clipTypeName(clip->clipType()));
-                entry.insert(QStringLiteral("status"), clipStatusName(clip->clipStatus()));
-                entry.insert(QStringLiteral("duration_frames"), qint64(clip->frameDuration()));
-                const QSize frameSize = clip->frameSize();
-                if (frameSize.isValid() && !frameSize.isEmpty()) {
-                    entry.insert(QStringLiteral("width"), frameSize.width());
-                    entry.insert(QStringLiteral("height"), frameSize.height());
-                }
-                const std::pair<int, int> fps = clip->fpsInfo();
-                if (fps.first > 0 && fps.second > 0) {
-                    entry.insert(QStringLiteral("fps"), fpsObject(fps.first, fps.second));
-                }
-                if (clip->hasUrl()) {
-                    entry.insert(QStringLiteral("url"), clip->url());
-                }
-                entry.insert(QStringLiteral("usage_count"), qint64(clip->refCount()));
-                if (clip->rating() > 0) {
-                    entry.insert(QStringLiteral("rating"), qint64(clip->rating()));
-                }
-                if (!clip->tags().isEmpty()) {
-                    entry.insert(QStringLiteral("tags"), clip->tags());
-                }
-                const QPoint zone = clip->zone();
-                if (kind == QLatin1String("subclip")) {
-                    QJsonObject zoneObject;
-                    zoneObject.insert(QStringLiteral("in_frames"), zone.x());
-                    zoneObject.insert(QStringLiteral("out_frames"), zone.y());
-                    entry.insert(QStringLiteral("zone"), zoneObject);
-                }
-            } else if (const std::shared_ptr<ProjectSubClip> subClip = std::dynamic_pointer_cast<ProjectSubClip>(child)) {
-                // Subclips are not ProjectClips and have no control uuid of
-                // their own; identity is parent clip + zone.
-                entry.insert(QStringLiteral("id"), QString(QLatin1String("bin:") + child->clipId()));
-                entry.insert(QStringLiteral("clip_type"), clipTypeName(subClip->clipType()));
-                entry.insert(QStringLiteral("status"), clipStatusName(subClip->clipStatus()));
-                const QPoint zone = subClip->zone();
+// Wire kind of a bin item. SequenceClip shares ClipItem with plain
+// clips, so "sequence" needs the dynamic cast; callers that do not
+// filter on clip-vs-sequence pass resolveSequence=false and pay no
+// RTTI per item. Definitive results are cached in the entry.
+QString binKind(BinEntry &entry, bool resolveSequence)
+{
+    if (!entry.kind.isEmpty()) {
+        return entry.kind;
+    }
+    switch (entry.item->itemType()) {
+    case AbstractProjectItem::FolderItem:
+        entry.kind = QStringLiteral("folder");
+        break;
+    case AbstractProjectItem::ClipItem:
+        if (!resolveSequence) {
+            return QStringLiteral("clip"); // tentative, not cached
+        }
+        entry.kind = std::dynamic_pointer_cast<SequenceClip>(entry.item) ? QStringLiteral("sequence") : QStringLiteral("clip");
+        break;
+    default:
+        entry.kind = QStringLiteral("subclip");
+        break;
+    }
+    return entry.kind;
+}
+
+// Source url for the query filter, fetched only when a query is
+// present and the name already missed.
+QString binUrl(const BinEntry &entry)
+{
+    if (const std::shared_ptr<ProjectClip> clip = std::dynamic_pointer_cast<ProjectClip>(entry.item)) {
+        return clip->hasUrl() ? clip->url() : QString();
+    }
+    if (const std::shared_ptr<ProjectSubClip> subClip = std::dynamic_pointer_cast<ProjectSubClip>(entry.item)) {
+        if (const std::shared_ptr<ProjectClip> master = subClip->getMasterClip(); master && master->hasUrl()) {
+            return master->url();
+        }
+    }
+    return QString();
+}
+
+QJsonObject buildBinEntryJson(BinEntry &binEntry)
+{
+    const QString kind = binKind(binEntry, true);
+    const std::shared_ptr<AbstractProjectItem> &child = binEntry.item;
+    const QString &name = binEntry.name;
+    const QString &path = binEntry.path;
+    const int childCount = child->childCount();
+    QJsonObject entry;
+    entry.insert(QStringLiteral("name"), name);
+    entry.insert(QStringLiteral("path"), path);
+    entry.insert(QStringLiteral("bin_session_id"), child->clipId());
+    const QString description = child->description();
+    if (!description.isEmpty()) {
+        entry.insert(QStringLiteral("description"), description);
+    }
+
+    if (child->itemType() == AbstractProjectItem::FolderItem) {
+
+        // Folders have no persistent uuid; their bin id is the handle.
+        entry.insert(QStringLiteral("id"), QString(QLatin1String("folder:") + child->clipId()));
+        entry.insert(QStringLiteral("child_count"), childCount);
+    } else {
+        const std::shared_ptr<ProjectClip> clip = std::dynamic_pointer_cast<ProjectClip>(child);
+        const bool isSequence = kind == QLatin1String("sequence");
+        if (clip) {
+            const QString controlUuid = normalizeUuidString(clip->getControlUuid());
+            // bin:<uuid> is the persistent identity (kdenlive:control_uuid);
+            // fall back to the session bin id if a clip somehow lacks one.
+            entry.insert(QStringLiteral("id"),
+                         QString(QLatin1String("bin:") + (controlUuid.isEmpty() ? child->clipId() : controlUuid)));
+            if (!controlUuid.isEmpty()) {
+                entry.insert(QStringLiteral("uuid"), controlUuid);
+            }
+            if (isSequence && !controlUuid.isEmpty()) {
+                entry.insert(QStringLiteral("sequence_id"), QString(QLatin1String("sequence:") + controlUuid));
+            }
+            entry.insert(QStringLiteral("clip_type"), clipTypeName(clip->clipType()));
+            entry.insert(QStringLiteral("status"), clipStatusName(clip->clipStatus()));
+            entry.insert(QStringLiteral("duration_frames"), qint64(clip->frameDuration()));
+            const QSize frameSize = clip->frameSize();
+            if (frameSize.isValid() && !frameSize.isEmpty()) {
+                entry.insert(QStringLiteral("width"), frameSize.width());
+                entry.insert(QStringLiteral("height"), frameSize.height());
+            }
+            const std::pair<int, int> fps = clip->fpsInfo();
+            if (fps.first > 0 && fps.second > 0) {
+                entry.insert(QStringLiteral("fps"), fpsObject(fps.first, fps.second));
+            }
+            if (clip->hasUrl()) {
+                entry.insert(QStringLiteral("url"), clip->url());
+            }
+            entry.insert(QStringLiteral("usage_count"), qint64(clip->refCount()));
+            if (clip->rating() > 0) {
+                entry.insert(QStringLiteral("rating"), qint64(clip->rating()));
+            }
+            const QString tags = clip->tags();
+            if (!tags.isEmpty()) {
+                entry.insert(QStringLiteral("tags"), tags);
+            }
+            const QPoint zone = clip->zone();
+            if (kind == QLatin1String("subclip")) {
                 QJsonObject zoneObject;
                 zoneObject.insert(QStringLiteral("in_frames"), zone.x());
                 zoneObject.insert(QStringLiteral("out_frames"), zone.y());
                 entry.insert(QStringLiteral("zone"), zoneObject);
-                entry.insert(QStringLiteral("duration_frames"), qint64(std::max(0, zone.y() - zone.x() + 1)));
-                if (const std::shared_ptr<ProjectClip> master = subClip->getMasterClip()) {
-                    const QString masterUuid = normalizeUuidString(master->getControlUuid());
-                    if (!masterUuid.isEmpty()) {
-                        entry.insert(QStringLiteral("parent_id"), QString(QLatin1String("bin:") + masterUuid));
-                    }
-                    if (master->hasUrl()) {
-                        entry.insert(QStringLiteral("url"), master->url());
-                    }
-                }
-            } else {
-                entry.insert(QStringLiteral("id"), QString(QLatin1String("bin:") + child->clipId()));
             }
-        }
-        entry.insert(QStringLiteral("kind"), kind);
-        out.push_back({entry, kind, parentPath});
-
-        // Recurse into folders and into clips (subclips/subsequences hang
-        // below their parent clip in the tree).
-        if (child->childCount() > 0) {
-            collectBinEntries(child, path, out);
+        } else if (const std::shared_ptr<ProjectSubClip> subClip = std::dynamic_pointer_cast<ProjectSubClip>(child)) {
+            // Subclips are not ProjectClips and have no control uuid of
+            // their own; identity is parent clip + zone.
+            entry.insert(QStringLiteral("id"), QString(QLatin1String("bin:") + child->clipId()));
+            entry.insert(QStringLiteral("clip_type"), clipTypeName(subClip->clipType()));
+            entry.insert(QStringLiteral("status"), clipStatusName(subClip->clipStatus()));
+            const QPoint zone = subClip->zone();
+            QJsonObject zoneObject;
+            zoneObject.insert(QStringLiteral("in_frames"), zone.x());
+            zoneObject.insert(QStringLiteral("out_frames"), zone.y());
+            entry.insert(QStringLiteral("zone"), zoneObject);
+            entry.insert(QStringLiteral("duration_frames"), qint64(std::max(0, zone.y() - zone.x() + 1)));
+            if (const std::shared_ptr<ProjectClip> master = subClip->getMasterClip()) {
+                const QString masterUuid = normalizeUuidString(master->getControlUuid());
+                if (!masterUuid.isEmpty()) {
+                    entry.insert(QStringLiteral("parent_id"), QString(QLatin1String("bin:") + masterUuid));
+                }
+                if (master->hasUrl()) {
+                    entry.insert(QStringLiteral("url"), master->url());
+                }
+            }
+        } else {
+            entry.insert(QStringLiteral("id"), QString(QLatin1String("bin:") + child->clipId()));
         }
     }
+    entry.insert(QStringLiteral("kind"), kind);
+    return entry;
 }
 
 QString encodeCursor(int offset)
@@ -534,7 +645,20 @@ bool decodeCursor(const QString &cursor, int &offset)
         offset = 0;
         return true;
     }
-    const QByteArray decoded = QByteArray::fromBase64(cursor.toLatin1());
+    if (cursor.size() > 32) {
+        return false;
+    }
+    const QByteArray decoded = QByteArray::fromBase64(cursor.toLatin1(), QByteArray::AbortOnBase64DecodingErrors);
+    // Strict digits: fromBase64 without Abort + toInt used to accept
+    // whitespace/sign-padded fabrications.
+    if (decoded.isEmpty() || decoded.size() > 10) {
+        return false;
+    }
+    for (const char c : decoded) {
+        if (c < '0' || c > '9') {
+            return false;
+        }
+    }
     bool ok = false;
     offset = decoded.toInt(&ok);
     return ok && offset >= 0;
@@ -564,61 +688,57 @@ ToolResult binListTool(const QJsonObject &args)
     const QString folderId = stripKindPrefix(args.value(QStringLiteral("folder_id")).toString(), QStringLiteral("folder"));
 
     std::vector<BinEntry> entries;
-    collectBinEntries(root, QString(), entries);
+    bool truncated = false;
+    collectBinEntries(root, QString(), QStringList(), 0, entries, truncated);
 
-    std::vector<BinEntry> filtered;
-    for (const BinEntry &entry : entries) {
-        if (typeFilter != QLatin1String("all") && entry.kind != typeFilter) {
-            continue;
-        }
-        if (!query.isEmpty()) {
-            const QString name = entry.json.value(QStringLiteral("name")).toString();
-            const QString url = entry.json.value(QStringLiteral("url")).toString();
-            if (!name.contains(query, Qt::CaseInsensitive) && !url.contains(query, Qt::CaseInsensitive)) {
-                continue;
-            }
-        }
-        filtered.push_back(entry);
-    }
-
-    // folder_id filter: restrict to the subtree of that folder. Done as a
-    // second pass over the unfiltered list using path prefixes, because bin
-    // session ids of ancestors are not part of each entry.
+    // Resolve folder_id against the UNFILTERED list first (a type/query
+    // filter may hide the folder entry itself, as before).
     if (!folderId.isEmpty()) {
-        QString folderPath;
         bool found = false;
         for (const BinEntry &entry : entries) {
-            if (entry.kind == QLatin1String("folder") && entry.json.value(QStringLiteral("bin_session_id")).toString() == folderId) {
-                folderPath = entry.json.value(QStringLiteral("path")).toString();
+            if (entry.item->itemType() == AbstractProjectItem::FolderItem && entry.sessionId == folderId) {
                 found = true;
                 break;
             }
         }
         if (!found) {
             return ToolResult::error(
-                QStringLiteral("No bin folder with id 'folder:%1' exists. Call bin_list with type \"folder\" to discover folder ids.").arg(folderId));
+                QStringLiteral("No bin folder with id 'folder:%1' exists. Call bin_list with type \"folder\" to discover folder ids.").arg(folderId.left(128)));
         }
-        std::vector<BinEntry> subtree;
-        for (const BinEntry &entry : filtered) {
-            const QString path = entry.json.value(QStringLiteral("path")).toString();
-            if (path == folderPath || path.startsWith(folderPath + QLatin1Char('/'))) {
-                subtree.push_back(entry);
-            }
-        }
-        filtered = std::move(subtree);
     }
 
-    const int total = int(filtered.size());
+    // One filtering pass over light refs; count every match (exact
+    // total) but serialize only [offset, offset+limit). No filtered
+    // intermediate vector (a05).
+    const bool resolveSequence = typeFilter == QLatin1String("clip") || typeFilter == QLatin1String("sequence");
     QJsonArray items;
-    const int end = std::min(offset + limit, total);
-    for (int i = offset; i < end; ++i) {
-        items.append(filtered[size_t(i)].json);
+    int total = 0;
+    for (BinEntry &entry : entries) {
+        if (typeFilter != QLatin1String("all") && binKind(entry, resolveSequence) != typeFilter) {
+            continue;
+        }
+        if (!folderId.isEmpty() && entry.sessionId != folderId && !entry.ancestorFolderIds.contains(folderId)) {
+            continue;
+        }
+        if (!query.isEmpty() && !entry.name.contains(query, Qt::CaseInsensitive) && !binUrl(entry).contains(query, Qt::CaseInsensitive)) {
+            continue;
+        }
+        if (total >= offset && total - offset < limit) {
+            items.append(buildBinEntryJson(entry));
+        }
+        ++total;
     }
+    const int end = std::min(offset, total) + int(items.size());
     QJsonObject result;
     result.insert(QStringLiteral("items"), items);
     result.insert(QStringLiteral("count"), int(items.size()));
     result.insert(QStringLiteral("total"), total);
     result.insert(QStringLiteral("next_cursor"), end < total ? QJsonValue(encodeCursor(end)) : QJsonValue());
+    if (truncated) {
+        result.insert(QStringLiteral("truncated"), true);
+        result.insert(QStringLiteral("truncation_note"),
+                      QStringLiteral("Bin scan stopped at the depth/entry safety cap; narrow the listing with folder_id, type or query."));
+    }
     return ToolResult::ok(result);
 }
 
@@ -663,7 +783,10 @@ void registerProjectReadTools(ToolRegistry &registry)
                           enumProp(QStringLiteral("What to do: \"list\" (default) or \"get\"."),
                                    {QStringLiteral("list"), QStringLiteral("get")}));
         properties.insert(QStringLiteral("id"),
-                          stringProp(QStringLiteral("Sequence id for action \"get\", e.g. \"sequence:<uuid>\" as returned by action \"list\" (bare uuid also accepted).")));
+                          stringProp(QStringLiteral("Sequence id for action \"get\", e.g. \"sequence:<uuid>\" as returned by action \"list\" (bare uuid also accepted)."), 256));
+        properties.insert(QStringLiteral("limit"), intProp(QStringLiteral("Maximum sequences to return for action \"list\" (default 1000, max 1000)."), 1, 1000));
+        properties.insert(QStringLiteral("cursor"),
+                          stringProp(QStringLiteral("Opaque pagination cursor for action \"list\": pass \"next_cursor\" from the previous response unchanged."), 64));
         def.inputSchema = objectSchema(properties);
         def.annotations = readOnlyAnnotations();
         def.handler = [](const QJsonObject &args) { return sequencesTool(args); };
@@ -681,14 +804,14 @@ void registerProjectReadTools(ToolRegistry &registry)
         QJsonObject properties;
         properties.insert(QStringLiteral("limit"), intProp(QStringLiteral("Maximum items to return (default 100, max 500)."), 1, 500));
         properties.insert(QStringLiteral("cursor"),
-                          stringProp(QStringLiteral("Opaque pagination cursor: pass \"next_cursor\" from the previous response unchanged. Omit for the first page.")));
+                          stringProp(QStringLiteral("Opaque pagination cursor: pass \"next_cursor\" from the previous response unchanged. Omit for the first page."), 64));
         properties.insert(QStringLiteral("type"),
                           enumProp(QStringLiteral("Only return this kind of item (default \"all\")."),
                                    {QStringLiteral("all"), QStringLiteral("folder"), QStringLiteral("clip"), QStringLiteral("subclip"),
                                     QStringLiteral("sequence")}));
-        properties.insert(QStringLiteral("query"), stringProp(QStringLiteral("Case-insensitive substring matched against item name and source url.")));
+        properties.insert(QStringLiteral("query"), stringProp(QStringLiteral("Case-insensitive substring matched against item name and source url."), 512));
         properties.insert(QStringLiteral("folder_id"),
-                          stringProp(QStringLiteral("Restrict to the subtree of this folder, e.g. \"folder:<id>\" as returned by bin_list type \"folder\".")));
+                          stringProp(QStringLiteral("Restrict to the subtree of this folder, e.g. \"folder:<id>\" as returned by bin_list type \"folder\"."), 256));
         def.inputSchema = objectSchema(properties);
         def.annotations = readOnlyAnnotations();
         def.handler = [](const QJsonObject &args) { return binListTool(args); };

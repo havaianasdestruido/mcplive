@@ -7,8 +7,14 @@
 
 #include "core.h"
 #include "doc/docundostack.hpp"
+#include "mcp/agenticgate.h"
+#include "mcp/agenticevents.h"
+#include "mcp/agenticundo.h"
 #include "mcp/ids.h"
 #include "mcp/permissions.h"
+#include "undohelper.hpp"
+
+#include <cmath>
 
 #include <QJsonValue>
 
@@ -29,6 +35,54 @@ struct DepthGuard {
     ~DepthGuard() { --mutationDepth(); }
 };
 
+// Dry-ness of the outermost mutation, inherited by nested calls: a
+// nested call inside a dry run must never execute for real just
+// because its own args omit dry_run (and vice versa it may stay dry
+// inside a real mutation only when it asks to).
+bool &outerDryRun()
+{
+    static bool dry = false;
+    return dry;
+}
+
+struct DryRunGuard {
+    explicit DryRunGuard(bool dry) { outerDryRun() = dry; setIdMintingSuppressed(dry); }
+    ~DryRunGuard() { setIdMintingSuppressed(false); outerDryRun() = false; }
+};
+
+// The app is built with -fno-exceptions (KDE default), so there is no
+// try/catch safety net here: fn must report failure via ToolResult,
+// and a fatal error inside fn takes the process down like anywhere
+// else in the app. Keep this indirection so call sites stay uniform.
+ToolResult callFn(const QString &name, const std::function<ToolResult(bool)> &fn, bool dryRun)
+{
+    Q_UNUSED(name)
+    return fn(dryRun);
+}
+
+// One subscriber notification per mutation, however many undo pushes
+// (and id mints) it makes: revision counting is unchanged, delivery
+// is coalesced to the final revision (ids.h beginRevisionBatch).
+// RAII so the rollback undo below is inside the batch too and an
+// early return cannot leak the batch depth.
+// Elicitation consent is per-call state in a thread_local. Save and
+// restore it around every mutation: a nested dispatch (second client
+// pumped during elicitation / bin_import) must neither inherit the
+// outer call's consent nor leave its own behind for the outer call's
+// inner destructive gates, and a finished call must not leave a stale
+// "confirmed" for the next tool that checks the flag before entering
+// runMutation().
+struct ElicitationFlagGuard {
+    bool previous = elicitationConfirmedForCurrentCall();
+    ElicitationFlagGuard() { setElicitationConfirmedForCurrentCall(false); }
+    ~ElicitationFlagGuard() { setElicitationConfirmedForCurrentCall(previous); }
+};
+
+struct RevisionBatchGuard {
+    RevisionBatchGuard() { beginRevisionBatch(); }
+    ~RevisionBatchGuard() { endRevisionBatch(); }
+};
+
 QString &appModeStorage()
 {
     static QString mode = QStringLiteral("headless");
@@ -45,6 +99,23 @@ int &clientCountStorage()
 // (ids.h checkExpectedRevision has the same semantics; doing it here
 // lets the structured result carry code:"revision_conflict" so clients
 // can branch on it without parsing the message.)
+// dry_run must be a real boolean: toBool() maps "true"/1/null to
+// false, which would execute a mutation the caller believed was a
+// preview (e.g. effect_edit remove dry_run:"true").
+bool parseDryRun(const QJsonObject &args, bool &dryRun, ToolResult &error)
+{
+    dryRun = false;
+    if (!args.contains(QStringLiteral("dry_run"))) {
+        return true;
+    }
+    if (!args.value(QStringLiteral("dry_run")).isBool()) {
+        error = ToolResult::error(QStringLiteral("dry_run must be a boolean (true previews without applying, false applies); nothing was mutated."));
+        return false;
+    }
+    dryRun = args.value(QStringLiteral("dry_run")).toBool();
+    return true;
+}
+
 bool checkRevisionGate(const QJsonObject &args, ToolResult &error)
 {
     if (!args.contains(QStringLiteral("expected_revision"))) {
@@ -52,7 +123,10 @@ bool checkRevisionGate(const QJsonObject &args, ToolResult &error)
     }
     const QJsonValue expected = args.value(QStringLiteral("expected_revision"));
     const quint64 current = currentRevision();
-    if (expected.isDouble() && expected.toDouble() >= 0 && quint64(expected.toDouble()) == current) {
+    // Exact integer equality without a truncating/UB cast (sec-b4):
+    // 5.9 must not pass as revision 5, and 1e30 must not be cast to
+    // quint64 (out-of-range floating-to-integer conversion is UB).
+    if (expected.isDouble() && expected.toDouble() == static_cast<double>(current)) {
         return true;
     }
     QJsonObject detail;
@@ -64,7 +138,7 @@ bool checkRevisionGate(const QJsonObject &args, ToolResult &error)
         QStringLiteral("revision_conflict: the project changed since you read it (expected revision %1, current "
                        "revision is %2). Nothing was mutated. Re-read the timeline/project, then retry with "
                        "expected_revision %2 or omit it.")
-            .arg(expected.isDouble() ? QString::number(quint64(expected.toDouble())) : QStringLiteral("?"))
+            .arg(expected.isDouble() ? QString::number(expected.toDouble(), 'g', 17) : QStringLiteral("?"))
             .arg(current),
         detail);
     return false;
@@ -106,21 +180,36 @@ ToolResult runMutation(const QString &name, const QJsonObject &args, const std::
         return busyError(name);
     }
     DepthGuard guard;
+    ElicitationFlagGuard elicitationGuard;
 
     ToolResult error;
-    setElicitationConfirmedForCurrentCall(false);
-    if (!checkPermission(name, args, error)) {
+    bool dryRun = false;
+    if (!parseDryRun(args, dryRun, error)) {
         auditLog(name, args, false);
         return error;
     }
+    // Human pause gate first (Phase 19): a paused agent must not burn
+    // a single-use confirm_token or be judged against a revision that
+    // will be stale by resume time. dry_run is exempt inside the gate.
+    if (!AgenticGate::instance().checkMutation(name, args, error)) {
+        auditLog(name, args, false);
+        return error;
+    }
+    // Revision before permission (sec-b4): a stale call must not burn
+    // a single-use confirm_token, mint one, or prompt the user via
+    // elicitation for an operation that will be refused anyway.
     if (!checkRevisionGate(args, error)) {
         auditLog(name, args, false);
         return error;
     }
+    if (!checkPermission(name, args, error)) {
+        auditLog(name, args, false);
+        return error;
+    }
 
-    const bool dryRun = args.value(QStringLiteral("dry_run")).toBool(false);
+    DryRunGuard dryGuard(dryRun);
     if (dryRun) {
-        ToolResult result = fn(true);
+        ToolResult result = callFn(name, fn, true);
         stamp(result, true);
         auditLog(name, args, !result.isError);
         return result;
@@ -130,32 +219,82 @@ ToolResult runMutation(const QString &name, const QJsonObject &args, const std::
     if (!stack) {
         // No document yet (project new/open): nothing to macro or roll
         // back with; fn must clean up after itself on error.
-        ToolResult result = fn(false);
+        RevisionBatchGuard batch;
+        const int undoBefore = AgenticUndoRegistry::instance().beginAgentStep();
+        ToolResult result = callFn(name, fn, false);
+        if (result.isError) {
+            AgenticUndoRegistry::instance().cancelAgentStep();
+        } else {
+            AgenticStepEvent step;
+            step.toolName = name;
+            step.label = name;
+            step.revisionAfter = currentRevision();
+            result.structured.insert(QStringLiteral("agent_step_id"),
+                                     AgenticUndoRegistry::instance().endAgentStep(step, undoBefore));
+            publishAgentEvent(name, args.value(QStringLiteral("action")).toString(QStringLiteral("mutation")), name, {}, -1,
+                              currentRevision());
+        }
         stamp(result, false);
         auditLog(name, args, !result.isError);
         return result;
     }
 
     const int indexBefore = stack->index();
+    // Batch spans fn, endMacro and the possible rollback undo: all of
+    // it is one logical change, subscribers hear about it once.
+    RevisionBatchGuard batch;
+    const int undoBefore = AgenticUndoRegistry::instance().beginAgentStep();
     stack->beginMacro(name);
-    ToolResult result = fn(false);
+    ToolResult result = callFn(name, fn, false);
     stack->endMacro();
 
     if (result.isError) {
         // Roll the whole macro back as one step. An empty macro (fn
         // failed before pushing anything) leaves no command behind, so
         // only undo when the stack actually grew past the start index.
+        // Nothing pushed means nothing to roll back (validation
+        // failed first): that is a clean rollback, not a failure.
+        // rolled_back=false is reserved for the stack not returning
+        // to its start index.
         bool rolledBack = false;
         if (stack->index() > indexBefore) {
             stack->undo();
             rolledBack = stack->index() == indexBefore;
+            if (rolledBack && stack->canRedo()) {
+                // QUndoStack has no drop-redo API: without this, a
+                // later history redo (GUI or MCP) resurrects the
+                // failed, half-applied macro. Pushing a no-op
+                // truncates the redo branch; undoing it leaves only
+                // the harmless no-op redoable.
+                stack->push(new FunctionalUndoCommand([]() { return true; }, []() { return true; },
+                                                      QStringLiteral("Rolled back failed mutation")));
+                stack->undo();
+            }
         }
+        rolledBack = stack->index() == indexBefore;
+        AgenticUndoRegistry::instance().cancelAgentStep();
         result.structured.insert(QStringLiteral("rolled_back"), rolledBack);
+        if (stack->index() != indexBefore) {
+            // fn moved the stack backwards (undid prior work) or the
+            // rollback undo did not land: say so instead of letting
+            // callers trust "rolled back" prose in the error text.
+            result.structured.insert(QStringLiteral("rollback_incomplete"), true);
+        }
         stamp(result, false);
         auditLog(name, args, false);
         return result;
     }
 
+    {
+        AgenticStepEvent step;
+        step.toolName = name;
+        step.label = name;
+        step.revisionAfter = currentRevision();
+        result.structured.insert(QStringLiteral("agent_step_id"),
+                                 AgenticUndoRegistry::instance().endAgentStep(step, undoBefore));
+        publishAgentEvent(name, args.value(QStringLiteral("action")).toString(QStringLiteral("mutation")), name, {}, -1,
+                          currentRevision());
+    }
     stamp(result, false);
     auditLog(name, args, true);
     return result;
@@ -167,7 +306,12 @@ ToolResult runMutationNested(const QString &name, const QJsonObject &args, const
     if (mutationDepth() == 0) {
         return runMutation(name, args, fn); // no outer macro: full gates
     }
-    return fn(args.value(QStringLiteral("dry_run")).toBool(false));
+    bool dryRun = false;
+    ToolResult error;
+    if (!parseDryRun(args, dryRun, error)) {
+        return error;
+    }
+    return callFn(name, fn, outerDryRun() || dryRun);
 }
 
 ToolResult runUndoStep(const QString &action, const QJsonObject &args)
@@ -181,12 +325,22 @@ ToolResult runUndoStep(const QString &action, const QJsonObject &args)
     // Same gates as runMutation, but no macro: undo/redo move the stack
     // index and must not be grouped into a new command.
     DepthGuard guard;
+    ElicitationFlagGuard elicitationGuard;
     ToolResult error;
-    if (!checkPermission(QStringLiteral("history"), args, error)) {
+    bool dryRun = false;
+    if (!parseDryRun(args, dryRun, error)) {
+        auditLog(name, args, false);
+        return error;
+    }
+    if (!AgenticGate::instance().checkMutation(name, args, error)) {
         auditLog(name, args, false);
         return error;
     }
     if (!checkRevisionGate(args, error)) {
+        auditLog(name, args, false);
+        return error;
+    }
+    if (!checkPermission(QStringLiteral("history"), args, error)) {
         auditLog(name, args, false);
         return error;
     }
@@ -204,7 +358,6 @@ ToolResult runUndoStep(const QString &action, const QJsonObject &args)
         return ToolResult::error(QStringLiteral("Nothing to redo."));
     }
     const QString label = isUndo ? stack->undoText() : stack->redoText();
-    const bool dryRun = args.value(QStringLiteral("dry_run")).toBool(false);
     if (!dryRun) {
         if (isUndo) {
             stack->undo();
@@ -218,6 +371,9 @@ ToolResult runUndoStep(const QString &action, const QJsonObject &args)
     out.insert(QStringLiteral("canUndo"), stack->canUndo());
     out.insert(QStringLiteral("canRedo"), stack->canRedo());
     ToolResult result = ToolResult::ok(out);
+    if (!dryRun) {
+        publishAgentEvent(QStringLiteral("history"), action, name + QStringLiteral(": ") + label, {}, -1, currentRevision());
+    }
     stamp(result, dryRun);
     auditLog(name, args, true);
     return result;
@@ -262,6 +418,7 @@ QJsonObject appStatusFields()
     fields.insert(QStringLiteral("clients"), connectedClients());
     fields.insert(QStringLiteral("revision"), static_cast<double>(currentRevision()));
     fields.insert(QStringLiteral("mutation_in_progress"), mutationInProgress());
+    fields.insert(QStringLiteral("agentic"), AgenticGate::instance().status().toJson());
     return fields;
 }
 
