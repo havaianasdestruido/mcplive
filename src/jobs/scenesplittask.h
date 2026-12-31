@@ -30,7 +30,7 @@ private:
     bool m_rangeMarkers;
     bool m_subClips;
     int m_minInterval;
-    QProcess *m_jobProcess;
+    QProcess *m_jobProcess{nullptr};
     QString m_errorMessage;
     QString m_logDetails;
     QList<double> m_results;

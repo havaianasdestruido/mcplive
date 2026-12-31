@@ -9,6 +9,8 @@
 
 #include <KColorScheme>
 
+#include <utility>
+
 DocumentCheckerTreeModel::DocumentCheckerTreeModel(QObject *parent)
     : AbstractTreeModel{parent}
     , m_resourceItems()
@@ -58,10 +60,42 @@ void DocumentCheckerTreeModel::removeItem(const QModelIndex &ix)
     Q_EMIT dataChanged(index(ix.row(), 0), index(ix.row(), columnCount() - 1));
 }
 
+namespace {
+// Exact-name index lookup is only equivalent to the recursive search
+// when the name has no glob characters (the recursive search passes
+// it as a QDir name filter).
+bool hasGlobChars(const QString &fileName)
+{
+    return fileName.contains(QLatin1Char('*')) || fileName.contains(QLatin1Char('?')) || fileName.contains(QLatin1Char('['));
+}
+} // namespace
+
 void DocumentCheckerTreeModel::slotSearchRecursively(const QString &newpath)
 {
     QDir searchDir(newpath);
     QMap<QModelIndex, QString> fixedMap;
+    // One walk of the search tree for every missing item, instead of a
+    // full recursive walk (and re-hash of size-matching files) per
+    // item. Built lazily on the first item that can use it, so a
+    // search with nothing indexable does not walk at all. Slideshows
+    // and lumas keep their dedicated recursive searches.
+    // With a single item to resolve, the recursive search can stop at
+    // the first match and beats building a whole-tree index.
+    int resolvable = 0;
+    for (const auto &item : std::as_const(m_resourceItems)) {
+        if (item.status == DocumentChecker::MissingStatus::Missing || item.status == DocumentChecker::MissingStatus::MissingButProxy) {
+            ++resolvable;
+        }
+    }
+    const bool useIndex = resolvable > 1;
+    DocumentChecker::SearchIndex index;
+    bool indexBuilt = false;
+    auto ensureIndex = [&]() {
+        if (!indexBuilt) {
+            index = DocumentChecker::buildSearchIndex(searchDir);
+            indexBuilt = true;
+        }
+    };
     QMapIterator<int, DocumentChecker::DocumentResource> i(m_resourceItems);
     int counter = 1;
     while (i.hasNext()) {
@@ -77,20 +111,39 @@ void DocumentCheckerTreeModel::slotSearchRecursively(const QString &newpath)
             if (type == ClipType::SlideShow) {
                 // Slideshows cannot be found with hash / size
                 newPath = DocumentChecker::searchDirRecursively(searchDir, i.value().hash, i.value().originalFilePath);
-            } else {
+            } else if (!useIndex) {
                 newPath = DocumentChecker::searchFileRecursively(searchDir, i.value().fileSize, i.value().hash, i.value().originalFilePath);
-            }
-            if (newPath.isEmpty()) {
-                newPath = DocumentChecker::searchPathRecursively(searchDir, QUrl::fromLocalFile(i.value().originalFilePath).fileName(), type);
+                if (newPath.isEmpty()) {
+                    newPath = DocumentChecker::searchPathRecursively(searchDir, QUrl::fromLocalFile(i.value().originalFilePath).fileName(), type);
+                }
+            } else if (i.value().fileSize.isEmpty() && i.value().hash.isEmpty()) {
+                const QString fileName = QUrl::fromLocalFile(i.value().originalFilePath).fileName();
+                if (hasGlobChars(fileName)) {
+                    newPath = DocumentChecker::searchPathRecursively(searchDir, fileName, type);
+                } else {
+                    ensureIndex();
+                    newPath = DocumentChecker::searchNameInIndex(index, fileName);
+                }
+            } else {
+                ensureIndex();
+                newPath = DocumentChecker::searchFileInIndex(index, i.value().fileSize, i.value().hash);
+                if (newPath.isEmpty()) {
+                    const QString fileName = QUrl::fromLocalFile(i.value().originalFilePath).fileName();
+                    newPath = hasGlobChars(fileName) ? DocumentChecker::searchPathRecursively(searchDir, fileName, type)
+                                                     : DocumentChecker::searchNameInIndex(index, fileName);
+                }
             }
         } else if (i.value().type == DocumentChecker::MissingType::Luma) {
             newPath = DocumentChecker::searchLuma(searchDir, i.value().originalFilePath);
 
-        } else if (i.value().type == DocumentChecker::MissingType::AssetFile) {
-            newPath = DocumentChecker::searchPathRecursively(searchDir, QFileInfo(i.value().originalFilePath).fileName());
-
-        } else if (i.value().type == DocumentChecker::MissingType::TitleImage) {
-            newPath = DocumentChecker::searchPathRecursively(searchDir, QFileInfo(i.value().originalFilePath).fileName());
+        } else if (i.value().type == DocumentChecker::MissingType::AssetFile || i.value().type == DocumentChecker::MissingType::TitleImage) {
+            const QString fileName = QFileInfo(i.value().originalFilePath).fileName();
+            if (!useIndex || hasGlobChars(fileName)) {
+                newPath = DocumentChecker::searchPathRecursively(searchDir, fileName);
+            } else {
+                ensureIndex();
+                newPath = DocumentChecker::searchNameInIndex(index, fileName);
+            }
         }
         if (!newPath.isEmpty()) {
             fixedMap.insert(getIndexFromId(i.key()), newPath);
@@ -109,6 +162,15 @@ void DocumentCheckerTreeModel::slotSearchProxyRecursively(const QString &newpath
 {
     QDir searchDir(newpath);
     QMap<QModelIndex, QString> fixedMap;
+    int resolvable = 0;
+    for (const auto &item : std::as_const(m_resourceItems)) {
+        if (item.status == DocumentChecker::MissingStatus::Missing && item.type == DocumentChecker::MissingType::Proxy) {
+            ++resolvable;
+        }
+    }
+    const bool useIndex = resolvable > 1;
+    DocumentChecker::SearchIndex index;
+    bool indexBuilt = false;
     QMapIterator<int, DocumentChecker::DocumentResource> i(m_resourceItems);
     int counter = 1;
     while (i.hasNext()) {
@@ -120,7 +182,16 @@ void DocumentCheckerTreeModel::slotSearchProxyRecursively(const QString &newpath
         }
         QString newPath;
         if (i.value().type == DocumentChecker::MissingType::Proxy) {
-            newPath = DocumentChecker::searchPathRecursively(searchDir, QUrl::fromLocalFile(i.value().originalFilePath).fileName());
+            const QString fileName = QUrl::fromLocalFile(i.value().originalFilePath).fileName();
+            if (!useIndex || hasGlobChars(fileName)) {
+                newPath = DocumentChecker::searchPathRecursively(searchDir, fileName);
+            } else {
+                if (!indexBuilt) {
+                    index = DocumentChecker::buildSearchIndex(searchDir);
+                    indexBuilt = true;
+                }
+                newPath = DocumentChecker::searchNameInIndex(index, fileName);
+            }
         }
         if (!newPath.isEmpty()) {
             fixedMap.insert(getIndexFromId(i.key()), newPath);

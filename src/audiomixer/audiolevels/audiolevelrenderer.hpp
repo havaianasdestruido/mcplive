@@ -71,31 +71,43 @@ class AudioLevelRenderer : public QObject
     Q_OBJECT
 
 public:
+    // References into the owning widget: this is built on every paint, so it must
+    // not copy the level vectors, palette or layout state. The widget outlives
+    // every draw call that receives a RenderData.
     struct RenderData
     {
-        QVector<double> valueDecibels;
-        QVector<double> peakDecibels;
-        QVector<int> valuePrimaryAxisPositions;
-        QVector<int> peakPrimaryAxisPositions;
+        const QVector<double> &valueDecibels;
+        const QVector<double> &peakDecibels;
+        const QVector<int> &valuePrimaryAxisPositions;
+        const QVector<int> &peakPrimaryAxisPositions;
         int audioChannels = 0;
         Qt::Orientation orientation = Qt::Vertical;
         int maxDb = 0;
         bool isEnabled = true;
-        QPalette palette;
-        QFont font;
-        QFontMetrics fontMetrics = QFontMetrics(QFont());
+        const QPalette &palette;
+        const QFont &font;
+        QFontMetrics fontMetrics;
         int primaryAxisLength = 0;
         int secondaryAxisLength = 0;
 
         // Layout state - replaces multiple individual parameters
-        AudioLevelLayoutState layoutState;
+        const AudioLevelLayoutState &layoutState;
 
         // Clipping indicator support
         bool showClippingIndicator = false;
-        QVector<bool> clippingStates;
+        const QVector<bool> &clippingStates;
 
-        RenderData(const AudioLevelLayoutState::Config &layoutConfig)
-            : layoutState(layoutConfig)
+        RenderData(const AudioLevelLayoutState &layout, const QVector<double> &values, const QVector<double> &peaks, const QVector<int> &valuePositions,
+                   const QVector<int> &peakPositions, const QVector<bool> &clipping, const QPalette &pal, const QFont &fnt, const QFontMetrics &metrics)
+            : valueDecibels(values)
+            , peakDecibels(peaks)
+            , valuePrimaryAxisPositions(valuePositions)
+            , peakPrimaryAxisPositions(peakPositions)
+            , palette(pal)
+            , font(fnt)
+            , fontMetrics(metrics)
+            , layoutState(layout)
+            , clippingStates(clipping)
         {
         }
     };
@@ -116,13 +128,37 @@ public:
     static int calculatePrimaryAxisLength(const QSize &widgetSize, Qt::Orientation orientation, bool drawBlockLines);
 
 private:
+    // Peak indicator colors resolved once per paint instead of per channel
+    struct PeakColors
+    {
+        QColor low;
+        QColor mid;
+        QColor high;
+    };
+    static PeakColors makePeakColors(const RenderData &data);
+    static QColor peakColorFor(const PeakColors &colors, double peakDecibels);
+
     // Drawing helper methods
     void drawChannelBorders(QPainter &painter, const RenderData &data, bool fillBackground) const;
     void drawDbScale(QPainter &painter, const RenderData &data) const;
     void drawBlockLines(QPainter &painter, const RenderData &data);
-    void drawChannelPeakIndicator(QPainter &painter, const RenderData &data, int channelIndex) const;
-    void drawChannelLevelsSolid(QPainter &painter, const RenderData &data) const;
-    void drawChannelLevelsGradient(QPainter &painter, const RenderData &data) const;
+    void drawChannelPeakIndicator(QPainter &painter, const RenderData &data, int channelIndex, const QColor &peakColor, bool blockLines) const;
+    void drawChannelLevelsSolid(QPainter &painter, const RenderData &data, const PeakColors &peakColors, bool blockLines) const;
+    void drawChannelLevelsGradient(QPainter &painter, const RenderData &data, const PeakColors &peakColors, bool blockLines) const;
+
+    // Reused batch buffer for block lines (one drawLines call per paint)
+    QVector<QLineF> m_blockLineBuffer;
+
+    // Clipping indicator colors: resolving them builds a KColorScheme, which is
+    // far too expensive to redo on every paint. Keyed on the palette colors the
+    // result actually depends on.
+    bool m_clippingColorsValid = false;
+    bool m_clippingColorsEnabled = false;
+    QPalette::ColorGroup m_clippingColorsGroup = QPalette::Active;
+    QColor m_clippingKeyWindow;
+    QColor m_clippingKeyWindowText;
+    QColor m_clippingBorderColor;
+    QColor m_clippingNeutralColor;
 
     // Helper functions for snapping to block lines
     static int snapDown(int value);

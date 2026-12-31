@@ -20,6 +20,53 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 
 #include <KLocalizedString>
 
+namespace {
+// A proxy file that exists and is non-empty is not necessarily usable: a
+// truncated/garbage cache file was previously reused and installed as the
+// timeline producer, after which melt renders black+silent with exit 0.
+// Decode a single video frame with ffmpeg (already a ProxyTask dependency)
+// before trusting the file. Image proxies are checked by QImageReader.
+bool isUsableProxyFile(const QString &dest, bool isImage, bool hasVideo)
+{
+    if (QFileInfo(dest).size() == 0) {
+        return false;
+    }
+    if (isImage) {
+        QImageReader reader(dest);
+        return reader.canRead();
+    }
+    const QString ffmpeg = KdenliveSettings::ffmpegpath();
+    if (!QFileInfo(ffmpeg).isFile()) {
+        return true; // cannot validate; keep previous size-only behaviour
+    }
+    QProcess probe;
+    probe.start(ffmpeg,
+                {QStringLiteral("-hide_banner"), QStringLiteral("-v"), QStringLiteral("error"), QStringLiteral("-protocol_whitelist"),
+                 QStringLiteral("file,pipe"), QStringLiteral("-i"), dest, QStringLiteral("-map"),
+                 hasVideo ? QStringLiteral("0:v:0") : QStringLiteral("0:a:0"), QStringLiteral("-frames:v"), QStringLiteral("1"),
+                 QStringLiteral("-frames:a"), QStringLiteral("1"), QStringLiteral("-f"), QStringLiteral("null"), QStringLiteral("-")},
+                QIODevice::ReadOnly);
+    if (!probe.waitForFinished(30000)) {
+        probe.kill();
+        return false;
+    }
+    return probe.exitStatus() == QProcess::NormalExit && probe.exitCode() == 0;
+}
+
+// proxyresize is a free-form document property: odd values break x264-family
+// profiles (width not divisible by 2) and values above the source width
+// upscale small clips into proxies larger than the original.
+int clampedProxyWidth(int requested, int sourceWidth)
+{
+    int width = requested > 0 ? requested : 640;
+    if (sourceWidth > 0) {
+        width = qMin(width, sourceWidth);
+    }
+    width -= width % 2;
+    return qMax(width, 16);
+}
+} // namespace
+
 ProxyTask::ProxyTask(const ObjectId &owner, QObject *object)
     : AbstractTask(owner, AbstractTask::PROXYJOB, object)
     , m_jobDuration(0)
@@ -55,12 +102,19 @@ void ProxyTask::run()
     }
     const QString dest = binClip->getProducerProperty(QStringLiteral("kdenlive:proxy"));
     QFileInfo fInfo(dest);
-    if (binClip->getProducerIntProperty(QStringLiteral("_overwriteproxy")) == 0 && fInfo.exists() && fInfo.size() > 0) {
-        // Proxy clip already created
+    const bool isImageClip = binClip->clipType() == ClipType::Image;
+    if (binClip->getProducerIntProperty(QStringLiteral("_overwriteproxy")) == 0 && fInfo.exists() && fInfo.size() > 0 &&
+        isUsableProxyFile(dest, isImageClip, binClip->hasVideo())) {
+        // Proxy clip already created and decodable
         m_progress = 100;
         QMetaObject::invokeMethod(m_object, "updateJobProgress");
         QMetaObject::invokeMethod(binClip.get(), "updateProxyProducer", Qt::QueuedConnection, Q_ARG(QString, dest));
         return;
+    }
+    if (fInfo.exists() && fInfo.size() > 0 && binClip->getProducerIntProperty(QStringLiteral("_overwriteproxy")) == 0) {
+        // Existing proxy is corrupt/undecodable: drop it and regenerate below
+        // instead of installing it as the timeline producer.
+        QFile::remove(dest);
     }
 
     ClipType::ProducerType type = binClip->clipType();
@@ -120,7 +174,8 @@ void ProxyTask::run()
                 }
             }
         }
-        int proxyResize = pCore->currentDoc()->getDocumentProperty(QStringLiteral("proxyresize")).toInt();
+        int proxyResize = clampedProxyWidth(pCore->currentDoc()->getDocumentProperty(QStringLiteral("proxyresize")).toInt(),
+                                            binClip->getProducerProperty(QStringLiteral("meta.media.width")).toInt());
         parameter.replace(QStringLiteral("%width"), QString::number(proxyResize));
         if (parameter.contains(QLatin1String("-i "))) {
             // Remove the source input if any
@@ -199,21 +254,50 @@ void ProxyTask::run()
 
         m_jobProcess = new QProcess();
         QObject::connect(this, &ProxyTask::jobCanceled, m_jobProcess, &QProcess::kill, Qt::DirectConnection);
-        QObject::connect(m_jobProcess, &QProcess::readyReadStandardError, this, &ProxyTask::processLogInfo);
+        QObject::connect(m_jobProcess, &QProcess::readyReadStandardError, this, &ProxyTask::processLogInfo, Qt::DirectConnection);
         m_jobProcess->start(KdenliveSettings::meltpath(), mltParameters);
         AbstractTask::setPreferredPriority(m_jobProcess->processId());
         m_jobProcess->waitForFinished(-1);
-        result = m_jobProcess->exitStatus() == QProcess::NormalExit;
+        // Was NormalExit only: melt exiting nonzero with a partial,
+        // non-empty dest was reported as success and the corrupt proxy
+        // installed via updateProxyProducer(). Match the ffmpeg branch.
+        result = m_jobProcess->exitStatus() == QProcess::NormalExit && m_jobProcess->exitCode() == 0;
         if (!result && !m_isCanceled) {
-            m_logDetails.append(QString::fromUtf8(m_jobProcess->readAllStandardError()));
+            AbstractTask::appendJobLogTail(m_logDetails, QString::fromUtf8(m_jobProcess->readAllStandardError()));
         }
-        m_jobProcess->deleteLater();
+        QObject::disconnect(m_jobProcess, nullptr, this, nullptr);
+        delete m_jobProcess;
+        m_jobProcess = nullptr;
         delete playlist;
     } else if (type == ClipType::Image) {
         m_isFfmpegJob = false;
         // Image proxy
         QImageReader imgReader(source);
         imgReader.setAutoTransform(!disable_exif);
+        imgReader.setAllocationLimit(256); // MB; decompression-bomb guard
+        // Ask the decoder for the proxy size up front instead of decoding a
+        // possibly gigantic image in full only to scale it down. Plugins
+        // that cannot scale while decoding simply ignore this.
+        const QSize sourceSize = imgReader.size();
+        const int proxySize = KdenliveSettings::proxyimagesize();
+        if (proxySize > 0 && sourceSize.isValid() && qMax(sourceSize.width(), sourceSize.height()) > proxySize &&
+            imgReader.supportsOption(QImageIOHandler::ScaledSize)) {
+            // Dimensions are pre-transform; swap for 90/270-degree
+            // EXIF rotation (only when auto-transform will apply it)
+            // so the scaled decode target matches the oriented image
+            // (a14). The exact scale below still runs on the result.
+            const auto transformation = imgReader.transformation();
+            const bool rotated = imgReader.autoTransform() &&
+                                 (transformation == QImageIOHandler::TransformationRotate90 ||
+                                  transformation == QImageIOHandler::TransformationRotate270 ||
+                                  transformation == QImageIOHandler::TransformationMirrorAndRotate90 ||
+                                  // Qt has no MirrorAndRotate270; FlipAndRotate90
+                                  // is the remaining dimension-swapping transform.
+                                  transformation == QImageIOHandler::TransformationFlipAndRotate90);
+            const QSize orientedSize = rotated ? sourceSize.transposed() : sourceSize;
+            const QSize targetSize = orientedSize.scaled(proxySize, proxySize, Qt::KeepAspectRatio);
+            imgReader.setScaledSize(rotated ? targetSize.transposed() : targetSize);
+        }
         QImage i = imgReader.read();
         if (i.isNull()) {
             result = false;
@@ -225,16 +309,16 @@ void ProxyTask::run()
         }
 
         QImage proxy;
-        // Images are scaled to predefined size.
-        int maxSize = qMax(i.width(), i.height());
-        if (KdenliveSettings::proxyimagesize() < maxSize) {
-            if (i.width() > i.height()) {
-                proxy = i.scaledToWidth(KdenliveSettings::proxyimagesize());
+        // Images are scaled to predefined size. Decide from the source
+        // size: the decoded image may already be at proxy size.
+        const int maxSize = sourceSize.isValid() ? qMax(sourceSize.width(), sourceSize.height()) : qMax(i.width(), i.height());
+        if (proxySize > 0 && proxySize < maxSize) {
+            if (qMax(i.width(), i.height()) > proxySize) {
+                proxy = i.width() > i.height() ? i.scaledToWidth(proxySize) : i.scaledToHeight(proxySize);
             } else {
-                proxy = i.scaledToHeight(KdenliveSettings::proxyimagesize());
+                proxy = i;
             }
-            proxy.save(dest);
-            result = true;
+            result = !proxy.isNull() && proxy.save(dest);
         } else {
             // Image is too small to be proxied
             m_logDetails = i18n("Image too small to be proxied.");
@@ -307,7 +391,8 @@ void ProxyTask::run()
                     }
                 }
             }
-            int proxyResize = pCore->currentDoc()->getDocumentProperty(QStringLiteral("proxyresize")).toInt();
+            int proxyResize = clampedProxyWidth(pCore->currentDoc()->getDocumentProperty(QStringLiteral("proxyresize")).toInt(),
+                                            binClip->getProducerProperty(QStringLiteral("meta.media.width")).toInt());
             if (!proxyParams.contains(QLatin1String("mjpeg")) && !proxyParams.contains(QLatin1String("mpeg2video"))) {
                 parameters << QStringLiteral("-noautorotate");
             }
@@ -349,7 +434,7 @@ void ProxyTask::run()
                     int h = 0;
                     int oW = binClip->getProducerProperty(QStringLiteral("meta.media.width")).toInt();
                     int oH = binClip->getProducerProperty(QStringLiteral("meta.media.height")).toInt();
-                    if (oH > 0) {
+                    if (oH > 0 && oW > 0) { // oW==0: integer div-by-zero crash
                         h = w * oH / oW;
                     } else {
                         h = int(w / pCore->getCurrentDar());
@@ -375,6 +460,28 @@ void ProxyTask::run()
                 }
             }
             proxyParams.replace(QStringLiteral("%width"), QString::number(proxyResize));
+            // Bound FFmpeg's thread use per proxy job. Without an explicit
+            // limit, decoding, filtering and encoding each default to roughly
+            // one thread per core, so the concurrent jobs allowed by the
+            // transcode pool (proxythreads, default 2) oversubscribe the CPU
+            // several times over and compete with monitor playback, which the
+            // lowered process priority alone does not prevent (cache and
+            // memory-bandwidth contention, thread wakeups). Split the cores
+            // between the concurrent jobs instead, capped at 8: a proxy is
+            // downscaled (640px by default), so more threads than that buy
+            // little and only add frame-buffer memory. A profile that sets
+            // its own -threads, and hardware-decoding profiles (-hwaccel /
+            // cuvid), are left untouched.
+            int threadBudget = 0;
+            if (!proxyParams.contains(QStringLiteral("-threads")) && !proxyParams.contains(QStringLiteral("-hwaccel")) &&
+                !proxyParams.contains(QStringLiteral("_cuvid"))) {
+                const int concurrentJobs = qMax(1, KdenliveSettings::proxythreads());
+                const int idealThreads = qMax(1, QThread::idealThreadCount());
+                threadBudget = qBound(1, idealThreads / concurrentJobs, 8);
+                // Input option: limits decoder threads. It must precede -i,
+                // which is only appended below / inside proxyParams.
+                parameters << QStringLiteral("-threads") << QString::number(threadBudget);
+            }
             bool disableAutorotate = binClip->getProducerProperty(QStringLiteral("autorotate")) == QLatin1String("0");
             if (disableAutorotate || proxyParams.contains(QStringLiteral("-noautorotate"))) {
                 // The noautorotate flag must be passed before input source
@@ -398,6 +505,12 @@ void ProxyTask::run()
                 // Keep interlacing
                 parameters << QStringLiteral("-flags") << QStringLiteral("+ildct+ilme") << QStringLiteral("-top") << QStringLiteral("-1");
             }
+            if (threadBudget > 0) {
+                // Output options: limit encoder and filter-graph threads to
+                // the same per-job budget as the decoder (see above).
+                parameters << QStringLiteral("-threads") << QString::number(threadBudget) << QStringLiteral("-filter_threads")
+                           << QString::number(threadBudget);
+            }
 
             // Make sure we keep the stream order
             parameters << QStringLiteral("-sn") << QStringLiteral("-dn");
@@ -418,23 +531,25 @@ void ProxyTask::run()
             qDebug() << "/// FULL PROXY PARAMS:\n" << parameters << "\n------";
         }
         m_jobProcess = new QProcess();
-        QObject::connect(m_jobProcess, &QProcess::readyReadStandardError, this, &ProxyTask::processLogInfo);
+        QObject::connect(m_jobProcess, &QProcess::readyReadStandardError, this, &ProxyTask::processLogInfo, Qt::DirectConnection);
         QObject::connect(this, &ProxyTask::jobCanceled, m_jobProcess, &QProcess::kill, Qt::DirectConnection);
         m_jobProcess->start(KdenliveSettings::ffmpegpath(), parameters, QIODevice::ReadOnly);
         AbstractTask::setPreferredPriority(m_jobProcess->processId());
         m_jobProcess->waitForFinished(-1);
         result = m_jobProcess->exitStatus() == QProcess::NormalExit && m_jobProcess->exitCode() == 0;
         if (!result && !m_isCanceled) {
-            m_logDetails.append(QString::fromUtf8(m_jobProcess->readAllStandardError()));
+            AbstractTask::appendJobLogTail(m_logDetails, QString::fromUtf8(m_jobProcess->readAllStandardError()));
         }
-        m_jobProcess->deleteLater();
+        QObject::disconnect(m_jobProcess, nullptr, this, nullptr);
+        delete m_jobProcess;
+        m_jobProcess = nullptr;
     }
     // remove temporary playlist if it exists
     m_progress = 100;
     if (result && !m_isCanceled) {
-        if (QFileInfo(dest).size() == 0) {
+        if (!isUsableProxyFile(dest, type == ClipType::Image, binClip && binClip->hasVideo())) {
             QFile::remove(dest);
-            // File was not created
+            // File was not created, or was created corrupt/undecodable
             result = false;
             QMetaObject::invokeMethod(pCore.get(), "displayBinLogMessage", Qt::QueuedConnection, Q_ARG(QString, i18n("Failed to create proxy clip.")),
                                       Q_ARG(int, int(KMessageWidget::Warning)), Q_ARG(QString, m_logDetails));
@@ -465,50 +580,16 @@ void ProxyTask::run()
 void ProxyTask::processLogInfo()
 {
     const QString buffer = QString::fromUtf8(m_jobProcess->readAllStandardError());
-    m_logDetails.append(buffer);
-    if (m_isFfmpegJob) {
-        // Parse FFmpeg output
-        if (m_jobDuration == 0) {
-            if (buffer.contains(QLatin1String("Duration:"))) {
-                const QString data = buffer.section(QStringLiteral("Duration:"), 1, 1).section(QLatin1Char(','), 0, 0).simplified();
-                if (!data.isEmpty()) {
-                    QStringList numbers = data.split(QLatin1Char(':'));
-                    if (numbers.size() < 3) {
-                        return;
-                    }
-                    m_jobDuration = numbers.at(0).toInt() * 3600 + numbers.at(1).toInt() * 60 + numbers.at(2).toInt();
-                }
-            }
-        } else if (buffer.contains(QLatin1String("time="))) {
-            int progress = 0;
-            const QString time = buffer.section(QStringLiteral("time="), 1, 1).simplified().section(QLatin1Char(' '), 0, 0);
-            if (!time.isEmpty()) {
-                const QStringList numbers = time.split(QLatin1Char(':'));
-                if (numbers.size() < 3) {
-                    progress = time.toInt();
-                    if (progress == 0) {
-                        return;
-                    }
-                } else {
-                    progress = numbers.at(0).toInt() * 3600 + numbers.at(1).toInt() * 60 + qRound(numbers.at(2).toDouble());
-                }
-            }
-            int val = 100 * progress / m_jobDuration;
-            if (m_progress != val) {
-                m_progress = val;
-                QMetaObject::invokeMethod(m_object, "updateJobProgress");
-            }
-            // Q_EMIT jobProgress(int(100.0 * progress / m_jobDuration));
-        }
-    } else {
-        // Parse MLT output
-        if (buffer.contains(QLatin1String("percentage:"))) {
-            int val = buffer.section(QStringLiteral("percentage:"), 1).simplified().section(QLatin1Char(' '), 0, 0).toInt();
-            if (m_progress != val) {
-                m_progress = val;
-                QMetaObject::invokeMethod(m_object, "updateJobProgress");
-            }
-            // Q_EMIT jobProgress(progress);
+    // Bounded tail + shared progress parsers (a14): ffmpeg -stats / a
+    // spewing melt could otherwise grow the log without bound and
+    // re-scan/split the whole chunk per progress line.
+    AbstractTask::appendJobLogTail(m_logDetails, buffer);
+    const int val = m_isFfmpegJob ? AbstractTask::ffmpegProgressPercent(buffer, m_jobDuration) : AbstractTask::mltProgressPercent(buffer);
+    if (val >= 0) {
+        const int clamped = qBound(0, val, 100);
+        if (m_progress != clamped) {
+            m_progress = clamped;
+            QMetaObject::invokeMethod(m_object, "updateJobProgress");
         }
     }
 }

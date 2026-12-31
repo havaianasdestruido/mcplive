@@ -68,11 +68,15 @@ ManageSubtitles::ManageSubtitles(std::shared_ptr<SubtitleModel> model, TimelineC
 
     connect(dropFilter, &SideBarDropFilter::drop, this, [&](QObject *obj, QDropEvent *event) {
         if (obj->parent() == eventFileSideBar) {
-            if (!eventList->currentItem()->text(0).contains(i18n("Layer"))) {
+            if (!eventList->currentItem() || !eventList->currentItem()->text(0).contains(i18n("Layer"))) {
                 return;
             }
-            int ix = event->position().y() / eventFileSideBar->sizeHintForRow(0);
-            if (ix > eventFileSideBar->count() - 1) {
+            const int rowHeight = eventFileSideBar->sizeHintForRow(0);
+            if (rowHeight <= 0) {
+                return;
+            }
+            int ix = event->position().y() / rowHeight;
+            if (ix < 0 || ix > eventFileSideBar->count() - 1) {
                 return;
             }
             int id = eventFileSideBar->item(ix)->data(Qt::UserRole).toInt();
@@ -101,6 +105,9 @@ ManageSubtitles::ManageSubtitles(std::shared_ptr<SubtitleModel> model, TimelineC
                 }
                 if (ok) {
                     // events
+                    if (!eventList->currentItem()) {
+                        return;
+                    }
                     int layer = eventList->currentItem()->text(0).section(" ", 1, 1).toInt();
                     QList<std::pair<std::pair<int, GenTime>, SubtitleEvent>> events;
                     for (auto &event : m_model->getAllSubtitles()) {
@@ -140,10 +147,17 @@ ManageSubtitles::ManageSubtitles(std::shared_ptr<SubtitleModel> model, TimelineC
             }
             layerMenu->exec(eventFileSideBar->mapToGlobal(event->position()).toPoint());
         } else if (obj->parent() == styleFileSideBar) {
+            if (!styleFileSideBar->currentItem() || !styleList->currentItem()) {
+                return;
+            }
             bool fromGlobal = styleFileSideBar->currentItem()->data(Qt::UserRole).toInt() == -1;
             bool toGlobal = false;
-            int ix = event->position().y() / styleFileSideBar->sizeHintForRow(0);
-            if (ix > styleFileSideBar->count() - 1) {
+            const int rowHeight = styleFileSideBar->sizeHintForRow(0);
+            if (rowHeight <= 0) {
+                return;
+            }
+            int ix = event->position().y() / rowHeight;
+            if (ix < 0 || ix > styleFileSideBar->count() - 1) {
                 return;
             }
             if (ix == styleFileSideBar->count() - 1) {
@@ -179,16 +193,21 @@ ManageSubtitles::ManageSubtitles(std::shared_ptr<SubtitleModel> model, TimelineC
                 } else {
                     sub = QInputDialog::getItem(this, i18n("Copy Style"), i18n("Select the subtitle file to copy the style to:"), subKeys, newIx, false, &ok);
                 }
-                if (ok) {
+                const int chosenIx = subKeys.indexOf(sub);
+                if (ok && chosenIx >= 0 && !(isMove && chosenIx == currentIx && !fromGlobal)) {
+                    // The dialog choice decides the destination; the drop
+                    // target only preselects it. Global is the last entry.
+                    const bool destGlobal = chosenIx == subKeys.size() - 1;
+                    newIx = chosenIx;
                     if (isMove) {
                         m_model->deleteSubtitleStyle(styleName, fromGlobal);
                     }
-                    if (!toGlobal) {
+                    if (!destGlobal) {
                         m_controller->subtitlesMenuActivated(newIx);
                     }
                     // avoid conflict with existing style
                     QStringList existingStyleNames;
-                    for (auto &style : m_model->getAllSubtitleStyles(toGlobal)) {
+                    for (auto &style : m_model->getAllSubtitleStyles(destGlobal)) {
                         existingStyleNames.append(style.first);
                     }
                     if (existingStyleNames.contains(styleName)) {
@@ -202,7 +221,7 @@ ManageSubtitles::ManageSubtitles(std::shared_ptr<SubtitleModel> model, TimelineC
                         }
                     }
 
-                    m_model->setSubtitleStyle(styleName, style, toGlobal);
+                    m_model->setSubtitleStyle(styleName, style, destGlobal);
                     m_controller->subtitlesMenuActivated(currentIx);
                     parseStyleList(fromGlobal);
                 }
@@ -228,6 +247,9 @@ ManageSubtitles::ManageSubtitles(std::shared_ptr<SubtitleModel> model, TimelineC
         QSignalBlocker bk(eventFileSideBar);
         QSignalBlocker bk2(styleFileSideBar);
         QSignalBlocker bk3(infoFileSideBar);
+        if (!current) {
+            return;
+        }
         buttonDeleteFile->setEnabled(!(fileList->topLevelItemCount() == 1));
         int id = current->data(0, Qt::UserRole).toInt();
         if (id > -1) {
@@ -267,19 +289,26 @@ ManageSubtitles::ManageSubtitles(std::shared_ptr<SubtitleModel> model, TimelineC
         }
     });
     connect(styleList, &QTreeWidget::currentItemChanged, this, [this](QTreeWidgetItem *current, QTreeWidgetItem *) {
-        if (styleFileSideBar->currentItem()->data(Qt::UserRole).toInt() == -1) {
+        if (!current || !styleFileSideBar->currentItem()) {
+            buttonDeleteStyle->setEnabled(false);
+            return;
+        }
+        if (styleFileSideBar->currentItem() && styleFileSideBar->currentItem()->data(Qt::UserRole).toInt() == -1) {
             buttonDeleteStyle->setEnabled(styleList->topLevelItemCount() > 0);
         } else {
             buttonDeleteStyle->setEnabled(current->text(0) != "Default");
         }
     });
     connect(eventList, &QTreeWidget::currentItemChanged, this, [this](QTreeWidgetItem *current, QTreeWidgetItem *) {
-        buttonDeleteLayer->setEnabled(current->parent() != nullptr || eventList->topLevelItemCount() > 1);
+        buttonDeleteLayer->setEnabled(current && (current->parent() != nullptr || eventList->topLevelItemCount() > 1));
     });
     connect(eventFileSideBar, &QListWidget::currentItemChanged, this, [this](QListWidgetItem *current, QListWidgetItem *previous) {
         QSignalBlocker bk(fileList);
         QSignalBlocker bk2(styleFileSideBar);
         QSignalBlocker bk3(infoFileSideBar);
+        if (!current) {
+            return;
+        }
         buttonDeleteLayer->setEnabled(!(eventList->topLevelItemCount() == 1));
         int id = current->data(Qt::UserRole).toInt();
         if (id > -1) {
@@ -302,6 +331,9 @@ ManageSubtitles::ManageSubtitles(std::shared_ptr<SubtitleModel> model, TimelineC
         QSignalBlocker bk(fileList);
         QSignalBlocker bk2(eventFileSideBar);
         QSignalBlocker bk3(infoFileSideBar);
+        if (!current) {
+            return;
+        }
         if (current->data(Qt::UserRole).toInt() == -1) {
             parseStyleList(true);
         } else {
@@ -327,6 +359,9 @@ ManageSubtitles::ManageSubtitles(std::shared_ptr<SubtitleModel> model, TimelineC
         QSignalBlocker bk(fileList);
         QSignalBlocker bk2(eventFileSideBar);
         QSignalBlocker bk3(styleFileSideBar);
+        if (!current) {
+            return;
+        }
         int id = current->data(Qt::UserRole).toInt();
         if (id > -1) {
             int ix = infoFileSideBar->row(current);
@@ -351,7 +386,7 @@ ManageSubtitles::ManageSubtitles(std::shared_ptr<SubtitleModel> model, TimelineC
     connect(buttonDuplicateLayer, &QPushButton::clicked, this, &ManageSubtitles::duplicateLayer);
     connect(buttonDeleteLayer, &QPushButton::clicked, this, &ManageSubtitles::deleteLayer);
     connect(buttonNewStyle, &QPushButton::clicked, this, [this]() {
-        if (styleFileSideBar->currentItem()->data(Qt::UserRole).toInt() == -1) {
+        if (styleFileSideBar->currentItem() && styleFileSideBar->currentItem()->data(Qt::UserRole).toInt() == -1) {
             addStyle(true);
         } else {
             addStyle(false);
@@ -359,21 +394,21 @@ ManageSubtitles::ManageSubtitles(std::shared_ptr<SubtitleModel> model, TimelineC
     });
 
     connect(buttonDuplicateStyle, &QPushButton::clicked, this, [this]() {
-        if (styleFileSideBar->currentItem()->data(Qt::UserRole).toInt() == -1) {
+        if (styleFileSideBar->currentItem() && styleFileSideBar->currentItem()->data(Qt::UserRole).toInt() == -1) {
             duplicateStyle(true);
         } else {
             duplicateStyle(false);
         }
     });
     connect(buttonDeleteStyle, &QPushButton::clicked, this, [this]() {
-        if (styleFileSideBar->currentItem()->data(Qt::UserRole).toInt() == -1) {
+        if (styleFileSideBar->currentItem() && styleFileSideBar->currentItem()->data(Qt::UserRole).toInt() == -1) {
             deleteStyle(true);
         } else {
             deleteStyle(false);
         }
     });
     connect(buttonEditStyle, &QPushButton::clicked, this, [this]() {
-        if (styleFileSideBar->currentItem()->data(Qt::UserRole).toInt() == -1) {
+        if (styleFileSideBar->currentItem() && styleFileSideBar->currentItem()->data(Qt::UserRole).toInt() == -1) {
             editStyle(true);
         } else {
             editStyle(false);
@@ -431,8 +466,11 @@ void ManageSubtitles::parseEventList()
     QSignalBlocker bk(eventList);
     eventList->clear();
     // m_model->activateSubtitle(i.key().first);
-    const int maxLayer = m_model->getMaxLayer();
     const QList<std::pair<std::pair<int, GenTime>, SubtitleEvent>> allSubs = m_model->getAllSubtitles();
+    int maxLayer = m_model->getMaxLayer();
+    for (const auto &sub : allSubs) {
+        maxLayer = qMax(maxLayer, sub.first.first);
+    }
 
     // add layer items
     for (int i = 0; i <= maxLayer; i++) {
@@ -442,9 +480,15 @@ void ManageSubtitles::parseEventList()
 
     // add subtitle events
     for (const auto &sub : allSubs) {
-        int count = eventList->topLevelItem(sub.first.first)->text(1).section(" ", 1, 1).toInt() + 1;
-        eventList->topLevelItem(sub.first.first)->setText(1, "with " + QString::number(count) + (count == 1 ? i18n(" event") : i18n(" events")));
-        auto *item = new QTreeWidgetItem(eventList->topLevelItem(sub.first.first),
+        QTreeWidgetItem *layerItem = (sub.first.first >= 0 && sub.first.first < eventList->topLevelItemCount())
+                                         ? eventList->topLevelItem(sub.first.first)
+                                         : nullptr;
+        if (!layerItem) {
+            continue;
+        }
+        int count = layerItem->text(1).section(" ", 1, 1).toInt() + 1;
+        layerItem->setText(1, "with " + QString::number(count) + (count == 1 ? i18n(" event") : i18n(" events")));
+        auto *item = new QTreeWidgetItem(layerItem,
                                          {sub.first.second.toString(), sub.second.endTime().toString(), sub.second.styleName(), sub.second.text()});
         int sid = m_model->getIdForStartPos(sub.first.first, sub.first.second);
         item->setData(0, Qt::UserRole, sid);
@@ -638,6 +682,9 @@ void ManageSubtitles::addStyle(bool global)
 
 void ManageSubtitles::duplicateFile()
 {
+    if (!fileList->currentItem()) {
+        return;
+    }
     m_model->createNewSubtitle(QString(), fileList->currentItem()->data(0, Qt::UserRole).toInt());
     parseFileList();
     // Makes last item active
@@ -647,6 +694,9 @@ void ManageSubtitles::duplicateFile()
 void ManageSubtitles::duplicateLayer()
 {
     QTreeWidgetItem *current = eventList->currentItem();
+    if (!current) {
+        return;
+    }
     while (current->parent() != nullptr) {
         current = current->parent();
     }
@@ -658,6 +708,9 @@ void ManageSubtitles::duplicateLayer()
 void ManageSubtitles::duplicateStyle(bool global)
 {
     QTreeWidgetItem *current = styleList->currentItem();
+    if (!current) {
+        return;
+    }
     QString styleName = current->text(0);
     const SubtitleStyle style = m_model->getSubtitleStyle(styleName, global);
     QStringList existingStyleNames;
@@ -681,6 +734,9 @@ void ManageSubtitles::duplicateStyle(bool global)
 
 void ManageSubtitles::deleteFile()
 {
+    if (!fileList->currentItem()) {
+        return;
+    }
     const QString name = fileList->currentItem()->text(0);
     const QString path = fileList->currentItem()->text(1);
     if (KMessageBox::warningContinueCancel(
@@ -704,7 +760,7 @@ void ManageSubtitles::deleteFile()
 void ManageSubtitles::deleteEvent()
 {
     QTreeWidgetItem *currentItem = eventList->currentItem();
-    if (currentItem->parent() == nullptr) {
+    if (!currentItem || currentItem->parent() == nullptr) {
         return;
     }
     int sid = currentItem->data(0, Qt::UserRole).toInt();
@@ -739,6 +795,9 @@ void ManageSubtitles::deleteEvent()
 void ManageSubtitles::deleteLayer()
 {
     QTreeWidgetItem *currentItem = eventList->currentItem();
+    if (!currentItem) {
+        return;
+    }
     if (currentItem->parent() != nullptr) {
         deleteEvent();
         return;
@@ -776,6 +835,9 @@ void ManageSubtitles::deleteLayer()
 void ManageSubtitles::deleteStyle(bool global)
 {
     QTreeWidgetItem *current = styleList->currentItem();
+    if (!current) {
+        return;
+    }
     const QString name = current->text(0);
     if (!global && name == "Default") {
         KMessageBox::error(this, i18n("Cannot delete default style."));
@@ -799,6 +861,9 @@ void ManageSubtitles::deleteStyle(bool global)
 void ManageSubtitles::editStyle(bool global)
 {
     QTreeWidgetItem *current = styleList->currentItem();
+    if (!current) {
+        return;
+    }
     QString styleName = current->text(0);
     SubtitleStyle style = m_model->getSubtitleStyle(styleName, global);
     bool ok;
@@ -822,7 +887,8 @@ void ManageSubtitles::importSubtitleFile()
             // Create a new subtitle entry
             addSubtitleFile(d->track_name->text());
         }
-        int offset = 0, startFramerate = 30.00, targetFramerate = 30.00;
+        int offset = 0;
+        double startFramerate = 30.00, targetFramerate = 30.00; // not int: 23.976 must not truncate to 23
         if (d->cursor_pos->isChecked()) {
             offset = pCore->getMonitorPosition();
         }

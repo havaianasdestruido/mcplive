@@ -86,7 +86,7 @@ QImage KThumb::getFrame(Mlt::Producer *producer, int framepos, int width, int he
 QImage KThumb::getFrame(Mlt::Producer &producer, int framepos, int width, int height, int displayWidth)
 {
     if (!producer.is_valid()) {
-        QImage p(displayWidth, height, QImage::Format_ARGB32_Premultiplied);
+        QImage p(displayWidth == 0 ? width : displayWidth, height, QImage::Format_ARGB32_Premultiplied);
         p.fill(QColor(Qt::red).rgb());
         return p;
     }
@@ -108,7 +108,7 @@ QImage KThumb::getFrame(Mlt::Frame *frame, int width, int height, int scaledWidt
     int oh = height;
     mlt_image_format format = mlt_image_rgba;
     const uchar *imagedata = frame->get_image(format, ow, oh);
-    if (imagedata) {
+    if (imagedata && ow > 0 && oh > 0) { // MLT may report non-positive dims
         const QImage temp(imagedata, ow, oh, QImage::Format_RGBA8888);
         if (scaledWidth == 0 || scaledWidth == width) {
             return temp.convertToFormat(QImage::Format_ARGB32);
@@ -119,29 +119,55 @@ QImage KThumb::getFrame(Mlt::Frame *frame, int width, int height, int scaledWidt
 }
 
 // static
+QImage KThumb::getFrameRgb32(Mlt::Producer *producer, int framepos, int width, int height)
+{
+    if (producer == nullptr || !producer->is_valid()) {
+        QImage p(width, height, QImage::Format_RGB32);
+        p.fill(QColor(Qt::red).rgb());
+        return p;
+    }
+    if (producer->is_blank()) {
+        QImage p(width, height, QImage::Format_RGB32);
+        p.fill(QColor(Qt::black).rgb());
+        return p;
+    }
+    producer->seek(framepos);
+    Mlt::Frame *frame = producer->get_frame();
+    QImage result;
+    if (frame != nullptr && frame->is_valid()) {
+        int ow = width;
+        int oh = height;
+        mlt_image_format format = mlt_image_rgba;
+        const uchar *imagedata = frame->get_image(format, ow, oh);
+        if (imagedata) {
+            // View over MLT's buffer; convertToFormat copies out of it
+            // in a single pass before the frame is deleted.
+            result = QImage(imagedata, ow, oh, QImage::Format_RGBA8888).convertToFormat(QImage::Format_RGB32);
+        }
+    }
+    delete frame;
+    return result;
+}
+
+// static
 int KThumb::imageVariance(const QImage &image)
 {
-    int delta = 0;
-    int avg = 0;
-    int bytes = int(image.sizeInBytes());
-    int STEPS = bytes / 2;
-    QVarLengthArray<uchar> pivot(STEPS);
+    // int avg/delta overflow above ~16.8MB images (255 * steps > INT_MAX);
+    // int(sizeInBytes()) truncates above 2GiB. Use 64-bit throughout and
+    // drop the pivot copy (half the image) while at it.
+    const qint64 STEPS = image.sizeInBytes() / 2;
+    if (STEPS == 0) {
+        return 0;
+    }
     const uchar *bits = image.bits();
-    // First pass: get pivots and taking average
-    for (int i = 0; i < STEPS; ++i) {
-        pivot[i] = bits[2 * i];
-        avg += pivot.at(i);
+    qint64 avg = 0;
+    for (qint64 i = 0; i < STEPS; ++i) {
+        avg += bits[2 * i];
     }
-    if (STEPS != 0) {
-        avg = avg / STEPS;
+    avg /= STEPS;
+    qint64 delta = 0;
+    for (qint64 i = 0; i < STEPS; ++i) {
+        delta += qAbs(avg - bits[2 * i]);
     }
-    // Second Step: calculate delta (average?)
-    for (int i = 0; i < STEPS; ++i) {
-        int curdelta = abs(int(avg - pivot.at(i)));
-        delta += curdelta;
-    }
-    if (STEPS != 0) {
-        return delta / STEPS;
-    }
-    return 0;
+    return int(delta / STEPS);
 }

@@ -52,7 +52,6 @@ RenderPresetDialog::RenderPresetDialog(QWidget *parent, RenderPresetModel *prese
                        QStringLiteral("frame_rate_num"),
                        QStringLiteral("frame_rate_den"),
                        QStringLiteral("crf"),
-                       QStringLiteral("color_range"),
                        QStringLiteral("vb"),
                        QStringLiteral("vminrate"),
                        QStringLiteral("vmaxrate"),

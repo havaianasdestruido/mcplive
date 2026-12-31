@@ -58,6 +58,7 @@
 #include <QHelpEvent>
 #include <QInputDialog>
 #include <QJsonArray>
+#include <QRegularExpression>
 #include <QJsonObject>
 #include <QKeyEvent>
 #include <QMenu>
@@ -77,6 +78,8 @@
 #include <Purpose/AlternativesModel>
 #include <Purpose/Menu>
 
+#include <algorithm>
+
 // Running job status
 enum JOBSTATUS { WAITINGJOB = 0, STARTINGJOB, RUNNINGJOB, FINISHEDJOB, FAILEDJOB, ABORTEDJOB };
 
@@ -91,6 +94,63 @@ QString normalizeRenderPath(const QString &rawPath)
         clean = QUrl(clean).toLocalFile();
     }
     return QDir::cleanPath(QDir::fromNativeSeparators(clean));
+}
+
+// Natural ("job-2" < "job-10") ordering for persisted render scripts.
+// QCollator numeric mode is locale/ICU dependent, so compare digit runs
+// numerically by hand; a "-pass1"/"-pass2" suffix sorts after the plain
+// section file of the same number but before the next section.
+bool naturalScriptLess(const QString &a, const QString &b)
+{
+    int ia = 0;
+    int ib = 0;
+    while (ia < a.size() && ib < b.size()) {
+        if (a.at(ia).isDigit() && b.at(ib).isDigit()) {
+            int ja = ia;
+            int jb = ib;
+            while (ja < a.size() && a.at(ja).isDigit()) {
+                ++ja;
+            }
+            while (jb < b.size() && b.at(jb).isDigit()) {
+                ++jb;
+            }
+            const qlonglong valueA = a.mid(ia, ja - ia).toLongLong();
+            const qlonglong valueB = b.mid(ib, jb - ib).toLongLong();
+            if (valueA != valueB) {
+                return valueA < valueB;
+            }
+            if (ja - ia != jb - ib) {
+                return ja - ia < jb - ib; // "2" before "02": stable tie-break
+            }
+            ia = ja;
+            ib = jb;
+        } else {
+            if (a.at(ia) != b.at(ib)) {
+                // '.' (".mlt") before '-' ("-pass1.mlt") for the same section
+                if (a.at(ia) == QLatin1Char('.') && b.at(ib) == QLatin1Char('-')) {
+                    return true;
+                }
+                if (a.at(ia) == QLatin1Char('-') && b.at(ib) == QLatin1Char('.')) {
+                    return false;
+                }
+                return a.at(ia) < b.at(ib);
+            }
+            ++ia;
+            ++ib;
+        }
+    }
+    return a.size() - ia < b.size() - ib;
+}
+
+// QDir::toNativeSeparators() copies the string even where '/' already is the
+// native separator; the delegate calls this for every visible row on repaint.
+QString toNativeSeparators(const QString &path)
+{
+#ifdef Q_OS_WIN
+    return QDir::toNativeSeparators(path);
+#else
+    return path;
+#endif
 }
 } // namespace
 
@@ -128,38 +188,41 @@ bool RenderViewDelegate::helpEvent(QHelpEvent *event, QAbstractItemView *view, c
 
 bool RenderViewDelegate::editorEvent(QEvent *event, QAbstractItemModel *model, const QStyleOptionViewItem &option, const QModelIndex &index)
 {
-    if (index.isValid()) {
+    // Mouse tracking is on for the jobs view, so this runs per mouse-move:
+    // bail out before touching item data for columns without links, and only
+    // signal hover transitions (the receiver calls setCursor()).
+    if (index.isValid() && index.column() == 1 &&
+        (event->type() == QEvent::MouseButtonPress || event->type() == QEvent::MouseMove)) {
         const QString playlistFile = index.data(RenderWidget::PlaylistDisplayRole).toString();
         const QString logFile = index.data(RenderWidget::LogFileRole).toString();
-        if (logFile.isEmpty() && playlistFile.isEmpty()) {
-            return QStyledItemDelegate::editorEvent(event, model, option, index);
-        }
-        if (event->type() == QEvent::MouseButtonPress) {
+        if (!logFile.isEmpty() || !playlistFile.isEmpty()) {
             auto *me = static_cast<QMouseEvent *>(event);
-            if (index.column() == 1) {
-                const QPoint pos = me->pos() - QPoint(0, option.rect.top());
-                if (m_logRect.contains(pos)) {
+            const QPoint pos = me->pos() - QPoint(0, option.rect.top());
+            if (event->type() == QEvent::MouseButtonPress) {
+                if (m_logRect.contains(pos) && !logFile.isEmpty()) {
                     QDesktopServices::openUrl(QUrl::fromLocalFile(logFile));
                     event->accept();
                     return true;
                 }
-                if (m_playlistRect.contains(pos)) {
+                if (m_playlistRect.contains(pos) && !playlistFile.isEmpty()) {
                     QDesktopServices::openUrl(QUrl::fromLocalFile(playlistFile));
                     event->accept();
                     return true;
                 }
-            }
-        } else if (event->type() == QEvent::MouseMove) {
-            auto *me = static_cast<QMouseEvent *>(event);
-            if (index.column() == 1) {
-                const QPoint pos = me->pos() - QPoint(0, option.rect.top());
-                if (m_logRect.contains(pos) || m_playlistRect.contains(pos)) {
-                    Q_EMIT hoverLink(true);
-                } else {
-                    Q_EMIT hoverLink(false);
+            } else {
+                const bool hover = m_logRect.contains(pos) || m_playlistRect.contains(pos);
+                if (hover != m_hoverLink) {
+                    m_hoverLink = hover;
+                    Q_EMIT hoverLink(hover);
                 }
             }
+        } else if (m_hoverLink) {
+            m_hoverLink = false;
+            Q_EMIT hoverLink(false);
         }
+    } else if (event->type() == QEvent::MouseMove && m_hoverLink) {
+        m_hoverLink = false;
+        Q_EMIT hoverLink(false);
     }
     return QStyledItemDelegate::editorEvent(event, model, option, index);
 }
@@ -181,12 +244,12 @@ void RenderViewDelegate::paint(QPainter *painter, const QStyleOptionViewItem &op
         int mid = int((r1.height() / 2));
         r1.setBottom(r1.y() + mid);
         QRect bounding;
-        painter->drawText(r1, Qt::AlignLeft | Qt::AlignTop, QDir::toNativeSeparators(index.data(Qt::DisplayRole).toString()), &bounding);
+        painter->drawText(r1, Qt::AlignLeft | Qt::AlignTop, toNativeSeparators(index.data(Qt::DisplayRole).toString()), &bounding);
         r1.moveTop(r1.bottom() - textMargin);
         font.setBold(false);
         painter->setFont(font);
         if (m_adjustSecondaryPath) {
-            painter->drawText(r1, Qt::AlignLeft | Qt::AlignTop, QDir::toNativeSeparators(index.data(Qt::UserRole).toString()));
+            painter->drawText(r1, Qt::AlignLeft | Qt::AlignTop, toNativeSeparators(index.data(Qt::UserRole).toString()));
         } else {
             painter->drawText(r1, Qt::AlignLeft | Qt::AlignTop, index.data(Qt::UserRole).toString());
         }
@@ -215,11 +278,10 @@ void RenderViewDelegate::paint(QPainter *painter, const QStyleOptionViewItem &op
             QFont ft = painter->font();
             ft.setUnderline(true);
             painter->setFont(ft);
-            QPalette pal = QApplication::palette();
             if ((option.state & static_cast<int>(QStyle::State_Selected)) != 0) {
                 painter->setPen(option.palette.highlightedText().color());
             } else {
-                painter->setPen(pal.link().color());
+                painter->setPen(option.palette.link().color());
             }
             r1.adjust(0, 0, -textMargin, -textMargin);
             if (m_logRect.isNull()) {
@@ -234,11 +296,10 @@ void RenderViewDelegate::paint(QPainter *painter, const QStyleOptionViewItem &op
             QFont ft = painter->font();
             ft.setUnderline(true);
             painter->setFont(ft);
-            QPalette pal = QApplication::palette();
             if ((option.state & static_cast<int>(QStyle::State_Selected)) != 0) {
                 painter->setPen(option.palette.highlightedText().color());
             } else {
-                painter->setPen(pal.link().color());
+                painter->setPen(option.palette.link().color());
             }
             r1.adjust(0, 0, -m_logRect.width() - textMargin, 0);
             if (m_playlistRect.isNull()) {
@@ -256,6 +317,7 @@ void RenderViewDelegate::paint(QPainter *painter, const QStyleOptionViewItem &op
 RenderJobItem::RenderJobItem(QTreeWidget *parent, const QStringList &strings, int type)
     : QTreeWidgetItem(parent, strings, type)
     , m_status(-1)
+    , m_normalizedDest(strings.size() > 1 ? normalizeRenderPath(strings.at(1)) : QString())
 {
     setSizeHint(1, QSize(parent->columnWidth(1), parent->fontMetrics().height() * 3));
     setStatus(WAITINGJOB);
@@ -325,7 +387,7 @@ RenderWidget::RenderWidget(bool enableProxy, QWidget *parent)
     m_view.buttonNew->setIconSize(iconSize);
     m_view.buttonSaveAs->setIconSize(iconSize);
     m_view.m_knsbutton->setIconSize(iconSize);
-    m_view.m_knsbutton->setConfigFile(QStringLiteral(":data/kdenlive_renderprofiles.knsrc"));
+    m_view.m_knsbutton->setConfigFile(QStringLiteral(":data/mcplive_renderprofiles.knsrc"));
 
     m_view.buttonRender->setEnabled(false);
     m_view.buttonGenerateScript->setEnabled(false);
@@ -482,7 +544,8 @@ RenderWidget::RenderWidget(bool enableProxy, QWidget *parent)
 
     // ===== "Job Queue" tab =====
     parseScriptFiles();
-    m_view.running_jobs->setUniformRowHeights(false);
+    // Every queue row is a RenderJobItem with the same height hint
+    m_view.running_jobs->setUniformRowHeights(true);
     m_view.running_jobs->setContextMenuPolicy(Qt::CustomContextMenu);
     connect(m_view.running_jobs, &QTreeWidget::customContextMenuRequested, this, &RenderWidget::prepareJobContextMenu);
     m_view.scripts_list->setUniformRowHeights(false);
@@ -519,7 +582,8 @@ RenderWidget::RenderWidget(bool enableProxy, QWidget *parent)
     QHeaderView *header = m_view.running_jobs->header();
     header->setSectionResizeMode(0, QHeaderView::Fixed);
     header->resizeSection(0, size + 4);
-    header->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+    // ResizeToContents re-measures every row on each progress dataChanged
+    header->setSectionResizeMode(1, QHeaderView::Stretch);
 
     // ===== "Scripts" tab =====
     m_view.scripts_list->setHeaderLabels(QStringList() << QString() << i18n("Stored Playlists"));
@@ -1038,6 +1102,13 @@ void RenderWidget::slotPrepareExport2(bool delayedRendering)
 
     if (m_view.render_zone->isChecked()) {
         Monitor *pMon = pCore->getMonitor(Kdenlive::ProjectMonitor);
+        if (pMon->getZoneEnd() <= pMon->getZoneStart()) {
+            // No zone set (zoneOut defaults to -1) or empty/inverted
+            // zone: setBounds would silently render the whole project
+            // or the mirrored range.
+            KMessageBox::error(this, i18n("No valid timeline zone is set. Define a zone in the project monitor or render the full project."));
+            return;
+        }
         request.setBounds(pMon->getZoneStart(), pMon->getZoneEnd() - 1);
     } else if (m_view.render_guide->isChecked()) {
         double fps = pCore->getCurrentProfile()->fps();
@@ -1133,12 +1204,12 @@ RenderJobItem *RenderWidget::createRenderJob(const RenderRequest::RenderJob &job
         }
     }
     const QStringList itemData = {QString(), job.outputFile};
+    // ~8 role writes follow; batch them into a single queue repaint
+    m_view.running_jobs->setUpdatesEnabled(false);
     renderItem = new RenderJobItem(m_view.running_jobs, itemData);
 
     QDateTime t = QDateTime::currentDateTime();
     renderItem->setData(1, StartTimeRole, t);
-    renderItem->setData(1, LastTimeRole, t);
-    renderItem->setData(1, LastFrameRole, 0);
     renderItem->setData(1, PlaylistFileRole, job.playlistPath);
     if (job.outputFile != job.outputPath) {
         renderItem->setData(1, TwoPassRole, 1);
@@ -1157,6 +1228,7 @@ RenderJobItem *RenderWidget::createRenderJob(const RenderRequest::RenderJob &job
     } else {
         renderItem->setData(1, ExtraInfoRole, QString());
     }
+    m_view.running_jobs->setUpdatesEnabled(true);
     return renderItem;
 }
 
@@ -1175,15 +1247,28 @@ void RenderWidget::checkRenderStatus(int lastStatus)
     auto *item = static_cast<RenderJobItem *>(m_view.running_jobs->topLevelItem(0));
 
     bool waitingJob = false;
+    bool startFailed = false;
 
     // Find first waiting job
     while (item != nullptr) {
         if (item->status() == WAITINGJOB) {
             QDateTime t = QDateTime::currentDateTime();
             item->setData(1, StartTimeRole, t);
-            item->setData(1, LastTimeRole, t);
-            waitingJob = true;
+            item->resetProgressBookkeeping();
+            // Mark starting BEFORE launching: startRendering() sets
+            // FAILEDJOB when the renderer cannot be started, and the old
+            // order overwrote that with STARTINGJOB, wedging the queue
+            // forever (runningJobsCount() > 0 blocks every later job and
+            // no renderer will ever report back for this one).
+            item->setStatus(STARTINGJOB);
             startRendering(item);
+            if (item->status() == FAILEDJOB) {
+                startFailed = true;
+                slotCheckJob();
+                item = static_cast<RenderJobItem *>(m_view.running_jobs->itemBelow(item));
+                continue; // try the next waiting job instead of stalling
+            }
+            waitingJob = true;
             // Check for 2 pass encoding
             const QStringList jobData = item->data(1, ParametersRole).toStringList();
             if (jobData.size() > 2 && jobData.at(2).endsWith(QStringLiteral("-pass2.mlt"))) {
@@ -1200,7 +1285,6 @@ void RenderWidget::checkRenderStatus(int lastStatus)
                     above = m_view.running_jobs->itemAbove(above);
                 }
             }
-            item->setStatus(STARTINGJOB);
             break;
         }
         item = static_cast<RenderJobItem *>(m_view.running_jobs->itemBelow(item));
@@ -1210,7 +1294,9 @@ void RenderWidget::checkRenderStatus(int lastStatus)
             m_renderStatus = NotRendering;
             Q_EMIT renderStatusChanged();
         }
-        if (lastStatus != -3) {
+        // A renderer that failed to start must not trigger the
+        // close/shutdown post-render action as if the queue had finished.
+        if (lastStatus != -3 && !startFailed) {
             int action = m_view.post_render_action->currentData().toInt();
             if (action == 1) {
                 Q_EMIT closeAfterRender();
@@ -1445,6 +1531,21 @@ void RenderWidget::refreshParams()
     // In case of libx265 add x265-param
     m_params.refreshX265Params();
 
+    // 10-bit 4:2:2 presets (MLT ten_bit ProRes 422/HQ, DNxHR-HQ, or a custom
+    // pix_fmt=yuv422p10le) otherwise go through MLT's 8-bit yuv422 image
+    // format and lose the extra bits before encoding: measured gradient
+    // distinct Y levels 220-298 of 877, vs 877 with yuv422p16 (a29 g05/g06/
+    // g13 vs f01-f03). Request the 16-bit image format unless the preset
+    // already chose one.
+    if (!m_params.contains(QStringLiteral("mlt_image_format"))) {
+        const QString pixFmt = m_params.value(QStringLiteral("pix_fmt")).toLower();
+        const QString presetProps = m_params.value(QStringLiteral("properties"));
+        if (pixFmt.contains(QLatin1String("yuv422p10")) || presetProps == QLatin1String("ten_bit/ProRes 422") ||
+            presetProps == QLatin1String("ten_bit/ProRes HQ") || presetProps == QLatin1String("ten_bit/DNxHR-HQ")) {
+            m_params.insert(QStringLiteral("mlt_image_format"), QStringLiteral("yuv422p16"));
+        }
+    }
+
     // Rescale
     bool rescale = m_view.rescale->isEnabled() && m_view.rescale->isChecked();
     if (rescale) {
@@ -1526,6 +1627,14 @@ void RenderWidget::refreshParams()
     // Set the thread counts
     if (!m_params.contains(QStringLiteral("threads"))) {
         int ffmpegThreads = KdenliveSettings::encodethreads();
+        if (ffmpegThreads == 0 && threadCount > 1) {
+            // Auto encoder threads + a parallel MLT consumer pool
+            // oversubscribes the machine (x264 alone spawns ~1.5x cores
+            // with lookahead) and amplifies the consumer pool's spin-wait
+            // under load (phase21 profile). Budget what is left; an
+            // explicit encoder-threads setting still wins.
+            ffmpegThreads = qMax(1, QThread::idealThreadCount() - threadCount + 1);
+        }
         if (m_params.toString().contains(QLatin1String("libx265"))) {
             // libx265 encoding is limited to 16 threads max
             ffmpegThreads = qMin(16, ffmpegThreads);
@@ -1533,9 +1642,20 @@ void RenderWidget::refreshParams()
         m_params.insert(QStringLiteral("threads"), QString::number(ffmpegThreads));
     }
 
-    // Project metadata
+    // Project metadata. Only meta.attr.<name>.markup keys may enter the
+    // consumer params: document metadata comes from the project file, and
+    // every param becomes an MLT consumer attribute verbatim, so an
+    // unfiltered key like "mlt_service", "f" or "vcodec" in a crafted
+    // project would silently override the chosen render settings (the MCP
+    // render path already filters with the same rule).
     if (m_view.export_meta->isChecked()) {
-        m_params.insert(pCore->currentDoc()->metadata());
+        static const QRegularExpression metaKey(QStringLiteral("^meta\\.attr\\.[A-Za-z0-9_.-]+\\.markup$"));
+        const QMap<QString, QString> docMetadata = pCore->currentDoc()->metadata();
+        for (auto it = docMetadata.constBegin(); it != docMetadata.constEnd(); ++it) {
+            if (metaKey.match(it.key()).hasMatch() && !it.value().trimmed().isEmpty()) {
+                m_params.insert(it.key(), it.value());
+            }
+        }
     }
 
     // Timeline sequence metadata
@@ -1680,7 +1800,7 @@ void RenderWidget::parseProfiles(const QString &selectedProfile)
 void RenderWidget::setRenderProgress(const QString &dest, int progress, int frame, int totalFrames)
 {
     RenderJobItem *item = findJobItem(dest);
-    qDebug() << "RECEIVED PROGRESS INFO: " << dest << ", progress:" << progress << ", FRM: " << frame;
+    qCDebug(KDENLIVE_LOG) << "RECEIVED PROGRESS INFO: " << dest << ", progress:" << progress << ", FRM: " << frame;
     if (!item) {
         if (dest == QLatin1String("/dev/null") || dest == QLatin1String("NUL")) {
             // 2 pass rendering, look for first matching job
@@ -1697,20 +1817,28 @@ void RenderWidget::setRenderProgress(const QString &dest, int progress, int fram
             item = new RenderJobItem(m_view.running_jobs, itemData);
         }
     }
-    item->setData(1, ProgressRole, progress);
+    // Only write roles that actually changed: each setData() emits
+    // dataChanged/itemChanged and schedules a queue repaint.
+    if (item->data(1, ProgressRole).toInt() != progress) {
+        item->setData(1, ProgressRole, progress);
+    }
     if (progress == 0) {
         item->setStatus(STARTINGJOB);
         item->setIcon(0, QIcon::fromTheme(QStringLiteral("run-build")));
         slotCheckJob();
     } else {
+        if (item->status() != RUNNINGJOB) {
+            // The progress==0 tick may have been coalesced away upstream
+            item->setIcon(0, QIcon::fromTheme(QStringLiteral("run-build")));
+        }
         item->setStatus(RUNNINGJOB);
         QDateTime startTime = item->data(1, StartTimeRole).toDateTime();
         if (startTime.isNull()) {
             // Recovering a job
             QDateTime t = QDateTime::currentDateTime();
             item->setData(1, StartTimeRole, t);
-            item->setData(1, LastTimeRole, 0);
-            item->setData(1, LastFrameRole, frame);
+            item->setLastElapsedSecs(0);
+            item->setLastFrame(frame);
             return;
         }
         if (m_renderStatus == NotRendering) {
@@ -1718,7 +1846,7 @@ void RenderWidget::setRenderProgress(const QString &dest, int progress, int fram
             Q_EMIT renderStatusChanged();
         }
         qint64 elapsedTime = startTime.secsTo(QDateTime::currentDateTime());
-        qint64 lastTimeRole = item->data(1, LastTimeRole).toInt();
+        qint64 lastTimeRole = item->lastElapsedSecs();
         int dt = elapsedTime - lastTimeRole;
         if (dt < 1) {
             return;
@@ -1737,7 +1865,7 @@ void RenderWidget::setRenderProgress(const QString &dest, int progress, int fram
             est.append(i18np("%1 day ", "%1 days ", days));
         }
         est.append(when.toString(QStringLiteral("hh:mm:ss")));
-        int lastFrame = item->data(1, LastFrameRole).toInt();
+        int lastFrame = item->lastFrame();
         if (frame < lastFrame) {
             // Something is wrong, ignore progress
             // return;
@@ -1751,9 +1879,11 @@ void RenderWidget::setRenderProgress(const QString &dest, int progress, int fram
         } else {
             est.append(i18n(" (frame %1 @ %2 fps)", frame, speed));
         }
-        item->setData(1, Qt::UserRole, est);
-        item->setData(1, LastTimeRole, elapsedTime);
-        item->setData(1, LastFrameRole, frame);
+        if (item->data(1, Qt::UserRole).toString() != est) {
+            item->setData(1, Qt::UserRole, est);
+        }
+        item->setLastElapsedSecs(elapsedTime);
+        item->setLastFrame(frame);
     }
     if (!m_memCheckTimer.isActive()) {
         m_memCheckTimer.start();
@@ -1788,14 +1918,20 @@ void RenderWidget::slotCheckFreeMemory()
         int availableMemory = (memInfo.availablePhysical() + memInfo.freeSwapFile()) / 1024 / 1024;
         if (availableMemory < m_lowMemThreshold) {
             int totalMemory = memInfo.totalPhysical() / 1024 / 1024;
-            qDebug() << "Low memory:" << availableMemory << "MB free, " << totalMemory << "MB total";
-            m_view.jobInfo->show();
+            qCDebug(KDENLIVE_LOG) << "Low memory:" << availableMemory << "MB free, " << totalMemory << "MB total";
             bool veryLow = availableMemory < m_veryLowMemThreshold;
-            m_view.jobInfo->setMessageType(veryLow ? KMessageWidget::Error : KMessageWidget::Warning);
             const QString errorMessage = i18n("Less than %1MB of available memory remaining.", availableMemory);
-            m_view.jobInfo->setText(errorMessage);
-            m_view.infoMessage->setMessageType(veryLow ? KMessageWidget::Error : KMessageWidget::Warning);
-            m_view.infoMessage->setText(errorMessage);
+            // This runs every 5-10s while rendering; setText()/show() on an
+            // unchanged message still relayouts the dialog.
+            if (m_view.jobInfo->text() != errorMessage) {
+                m_view.jobInfo->setMessageType(veryLow ? KMessageWidget::Error : KMessageWidget::Warning);
+                m_view.jobInfo->setText(errorMessage);
+                m_view.infoMessage->setMessageType(veryLow ? KMessageWidget::Error : KMessageWidget::Warning);
+                m_view.infoMessage->setText(errorMessage);
+            }
+            if (!m_view.jobInfo->isVisible()) {
+                m_view.jobInfo->show();
+            }
             if ((m_lowMemStatus == LowMemory && !veryLow) || (m_lowMemStatus == VeryLowMemory && veryLow)) {
                 // No status change
                 return;
@@ -1942,12 +2078,30 @@ RenderJobItem *RenderWidget::findJobItem(const QString &dest)
     if (dest.isEmpty()) {
         return nullptr;
     }
-    const QString normDest = normalizeRenderPath(dest);
+    // Fast path: the renderer reports the exact destination string the job
+    // was queued with, so normalization is only needed as a fallback. Item
+    // paths are normalized once at creation (RenderJobItem::normalizedDest),
+    // not re-normalized for every queued job on every progress tick.
     RenderJobItem *fallback = nullptr;
     for (int i = 0; i < m_view.running_jobs->topLevelItemCount(); ++i) {
         auto *item = static_cast<RenderJobItem *>(m_view.running_jobs->topLevelItem(i));
+        if (item && item->text(1) == dest) {
+            if (item->status() == STARTINGJOB || item->status() == RUNNINGJOB) {
+                return item;
+            }
+            if (!fallback) {
+                fallback = item;
+            }
+        }
+    }
+    if (fallback) {
+        return fallback;
+    }
+    const QString normDest = normalizeRenderPath(dest);
+    for (int i = 0; i < m_view.running_jobs->topLevelItemCount(); ++i) {
+        auto *item = static_cast<RenderJobItem *>(m_view.running_jobs->topLevelItem(i));
         if (item) {
-            const QString itemPath = normalizeRenderPath(item->text(1));
+            const QString &itemPath = item->normalizedDest();
 #ifdef Q_OS_WIN
             const bool match = (QString::compare(itemPath, normDest, Qt::CaseInsensitive) == 0);
 #else
@@ -1995,7 +2149,14 @@ void RenderWidget::slotStartCurrentJob()
 {
     auto *current = static_cast<RenderJobItem *>(m_view.running_jobs->currentItem());
     if ((current != nullptr) && current->status() == WAITINGJOB) {
+        current->setStatus(STARTINGJOB);
         startRendering(current);
+        if (current->status() == FAILEDJOB) {
+            // Renderer never launched: advance the queue instead of
+            // leaving the remaining waiting jobs stranded. -3 keeps the
+            // close/shutdown post-render action from firing on a failure.
+            checkRenderStatus(-3);
+        }
     }
     m_view.start_job->setEnabled(false);
 }
@@ -2014,11 +2175,16 @@ void RenderWidget::slotCheckJob()
         }
         activate = true;
         if (current->status() == FINISHEDJOB) {
-            m_shareMenu->model()->setPluginType(QStringLiteral("Export"));
-            m_shareMenu->model()->setInputData(
-                QJsonObject{{QStringLiteral("urls"), QJsonArray({QUrl::fromLocalFile(current->data(1, Qt::DisplayRole).toString()).toString()})},
-                            {QStringLiteral("mimeType"), QMimeDatabase().mimeTypeForFile(current->data(1, Qt::DisplayRole).toString()).name()}});
-            m_shareMenu->reload();
+            // slotCheckJob also runs on selection/status churn; reloading the
+            // Purpose model for the same file is the expensive part.
+            const QString dest = current->data(1, Qt::DisplayRole).toString();
+            if (dest != m_shareMenuDest) {
+                m_shareMenuDest = dest;
+                m_shareMenu->model()->setPluginType(QStringLiteral("Export"));
+                m_shareMenu->model()->setInputData(QJsonObject{{QStringLiteral("urls"), QJsonArray({QUrl::fromLocalFile(dest).toString()})},
+                                                               {QStringLiteral("mimeType"), QMimeDatabase().mimeTypeForFile(dest).name()}});
+                m_shareMenu->reload();
+            }
             m_view.shareButton->setEnabled(true);
         } else {
             m_view.shareButton->setEnabled(false);
@@ -2059,6 +2225,10 @@ void RenderWidget::parseScriptFiles(const QString lastScript)
     }
     projectFolder.cd(QStringLiteral("kdenlive-renderqueue"));
     QStringList scriptFiles = projectFolder.entryList(scriptsFilter, QDir::Files);
+    // entryList() order is unspecified; resuming a queue must be
+    // deterministic and keep section/pass order ("-2" before "-10",
+    // "-pass1" before "-pass2"), so sort naturally.
+    std::sort(scriptFiles.begin(), scriptFiles.end(), naturalScriptLess);
     if (scriptFiles.isEmpty()) {
         // No scripts, delete directory
         if (projectFolder.dirName() == QStringLiteral("kdenlive-renderqueue") &&
@@ -2069,18 +2239,25 @@ void RenderWidget::parseScriptFiles(const QString lastScript)
         }
     }
     QTreeWidgetItem *lastCreatedScript = nullptr;
+    QStringList unreadableScripts;
     for (int i = 0; i < scriptFiles.size(); ++i) {
         QUrl scriptpath = QUrl::fromLocalFile(projectFolder.absoluteFilePath(scriptFiles.at(i)));
         QDomDocument doc;
         if (!Xml::docContentFromFile(doc, scriptpath.toLocalFile(), false)) {
+            // Corrupt/truncated queued job: keep the file (it may be
+            // recoverable by hand) but tell the user instead of silently
+            // dropping it from the queue on resume.
+            unreadableScripts << scriptFiles.at(i);
             continue;
         }
         QDomElement consumer = doc.documentElement().firstChildElement(QStringLiteral("consumer"));
         if (consumer.isNull()) {
+            unreadableScripts << scriptFiles.at(i);
             continue;
         }
         QString target = consumer.attribute(QStringLiteral("target"));
         if (target.isEmpty()) {
+            unreadableScripts << scriptFiles.at(i);
             continue;
         }
         QTreeWidgetItem *item = new QTreeWidgetItem(m_view.scripts_list, QStringList() << QString() << scriptpath.fileName());
@@ -2100,6 +2277,14 @@ void RenderWidget::parseScriptFiles(const QString lastScript)
     if (lastCreatedScript) {
         m_view.scripts_list->setCurrentItem(lastCreatedScript);
         lastCreatedScript->setSelected(true);
+    }
+    if (!unreadableScripts.isEmpty()) {
+        qCWarning(KDENLIVE_LOG) << "Unreadable render queue scripts (kept on disk):" << unreadableScripts;
+        m_view.scriptInfo->setMessageType(KMessageWidget::Warning);
+        m_view.scriptInfo->setText(i18np("1 queued render script could not be read and was not loaded: %2. The file was kept in the render queue folder.",
+                                         "%1 queued render scripts could not be read and were not loaded: %2. The files were kept in the render queue folder.",
+                                         unreadableScripts.count(), unreadableScripts.join(QStringLiteral(", "))));
+        m_view.scriptInfo->animatedShow();
     }
     slotCheckScript();
 }
@@ -2160,13 +2345,10 @@ void RenderWidget::slotStartScript()
             const QStringList itemData = {QString(), destination};
             renderItem = new RenderJobItem(m_view.running_jobs, itemData);
         }
+        // A fresh RenderJobItem already carries the waiting icon/text
         renderItem->setData(1, ProgressRole, 0);
-        renderItem->setStatus(WAITINGJOB);
-        renderItem->setIcon(0, QIcon::fromTheme(QStringLiteral("media-playback-pause")));
-        renderItem->setData(1, Qt::UserRole, i18n("Waiting…"));
         QDateTime t = QDateTime::currentDateTime();
         renderItem->setData(1, StartTimeRole, t);
-        renderItem->setData(1, LastTimeRole, t);
         QStringList argsJob = {QStringLiteral("delivery"), KdenliveSettings::meltpath(), path, QStringLiteral("--pid"),
                                QString::number(QCoreApplication::applicationPid())};
         renderItem->setData(1, ParametersRole, argsJob);
@@ -2836,7 +3018,9 @@ void RenderWidget::prepareJobContextMenu(const QPoint &pos)
         return;
     }
     QMenu menu(this);
-    QAction *newAct = new QAction(i18n("Add to Current Project"), this);
+    // Parent to the stack menu, not this: parenting to the widget leaked
+    // two QActions (and their renderItem captures) per context menu.
+    QAction *newAct = new QAction(i18n("Add to Current Project"), &menu);
     connect(newAct, &QAction::triggered, [&, renderItem]() {
         QString fileName = renderItem->data(1, Qt::DisplayRole).toString();
         if (!QFile::exists(fileName) && fileName.contains(QLatin1Char('&'))) {
@@ -2845,7 +3029,7 @@ void RenderWidget::prepareJobContextMenu(const QPoint &pos)
         pCore->activeBin()->slotAddClipToProject(QUrl::fromLocalFile(fileName));
     });
     menu.addAction(newAct);
-    QAction *openContainingFolder = new QAction(QIcon::fromTheme(QStringLiteral("edit-find")), i18n("Open Containing Folder"), this);
+    QAction *openContainingFolder = new QAction(QIcon::fromTheme(QStringLiteral("edit-find")), i18n("Open Containing Folder"), &menu);
     connect(openContainingFolder, &QAction::triggered, [&, renderItem]() {
         QString fileName = renderItem->data(1, Qt::DisplayRole).toString();
         if (!QFile::exists(fileName) && fileName.contains(QLatin1Char('&'))) {

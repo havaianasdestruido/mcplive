@@ -23,6 +23,8 @@
 #include <QPushButton>
 #include <QTime>
 
+#include <cmath>
+
 #include "klocalizedstring.h"
 
 #define YT_FORMAT "{{timecode}} {{comment}}"
@@ -224,13 +226,20 @@ void ExportGuidesDialog::updateContentByModel() const
         line.replace("{{nexttimecode}}", chapterTimeStringFromMs(nextTime.ms()));
         line.replace("{{frame}}", QString::number(currentTime.frames(currentFps)));
         line.replace("{{nextframe}}", QString::number(nextTime.frames(currentFps)));
-        line.replace("{{comment}}", currentMarker.comment());
-        line.replace("{{category}}", pCore->markerTypes[currentMarker.markerType()].displayName);
+        // One marker per line: a newline inside the comment/category would
+        // inject extra (fake) timestamp lines into text/YouTube exports.
+        QString safeComment = currentMarker.comment();
+        safeComment.replace(QLatin1Char('\r'), QLatin1Char(' ')).replace(QLatin1Char('\n'), QLatin1Char(' '));
+        QString safeCategory = pCore->markerTypes.value(currentMarker.markerType()).displayName;
+        safeCategory.replace(QLatin1Char('\r'), QLatin1Char(' ')).replace(QLatin1Char('\n'), QLatin1Char(' '));
+        line.replace("{{category}}", safeCategory);
         line.replace("{{duration}}", QString::number(currentMarker.duration().frames(currentFps)));
         line.replace("{{durationtimecode}}", pCore->timecode().getDisplayTimecode(currentMarker.duration(), false));
         line.replace("{{endtimecode}}", pCore->timecode().getDisplayTimecode(currentMarker.endTime() + offset, false));
         line.replace("{{endframe}}", QString::number((currentMarker.endTime() + offset).frames(currentFps)));
         line.replace("{{hasrange}}", currentMarker.hasRange() ? QStringLiteral("true") : QStringLiteral("false"));
+        // Comment last: a comment containing {{duration}} etc. stays literal.
+        line.replace("{{comment}}", safeComment);
         chapterTexts.append(line);
     }
 
@@ -243,17 +252,44 @@ void ExportGuidesDialog::updateContentByModel() const
     messageWidget->setVisible(needShowInfoMsg);
 }
 
+namespace {
+// FFMETADATA1 values must escape \, =, ; and # with a backslash and encode
+// newlines as backslash + newline (line continuation). An unescaped marker
+// comment could otherwise inject whole [CHAPTER] sections or extra tags
+// into the exported file. CR is normalised to LF first: a bare CR makes
+// ffmpeg truncate the value.
+QString escapeFFMetadataValue(const QString &value)
+{
+    QString escaped = value;
+    escaped.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
+    escaped.replace(QLatin1Char('\r'), QLatin1Char('\n'));
+    escaped.replace(QLatin1Char('\\'), QStringLiteral("\\\\"))
+        .replace(QLatin1Char('='), QStringLiteral("\\="))
+        .replace(QLatin1Char(';'), QStringLiteral("\\;"))
+        .replace(QLatin1Char('#'), QStringLiteral("\\#"))
+        .replace(QLatin1Char('\n'), QStringLiteral("\\\n"));
+    return escaped;
+}
+} // namespace
+
 const QString ExportGuidesDialog::getFFmpegChaptersData() const
 {
     QString result = QStringLiteral(";FFMETADATA1\n\n");
     int frame_rate_num = pCore->getCurrentProfile()->frame_rate_num();
     int frame_rate_den = pCore->getCurrentProfile()->frame_rate_den();
+    if (frame_rate_num <= 0 || frame_rate_den <= 0) {
+        // A malformed profile must not produce TIMEBASE=x/0, which ffmpeg
+        // silently reads as zero-length chapters.
+        frame_rate_num = qMax(1, int(std::round(pCore->getCurrentFps())));
+        frame_rate_den = 1;
+    }
     const double currentFps = pCore->getCurrentFps();
     const GenTime offset(offsetTime());
     const QString frameRate = QStringLiteral("[CHAPTER]\nTIMEBASE=%1/%2\n").arg(frame_rate_den).arg(frame_rate_num);
     const int markerIndex = categoryChooser->currentCategory();
     QList<CommentedTime> markers(m_markerListModel->getAllMarkers(markerIndex));
     const int markerCount = markers.length();
+    int previousStart = -1;
     for (int i = 0; i < markers.length(); i++) {
         const CommentedTime &currentMarker = markers.at(i);
         GenTime currentTime = currentMarker.time() + offset;
@@ -266,10 +302,22 @@ const QString ExportGuidesDialog::getFFmpegChaptersData() const
             endTime = nextGenTime + offset;
         }
 
+        // ffmetadata chapters need 0 <= START < END, strictly increasing
+        // starts, and END within the project; anything else makes ffmpeg
+        // reject the whole file. Clamp to the project (a14) and drop
+        // empty/inverted/duplicate-start chapters (a23) instead of
+        // emitting a one-frame chapter beyond the duration.
+        const int durationFrames = m_projectDuration.frames(currentFps) + offset.frames(currentFps);
+        const int startFrame = qBound(0, currentTime.frames(currentFps), qMax(0, durationFrames));
+        const int endFrame = qBound(0, endTime.frames(currentFps), qMax(0, durationFrames));
+        if (endFrame <= startFrame || startFrame <= previousStart) {
+            continue;
+        }
+        previousStart = startFrame;
         result.append(frameRate);
-        result.append(QStringLiteral("START=%1\n").arg(currentTime.frames(currentFps)));
-        result.append(QStringLiteral("END=%1\n").arg(endTime.frames(currentFps)));
-        result.append(QStringLiteral("title=%1\n\n").arg(currentMarker.comment()));
+        result.append(QStringLiteral("START=%1\n").arg(startFrame));
+        result.append(QStringLiteral("END=%1\n").arg(endFrame));
+        result.append(QStringLiteral("title=%1\n\n").arg(escapeFFMetadataValue(currentMarker.comment())));
     }
     return result;
 }

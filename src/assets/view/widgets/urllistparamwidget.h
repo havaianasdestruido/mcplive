@@ -68,6 +68,11 @@ private:
     QFutureWatcher<void> m_watcher;
     QFuture<void> m_thumbJob;
     bool m_abortJobs{false};
+    QStringList m_cachedNames;
+    QStringList m_cachedValues;
+    QString m_cachedValue;
+    QString m_cachedFilter;
+    bool m_cacheValid{false};
 
     /** @brief Reads the first 30 lines of a .cube LUT file and check for validity
      */

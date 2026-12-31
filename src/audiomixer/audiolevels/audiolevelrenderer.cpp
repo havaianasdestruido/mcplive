@@ -90,6 +90,9 @@ int AudioLevelLayoutState::calculateSecondaryAxisLength() const
 {
     int fullSize = m_config.orientation == Qt::Horizontal ? m_config.widgetSize.height() : m_config.widgetSize.width();
     int drawableSize = fullSize - m_borderOffset;
+    if (m_config.audioChannels <= 0) {
+        return MINIMUM_SECONDARY_AXIS_LENGTH;
+    }
     int channelSize = (drawableSize - (m_config.audioChannels + 1) * CHANNEL_BORDER_WIDTH) / m_config.audioChannels;
 
     // When hovering in HideIfSpaceIsLimited mode, force minimum size
@@ -243,7 +246,7 @@ void AudioLevelRenderer::drawDbScale(QPainter &painter, const RenderData &data) 
         return;
     }
 
-    const QVector<int> dbscale = {0, -6, -12, -18, -24, -30, -36, -42, -48, -54};
+    static constexpr int dbscale[] = {0, -6, -12, -18, -24, -30, -36, -42, -48, -54};
     int effectiveBorderOffset = data.layoutState.getEffectiveBorderOffset();
 
     // Fill background with Window color in hovering/hiding mode. We're potentially drawing over previous levels, so we need to fill the background.
@@ -257,7 +260,7 @@ void AudioLevelRenderer::drawDbScale(QPainter &painter, const RenderData &data) 
         }
     }
 
-    int dbLabelCount = dbscale.size();
+    constexpr int dbLabelCount = int(sizeof(dbscale) / sizeof(dbscale[0]));
 
     QColor textColor = data.isEnabled ? data.palette.color(QPalette::Text) : data.palette.color(QPalette::Disabled, QPalette::Text);
     QPen pen = textColor;
@@ -309,7 +312,7 @@ void AudioLevelRenderer::drawDbScale(QPainter &painter, const RenderData &data) 
         bool drawLabels =
             (data.layoutState.shouldDrawLabels() || data.layoutState.isInHoverLabelMode()) && data.layoutState.getWidgetSize().height() >= spaceForTwoLabels;
         for (int i = 0; i < dbLabelCount; i++) {
-            int value = dbscale.at(i);
+            int value = dbscale[i];
             qreal verticalOffset = data.showClippingIndicator ? CLIPPING_INDICATOR_SIZE + CLIPPING_INDICATOR_SPACING : 0;
             y = dBToPrimaryOffset(value, data.maxDb, data.primaryAxisLength, data.orientation) + verticalOffset;
 
@@ -350,9 +353,21 @@ void AudioLevelRenderer::drawBlockLines(QPainter &painter, const RenderData &dat
     int blockLineLength = secondaryLen - 2 * blockLineGap;
     int effectiveBorderOffset = data.layoutState.getEffectiveBorderOffset();
 
+    // Batch every line into a single drawLines() call and skip the part of the
+    // meter outside the dirty region. This used to be one drawLine() per
+    // 4px block per channel per frame (hundreds of calls per meter).
+    QRectF clip = painter.clipBoundingRect();
+    if (clip.isEmpty()) {
+        clip = QRectF(-1e6, -1e6, 2e6, 2e6);
+    }
+    m_blockLineBuffer.clear();
+    m_blockLineBuffer.reserve(qMax(0, data.primaryAxisLength / BLOCK_LINE_SPACING) * qMax(1, data.audioChannels) + 2 * data.audioChannels);
+
     if (data.orientation == Qt::Horizontal) {
+        const int firstX = qMax(BLOCK_LINE_SPACING, snapUp(qMax(0, int(clip.left()))));
+        const int lastX = qMin(data.primaryAxisLength - 1, int(clip.right()) + 1);
         // block lines for the value
-        for (int x = BLOCK_LINE_SPACING; x < data.primaryAxisLength; x = x + BLOCK_LINE_SPACING) {
+        for (int x = firstX; x <= lastX; x = x + BLOCK_LINE_SPACING) {
             for (int i = 0; i < data.audioChannels; i++) {
                 // Don't draw block lines for channels with no audio data
                 if (data.valuePrimaryAxisPositions.at(i) == NO_AUDIO_PRIMARY_AXIS_POSITION) {
@@ -362,12 +377,11 @@ void AudioLevelRenderer::drawBlockLines(QPainter &painter, const RenderData &dat
                 if (x > snapUp(data.valuePrimaryAxisPositions.at(i))) {
                     continue;
                 }
-                // Draw only in the meter area (not in label area)
                 qreal borderOffset = CHANNEL_BORDER_WIDTH + i * (secondaryLen + CHANNEL_BORDER_WIDTH);
                 qreal lineStart = borderOffset + blockLineGap - HIDPI_OFFSET_ADJUSTMENT;
                 qreal lineEnd = lineStart + blockLineLength + HIDPI_LENGTH_ADJUSTMENT;
                 if (lineStart < lineEnd) {
-                    painter.drawLine(PainterUtils::adjustedVerticalLine(x, lineStart, lineEnd, pen.widthF()));
+                    m_blockLineBuffer.append(PainterUtils::adjustedVerticalLine(x, lineStart, lineEnd, pen.widthF()));
                 }
             }
         }
@@ -381,13 +395,18 @@ void AudioLevelRenderer::drawBlockLines(QPainter &painter, const RenderData &dat
             qreal lineStart = borderOffset + blockLineGap - HIDPI_OFFSET_ADJUSTMENT;
             qreal lineEnd = lineStart + blockLineLength + HIDPI_LENGTH_ADJUSTMENT;
             if (lineStart < lineEnd) {
-                painter.drawLine(PainterUtils::adjustedVerticalLine(x, lineStart, lineEnd, pen.widthF()));
-                painter.drawLine(PainterUtils::adjustedVerticalLine(x + BLOCK_LINE_SPACING, lineStart, lineEnd, pen.widthF()));
+                m_blockLineBuffer.append(PainterUtils::adjustedVerticalLine(x, lineStart, lineEnd, pen.widthF()));
+                m_blockLineBuffer.append(PainterUtils::adjustedVerticalLine(x + BLOCK_LINE_SPACING, lineStart, lineEnd, pen.widthF()));
             }
         }
     } else {
+        const int topY = CHANNEL_BORDER_WIDTH + data.primaryAxisLength - BLOCK_LINE_SPACING;
+        // Largest block-line y inside the clip, keeping the original 4px phase
+        const int limitY = qMin(topY, int(clip.bottom()) + 1);
+        const int firstY = limitY - ((topY - limitY) % BLOCK_LINE_SPACING);
+        const int lastY = qMax(CHANNEL_BORDER_WIDTH + 1, int(clip.top()));
         // block lines for the value
-        for (int y = CHANNEL_BORDER_WIDTH + data.primaryAxisLength - BLOCK_LINE_SPACING; y > CHANNEL_BORDER_WIDTH; y -= BLOCK_LINE_SPACING) {
+        for (int y = firstY; y >= lastY; y -= BLOCK_LINE_SPACING) {
             for (int i = 0; i < data.audioChannels; ++i) {
                 // Don't draw block lines for channels with no audio data
                 if (data.valuePrimaryAxisPositions.at(i) == NO_AUDIO_PRIMARY_AXIS_POSITION) {
@@ -397,12 +416,11 @@ void AudioLevelRenderer::drawBlockLines(QPainter &painter, const RenderData &dat
                 if (y < snapDown(data.valuePrimaryAxisPositions.at(i))) {
                     continue;
                 }
-                // Draw line perpendicular to primary axis for this channel.
                 qreal borderOffset = effectiveBorderOffset + CHANNEL_BORDER_WIDTH + i * (secondaryLen + CHANNEL_BORDER_WIDTH);
                 qreal lineStart = borderOffset + blockLineGap - HIDPI_OFFSET_ADJUSTMENT;
                 qreal lineEnd = lineStart + blockLineLength + HIDPI_LENGTH_ADJUSTMENT;
                 if (lineStart < lineEnd) {
-                    painter.drawLine(PainterUtils::adjustedHorizontalLine(y, lineStart, lineEnd, pen.widthF()));
+                    m_blockLineBuffer.append(PainterUtils::adjustedHorizontalLine(y, lineStart, lineEnd, pen.widthF()));
                 }
             }
         }
@@ -416,19 +434,42 @@ void AudioLevelRenderer::drawBlockLines(QPainter &painter, const RenderData &dat
             qreal lineStart = borderOffset + blockLineGap - HIDPI_OFFSET_ADJUSTMENT;
             qreal lineEnd = lineStart + blockLineLength + HIDPI_LENGTH_ADJUSTMENT;
             if (lineStart < lineEnd) {
-                painter.drawLine(PainterUtils::adjustedHorizontalLine(y, lineStart, lineEnd, pen.widthF()));
-                painter.drawLine(PainterUtils::adjustedHorizontalLine(y - BLOCK_LINE_SPACING, lineStart, lineEnd, pen.widthF()));
+                m_blockLineBuffer.append(PainterUtils::adjustedHorizontalLine(y, lineStart, lineEnd, pen.widthF()));
+                m_blockLineBuffer.append(PainterUtils::adjustedHorizontalLine(y - BLOCK_LINE_SPACING, lineStart, lineEnd, pen.widthF()));
             }
         }
     }
+    if (!m_blockLineBuffer.isEmpty()) {
+        painter.drawLines(m_blockLineBuffer.constData(), m_blockLineBuffer.size());
+    }
 }
 
-void AudioLevelRenderer::drawChannelPeakIndicator(QPainter &painter, const RenderData &data, int channelIndex) const
+AudioLevelRenderer::PeakColors AudioLevelRenderer::makePeakColors(const RenderData &data)
+{
+    if (AudioLevelConfig::instance().peakIndicatorStyle() == AudioLevel::PeakIndicatorStyle::Colorful) {
+        const auto levelColors = AudioLevelStyleProvider::instance().getLevelsFillColors();
+        return {levelColors.green, levelColors.yellow, levelColors.red};
+    }
+    const QColor mono = data.palette.color(QPalette::WindowText);
+    return {mono, mono, mono};
+}
+
+QColor AudioLevelRenderer::peakColorFor(const PeakColors &colors, double peakDecibels)
+{
+    if (peakDecibels > AudioLevelStyleProvider::LevelColors::yellowThreshold) {
+        return colors.high;
+    }
+    if (peakDecibels > AudioLevelStyleProvider::LevelColors::greenThreshold) {
+        return colors.mid;
+    }
+    return colors.low;
+}
+
+void AudioLevelRenderer::drawChannelPeakIndicator(QPainter &painter, const RenderData &data, int channelIndex, const QColor &peakColor,
+                                                  bool blockLines) const
 {
     bool drawPeak = data.peakPrimaryAxisPositions.at(channelIndex) != NO_AUDIO_PRIMARY_AXIS_POSITION;
     if (!drawPeak) return;
-
-    QColor peakColor = AudioLevelStyleProvider::instance().getPeakColor(data.palette, data.peakDecibels.at(channelIndex));
 
     // To fix glitches in HiDPI with fractional scaling lets slightly enlarge the drawing area as we could otherwise end up with a gap of 1px between the levels
     // fill and the border. We'll have to redraw the borders to ensure they are not covered by the levels.
@@ -439,7 +480,7 @@ void AudioLevelRenderer::drawChannelPeakIndicator(QPainter &painter, const Rende
     if (data.orientation == Qt::Horizontal) {
         qreal peakX;
         qreal peakWidth;
-        if (AudioLevelConfig::instance().drawBlockLines()) {
+        if (blockLines) {
             peakX = snapDown(data.peakPrimaryAxisPositions[channelIndex]);
             peakWidth = BLOCK_LINE_SPACING;
         } else {
@@ -453,7 +494,7 @@ void AudioLevelRenderer::drawChannelPeakIndicator(QPainter &painter, const Rende
     } else {
         qreal peakY;
         qreal peakHeight;
-        if (AudioLevelConfig::instance().drawBlockLines()) {
+        if (blockLines) {
             peakY = snapUp(data.peakPrimaryAxisPositions[channelIndex]);
             peakHeight = BLOCK_LINE_SPACING;
         } else {
@@ -468,9 +509,12 @@ void AudioLevelRenderer::drawChannelPeakIndicator(QPainter &painter, const Rende
     }
 }
 
-void AudioLevelRenderer::drawChannelLevelsSolid(QPainter &painter, const RenderData &data) const
+void AudioLevelRenderer::drawChannelLevelsSolid(QPainter &painter, const RenderData &data, const PeakColors &peakColors, bool blockLines) const
 {
     auto levelColors = AudioLevelStyleProvider::instance().getLevelsFillColors();
+    // Threshold positions are the same for every channel: compute once.
+    const int greenOffset = dBToPrimaryOffset(AudioLevelStyleProvider::LevelColors::greenThreshold, data.maxDb, data.primaryAxisLength, data.orientation);
+    const int yellowOffset = dBToPrimaryOffset(AudioLevelStyleProvider::LevelColors::yellowThreshold, data.maxDb, data.primaryAxisLength, data.orientation);
 
     for (int i = 0; i < data.audioChannels; i++) {
         double value = data.valueDecibels.at(i);
@@ -490,59 +534,67 @@ void AudioLevelRenderer::drawChannelLevelsSolid(QPainter &painter, const RenderD
             if (data.orientation == Qt::Horizontal) {
                 if (drawGreen) {
                     segStart = CHANNEL_BORDER_WIDTH;
-                    segEnd =
-                        qMin(dBToPrimaryOffset(AudioLevelStyleProvider::LevelColors::greenThreshold, data.maxDb, data.primaryAxisLength, data.orientation) - 1,
-                             valuePrimaryAxisPosition);
-                    if (AudioLevelConfig::instance().drawBlockLines()) segEnd = snapUp(segEnd);
+                    segEnd = qMin(greenOffset - 1, valuePrimaryAxisPosition);
+                    if (blockLines) segEnd = snapUp(segEnd);
                     painter.fillRect(QRectF(segStart, secondaryOffset, segEnd - segStart, secondaryLength), levelColors.green);
                 }
                 if (drawYellow) {
                     segStart = segEnd;
-                    segEnd =
-                        qMin(dBToPrimaryOffset(AudioLevelStyleProvider::LevelColors::yellowThreshold, data.maxDb, data.primaryAxisLength, data.orientation) - 1,
-                             valuePrimaryAxisPosition);
-                    if (AudioLevelConfig::instance().drawBlockLines()) segEnd = snapUp(segEnd);
+                    segEnd = qMin(yellowOffset - 1, valuePrimaryAxisPosition);
+                    if (blockLines) segEnd = snapUp(segEnd);
                     painter.fillRect(QRectF(segStart, secondaryOffset, segEnd - segStart, secondaryLength), levelColors.yellow);
                 }
                 if (drawRed) {
                     segStart = segEnd;
                     segEnd = valuePrimaryAxisPosition;
-                    if (AudioLevelConfig::instance().drawBlockLines()) segEnd = snapUp(segEnd);
+                    if (blockLines) segEnd = snapUp(segEnd);
                     painter.fillRect(QRectF(segStart, secondaryOffset, segEnd - segStart, secondaryLength), levelColors.red);
                 }
             } else { // Vertical orientation
                 qreal verticalOffset = data.showClippingIndicator ? CLIPPING_INDICATOR_SIZE + CLIPPING_INDICATOR_SPACING : 0;
                 if (drawGreen) {
                     segStart = verticalOffset + CHANNEL_BORDER_WIDTH + data.primaryAxisLength;
-                    segEnd =
-                        qMax(dBToPrimaryOffset(AudioLevelStyleProvider::LevelColors::greenThreshold, data.maxDb, data.primaryAxisLength, data.orientation) - 1,
-                             valuePrimaryAxisPosition);
-                    if (AudioLevelConfig::instance().drawBlockLines()) segEnd = snapDown(segEnd);
+                    segEnd = qMax(greenOffset - 1, valuePrimaryAxisPosition);
+                    if (blockLines) segEnd = snapDown(segEnd);
                     painter.fillRect(QRectF(secondaryOffset, segEnd + verticalOffset, secondaryLength, segStart - segEnd), levelColors.green);
                 }
                 if (drawYellow) {
                     segStart = segEnd;
-                    segEnd =
-                        qMax(dBToPrimaryOffset(AudioLevelStyleProvider::LevelColors::yellowThreshold, data.maxDb, data.primaryAxisLength, data.orientation) - 1,
-                             valuePrimaryAxisPosition);
-                    if (AudioLevelConfig::instance().drawBlockLines()) segEnd = snapDown(segEnd);
+                    segEnd = qMax(yellowOffset - 1, valuePrimaryAxisPosition);
+                    if (blockLines) segEnd = snapDown(segEnd);
                     painter.fillRect(QRectF(secondaryOffset, segEnd + verticalOffset, secondaryLength, segStart - segEnd), levelColors.yellow);
                 }
                 if (drawRed) {
                     segStart = segEnd;
                     segEnd = valuePrimaryAxisPosition;
-                    if (AudioLevelConfig::instance().drawBlockLines()) segEnd = snapDown(segEnd);
+                    if (blockLines) segEnd = snapDown(segEnd);
                     segEnd += CHANNEL_BORDER_WIDTH;
                     painter.fillRect(QRectF(secondaryOffset, segEnd + verticalOffset, secondaryLength, segStart - segEnd), levelColors.red);
                 }
             }
         }
-        drawChannelPeakIndicator(painter, data, i);
+        drawChannelPeakIndicator(painter, data, i, peakColorFor(peakColors, data.peakDecibels.at(i)), blockLines);
     }
 }
 
-void AudioLevelRenderer::drawChannelLevelsGradient(QPainter &painter, const RenderData &data) const
+void AudioLevelRenderer::drawChannelLevelsGradient(QPainter &painter, const RenderData &data, const PeakColors &peakColors, bool blockLines) const
 {
+    // The gradient is identical for every channel and its coordinates are
+    // absolute, so build it once and fill only up to the current level. The
+    // old code rasterized the full gradient per channel and then painted the
+    // channel background color back over the part above the level; that
+    // background is already in the cached background pixmap underneath.
+    QLinearGradient gradient = AudioLevelStyleProvider::instance().getLevelsFillGradient(data.orientation, data.maxDb);
+    const qreal verticalOffset = data.showClippingIndicator ? CLIPPING_INDICATOR_SIZE + CLIPPING_INDICATOR_SPACING : 0;
+    if (data.orientation == Qt::Horizontal) {
+        gradient.setStart(CHANNEL_BORDER_WIDTH, 0);
+        gradient.setFinalStop(data.primaryAxisLength, 0);
+    } else {
+        gradient.setStart(0, verticalOffset + CHANNEL_BORDER_WIDTH + data.primaryAxisLength);
+        gradient.setFinalStop(0, verticalOffset + CHANNEL_BORDER_WIDTH);
+    }
+    painter.setOpacity(1.0);
+
     for (int i = 0; i < data.audioChannels; i++) {
         // To fix glitches in HiDPI with fractional scaling lets slightly enlarge the drawing area as we could otherwise end up with a gap of 1px between the
         // levels fill and the border. We'll have to redraw the borders to ensure they are not covered by the levels.
@@ -552,40 +604,35 @@ void AudioLevelRenderer::drawChannelLevelsGradient(QPainter &painter, const Rend
         int valuePrimaryOffset = data.valuePrimaryAxisPositions[i];
         bool drawLevels = data.valueDecibels.at(i) > MIN_DISPLAY_DB;
         if (drawLevels) {
-            QColor bgColor = AudioLevelStyleProvider::instance().getChannelBackgroundColor(data.palette);
-            painter.setOpacity(1.0);
             if (data.orientation == Qt::Horizontal) {
-                QLinearGradient gradient = AudioLevelStyleProvider::instance().getLevelsFillGradient(data.orientation, data.maxDb);
-                gradient.setStart(CHANNEL_BORDER_WIDTH, 0);
-                gradient.setFinalStop(data.primaryAxisLength, 0);
-                painter.fillRect(QRectF(CHANNEL_BORDER_WIDTH, secondaryOffset, data.primaryAxisLength - CHANNEL_BORDER_WIDTH, secondaryLength), gradient);
-                if (valuePrimaryOffset < data.primaryAxisLength) {
-                    painter.fillRect(QRectF(valuePrimaryOffset, secondaryOffset, data.primaryAxisLength - valuePrimaryOffset, secondaryLength), bgColor);
+                const qreal fillWidth = qMin(valuePrimaryOffset, data.primaryAxisLength) - CHANNEL_BORDER_WIDTH;
+                if (fillWidth > 0) {
+                    painter.fillRect(QRectF(CHANNEL_BORDER_WIDTH, secondaryOffset, fillWidth, secondaryLength), gradient);
                 }
             } else {
-                QLinearGradient gradient = AudioLevelStyleProvider::instance().getLevelsFillGradient(data.orientation, data.maxDb);
-                qreal verticalOffset = data.showClippingIndicator ? CLIPPING_INDICATOR_SIZE + CLIPPING_INDICATOR_SPACING : 0;
-                gradient.setStart(0, verticalOffset + CHANNEL_BORDER_WIDTH + data.primaryAxisLength);
-                gradient.setFinalStop(0, verticalOffset + CHANNEL_BORDER_WIDTH);
-                painter.fillRect(QRectF(secondaryOffset, verticalOffset + CHANNEL_BORDER_WIDTH, secondaryLength, data.primaryAxisLength), gradient);
-                if (valuePrimaryOffset > CHANNEL_BORDER_WIDTH) {
-                    painter.fillRect(QRectF(secondaryOffset, verticalOffset + CHANNEL_BORDER_WIDTH, secondaryLength, valuePrimaryOffset - CHANNEL_BORDER_WIDTH),
-                                     bgColor);
+                const qreal fillTop = verticalOffset + qMax(valuePrimaryOffset, CHANNEL_BORDER_WIDTH);
+                const qreal fillHeight = verticalOffset + CHANNEL_BORDER_WIDTH + data.primaryAxisLength - fillTop;
+                if (fillHeight > 0) {
+                    painter.fillRect(QRectF(secondaryOffset, fillTop, secondaryLength, fillHeight), gradient);
                 }
             }
         }
-        drawChannelPeakIndicator(painter, data, i);
+        drawChannelPeakIndicator(painter, data, i, peakColorFor(peakColors, data.peakDecibels.at(i)), blockLines);
     }
 }
 
 void AudioLevelRenderer::drawChannelLevels(QPainter &painter, const RenderData &data)
 {
+    const bool drawBlockLinesFlag = AudioLevelConfig::instance().drawBlockLines();
+    const PeakColors peakColors = makePeakColors(data);
     if (AudioLevelConfig::instance().levelStyle() == AudioLevel::LevelStyle::Solid) {
-        drawChannelLevelsSolid(painter, data);
+        drawChannelLevelsSolid(painter, data, peakColors, drawBlockLinesFlag);
     } else if (AudioLevelConfig::instance().levelStyle() == AudioLevel::LevelStyle::Gradient) {
-        drawChannelLevelsGradient(painter, data);
+        drawChannelLevelsGradient(painter, data, peakColors, drawBlockLinesFlag);
     }
-    drawBlockLines(painter, data);
+    if (drawBlockLinesFlag) {
+        drawBlockLines(painter, data);
+    }
 }
 
 void AudioLevelRenderer::drawClippingIndicators(QPainter &painter, const RenderData &data)
@@ -594,10 +641,25 @@ void AudioLevelRenderer::drawClippingIndicators(QPainter &painter, const RenderD
         return;
     }
 
-    QColor borderColor = AudioLevelStyleProvider::instance().getBorderColor(data.palette, data.isEnabled);
+    // getBorderColor() builds a KColorScheme; cache it (and the neutral fill)
+    // until the palette colors they derive from actually change.
+    const QColor windowColor = data.palette.color(QPalette::Window);
+    const QColor windowTextColor = data.palette.color(QPalette::WindowText);
+    if (!m_clippingColorsValid || m_clippingColorsEnabled != data.isEnabled || m_clippingColorsGroup != data.palette.currentColorGroup() ||
+        m_clippingKeyWindow != windowColor || m_clippingKeyWindowText != windowTextColor) {
+        m_clippingBorderColor = AudioLevelStyleProvider::instance().getBorderColor(data.palette, data.isEnabled);
+        m_clippingNeutralColor = AudioLevelStyleProvider::instance().getChannelBackgroundColor(data.palette);
+        m_clippingKeyWindow = windowColor;
+        m_clippingKeyWindowText = windowTextColor;
+        m_clippingColorsGroup = data.palette.currentColorGroup();
+        m_clippingColorsEnabled = data.isEnabled;
+        m_clippingColorsValid = true;
+    }
+    const QColor borderColor = m_clippingBorderColor;
     QColor clippingColor = AudioLevelStyleProvider::instance().getClippingColor();
-    QColor neutralColor = AudioLevelStyleProvider::instance().getChannelBackgroundColor(data.palette);
+    const QColor neutralColor = m_clippingNeutralColor;
 
+    painter.setPen(QPen(borderColor, CHANNEL_BORDER_WIDTH));
     for (int i = 0; i < data.audioChannels; i++) {
 
         bool isClipping = data.clippingStates[i];
@@ -617,7 +679,6 @@ void AudioLevelRenderer::drawClippingIndicators(QPainter &painter, const RenderD
             qreal indicatorHeight = secondaryLength;
 
             painter.fillRect(QRectF(indicatorX, indicatorY, indicatorWidth, indicatorHeight), fillColor);
-            painter.setPen(QPen(borderColor, CHANNEL_BORDER_WIDTH));
             painter.drawRect(QRectF(indicatorX, indicatorY, indicatorWidth, indicatorHeight));
         } else {
             // Draw clipping indicator above the levels
@@ -627,7 +688,6 @@ void AudioLevelRenderer::drawClippingIndicators(QPainter &painter, const RenderD
             qreal indicatorHeight = CLIPPING_INDICATOR_SIZE;
 
             painter.fillRect(QRectF(indicatorX, indicatorY, indicatorWidth, indicatorHeight), fillColor);
-            painter.setPen(QPen(borderColor, CHANNEL_BORDER_WIDTH));
             painter.drawRect(QRectF(indicatorX, indicatorY, indicatorWidth, indicatorHeight));
         }
     }

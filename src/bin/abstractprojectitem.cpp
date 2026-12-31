@@ -57,6 +57,12 @@ std::shared_ptr<AbstractProjectItem> AbstractProjectItem::parent() const
 
 void AbstractProjectItem::setRefCount(uint sequenceCount, uint totalCount)
 {
+    if (sequenceCount == m_currentSequenceUsage && totalCount == m_totalUsage && m_VideoUsage == totalCount - m_AudioUsage) {
+        // No change: skip the dataChanged emission (and the repaint and
+        // proxy re-filter it triggers). Recomputed for every clip on
+        // timeline load / sequence switch.
+        return;
+    }
     if (sequenceCount == totalCount) {
         if (sequenceCount == 0) {
             m_usageText.clear();
@@ -68,7 +74,9 @@ void AbstractProjectItem::setRefCount(uint sequenceCount, uint totalCount)
     }
     m_currentSequenceUsage = sequenceCount;
     m_totalUsage = totalCount;
-    m_VideoUsage = totalCount - m_AudioUsage;
+    // m_AudioUsage can transiently exceed totalCount if register/deregister
+    // pairing drifted; saturate instead of wrapping the unsigned counter.
+    m_VideoUsage = totalCount > m_AudioUsage ? totalCount - m_AudioUsage : 0;
     if (auto ptr = m_model.lock())
         std::static_pointer_cast<ProjectItemModel>(ptr)->onItemUpdated(
             std::static_pointer_cast<AbstractProjectItem>(shared_from_this()),
@@ -91,8 +99,12 @@ void AbstractProjectItem::addRef()
 
 void AbstractProjectItem::removeRef()
 {
-    m_currentSequenceUsage--;
-    m_totalUsage--;
+    if (m_currentSequenceUsage > 0) {
+        m_currentSequenceUsage--;
+    }
+    if (m_totalUsage > 0) {
+        m_totalUsage--;
+    }
     if (auto ptr = m_model.lock())
         std::static_pointer_cast<ProjectItemModel>(ptr)->onItemUpdated(std::static_pointer_cast<AbstractProjectItem>(shared_from_this()),
                                                                        {AbstractProjectItem::UsageCount});

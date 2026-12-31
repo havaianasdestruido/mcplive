@@ -92,6 +92,7 @@ private:
     bool m_ticksVisible = true;
     bool m_tickLabelsVisible = true;
     QPixmap m_backgroundCache;
+    bool m_backgroundDirty = true;
     int m_maxLabelWidth; // Store the maximum width needed for labels
     bool m_knobHovered = false;
     bool m_knobFocused = false;
@@ -110,7 +111,8 @@ private:
     void drawLabels(QPainter &painter, const QRectF &labelRect, const QRectF &tickRect);
     int valueFromPosition(qreal pos) const;
     qreal positionFromValue(int value) const;
-    void updateBackgroundCache();
+    void updateBackgroundCache(); // marks the background dirty; rebuilt lazily in paintEvent
+    void rebuildBackgroundCache();
     int calculateMaxLabelWidth(const std::list<int> &tickPositions) const;
     QSizeF calculateKnobSize() const;
     QSizeF calculateTickSize() const;

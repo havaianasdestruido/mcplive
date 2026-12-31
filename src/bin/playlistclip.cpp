@@ -133,7 +133,7 @@ void PlaylistClip::parsePlaylistProps()
         while (ix.hasNext()) {
             ix.next();
             if (playlist.property_exists(ix.value().toUtf8().constData())) {
-                m_extraProperties.insert(ix.key(), qstrdup(playlist.get(ix.value().toUtf8().constData())));
+                m_extraProperties.insert(ix.key(), QString(playlist.get(ix.value().toUtf8().constData())));
             }
         }
         int max = playlist.count();
@@ -149,9 +149,9 @@ void PlaylistClip::parsePlaylistProps()
                     SequenceInfo info;
                     Mlt::Properties props(prod->parent());
                     const QUuid sequenceUuid(props.get("kdenlive:uuid"));
-                    info.sequenceName = qstrdup(props.get("kdenlive:clipname"));
-                    info.sequenceId = qstrdup(props.get("id"));
-                    info.sequenceDuration = qstrdup(props.get("kdenlive:duration"));
+                    info.sequenceName = QString(props.get("kdenlive:clipname"));
+                    info.sequenceId = QString(props.get("id"));
+                    info.sequenceDuration = QString(props.get("kdenlive:duration"));
                     info.sequenceFrameDuration = m_masterProducer->time_to_frames(info.sequenceDuration.toUtf8().constData());
                     m_sequences.insert(sequenceUuid, info);
                 }
@@ -325,10 +325,11 @@ std::unique_ptr<Mlt::Producer> PlaylistClip::sequenceThumProducer(const QUuid &s
 
 size_t PlaylistClip::sequenceFrameDuration(const QUuid &uuid)
 {
-    if (!m_sequences.contains(uuid)) {
+    const auto it = m_sequences.constFind(uuid);
+    if (it == m_sequences.constEnd()) {
         return frameDuration();
     }
-    return size_t(m_sequences.value(uuid).sequenceFrameDuration);
+    return size_t(it.value().sequenceFrameDuration);
 }
 
 bool PlaylistClip::isActiveTimeline(const QUuid &uuid) const

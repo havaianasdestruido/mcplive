@@ -19,6 +19,9 @@
 #include <KUrlRequesterDialog>
 
 #include <QCryptographicHash>
+#include <QElapsedTimer>
+#include <algorithm>
+#include <memory>
 #include <QStandardPaths>
 
 QDebug operator<<(QDebug qd, const DocumentChecker::DocumentResource &item)
@@ -135,7 +138,7 @@ bool DocumentChecker::resolveProblemsWithGUI()
         return true;
     }
     Q_EMIT pCore->GUISetupDone();
-    DCResolveDialog *d = new DCResolveDialog(m_items, m_url);
+    std::unique_ptr<DCResolveDialog> d(new DCResolveDialog(m_items, m_url));
     // d->show(getInfoMessages());
     if (d->exec() == QDialog::Rejected) {
         return false;
@@ -194,15 +197,37 @@ bool DocumentChecker::resolveProblemsWithGUI()
     return true;
 }
 
+bool DocumentChecker::resolveProblemsHeadless()
+{
+    QDomNodeList producers = m_doc.elementsByTagName(QStringLiteral("producer"));
+    QDomNodeList chains = m_doc.elementsByTagName(QStringLiteral("chain"));
+    QDomNodeList trans = m_doc.elementsByTagName(QStringLiteral("transition"));
+    QDomNodeList filters = m_doc.elementsByTagName(QStringLiteral("filter"));
+    for (const auto &item : std::as_const(m_items)) {
+        qInfo() << item;
+        // Only automatic fixes are applied without a user decision.
+        // Missing clips keep their original resource so the loaded
+        // project reports them as missing and they can be relinked;
+        // Reload already dropped the stale hash in hasErrorInProject().
+        if (item.status == MissingStatus::Fixed) {
+            fixMissingItem(item, producers, chains, trans, filters);
+            m_doc.documentElement().setAttribute(QStringLiteral("modified"), 1);
+        }
+    }
+    return true;
+}
+
 bool DocumentChecker::hasErrorInProject()
 {
     Q_EMIT pCore->loadingMessageNewStage(i18n("Checking for missing items…"), 0);
     m_items.clear();
+    m_binIds.clear();
+    m_missingMainBin = false;
 
     QString storageFolder;
     QDir projectDir(m_url.adjusted(QUrl::RemoveFilename).toLocalFile());
     QDomNodeList playlists = m_doc.elementsByTagName(QStringLiteral("playlist"));
-    QStringList timelinePreviewIds;
+    QSet<QString> timelinePreviewIds;
     QDomElement mainBinPlaylist;
     for (int i = 0; i < playlists.count(); ++i) {
         QDomElement pl = playlists.at(i).toElement();
@@ -211,7 +236,14 @@ bool DocumentChecker::hasErrorInProject()
             mainBinPlaylist = pl;
             // ensure the documentid is valid
             m_documentid = Xml::getXmlProperty(mainBinPlaylist, QStringLiteral("kdenlive:docproperties.documentid"));
-            if (m_documentid.isEmpty()) {
+            // The id is interpolated into filesystem paths (cache folder,
+            // backup file names, subtitle temp files), so anything but the
+            // numeric ids Kdenlive generates (ms since epoch) is invalid:
+            // a crafted project could otherwise traverse out of those
+            // folders (e.g. documentid "../../x" in cachefiles/<id>).
+            const bool documentIdIsNumeric =
+                !m_documentid.isEmpty() && std::all_of(m_documentid.cbegin(), m_documentid.cend(), [](QChar c) { return c.isDigit(); });
+            if (!documentIdIsNumeric) {
                 // invalid document id, recreate one
                 m_documentid = QString::number(QDateTime::currentMSecsSinceEpoch());
                 Xml::setXmlProperty(mainBinPlaylist, QStringLiteral("kdenlive:docproperties.documentid"), m_documentid);
@@ -303,21 +335,25 @@ bool DocumentChecker::hasErrorInProject()
 
             // get bin ids
             m_binEntries = mainBinPlaylist.elementsByTagName(QLatin1String("entry"));
+            m_binIds.reserve(m_binEntries.count());
             for (int i = 0; i < m_binEntries.count(); ++i) {
                 QDomElement e = m_binEntries.item(i).toElement();
-                m_binIds << e.attribute(QStringLiteral("producer"));
+                m_binIds.insert(e.attribute(QStringLiteral("producer")));
             }
         } else if (Xml::getXmlProperty(pl, QStringLiteral("kdenlive:playlistid")) == QLatin1String("timeline_preview")) {
             // list timeline preview producers
             QDomNodeList entries = pl.elementsByTagName(QLatin1String("entry"));
             for (int i = 0; i < entries.count(); ++i) {
                 QDomElement e = entries.item(i).toElement();
-                timelinePreviewIds << e.attribute(QStringLiteral("producer"));
+                timelinePreviewIds.insert(e.attribute(QStringLiteral("producer")));
             }
         }
     }
     if (mainBinPlaylist.isNull()) {
-        // Cannot recover the project, abort
+        // Cannot recover the project, abort. Flag it explicitly: returning
+        // true with an empty m_items made callers treat this as "problems
+        // resolved" and fail later with no error message at all.
+        m_missingMainBin = true;
         return true;
     }
 
@@ -334,7 +370,7 @@ bool DocumentChecker::hasErrorInProject()
 
     m_safeImages.clear();
     m_processedFonts.clear();
-    QStringList remoteResources;
+    QSet<QString> remoteResources;
 
     const int taskCount = documentProducers.count() + documentChains.count() + documentTractors.count();
     Q_EMIT pCore->loadingMessageNewStage(i18n("Checking for missing items…"), taskCount);
@@ -362,7 +398,7 @@ bool DocumentChecker::hasErrorInProject()
             item.status = MissingStatus::Remote;
             item.originalFilePath = resource;
             m_items.push_back(item);
-            remoteResources << resource;
+            remoteResources.insert(resource);
         }
         if (!m_binIds.contains(id)) {
             if (timelinePreviewIds.contains(id)) {
@@ -401,7 +437,7 @@ bool DocumentChecker::hasErrorInProject()
             item.status = MissingStatus::Remote;
             item.originalFilePath = resource;
             m_items.push_back(item);
-            remoteResources << resource;
+            remoteResources.insert(resource);
         }
         if (!m_binIds.contains(id)) {
             // This is a timeline producer, ensure it has a bin entry and uuid_control
@@ -459,7 +495,7 @@ bool DocumentChecker::hasErrorInProject()
             entry.setAttribute(QStringLiteral("in"), QStringLiteral("0"));
             entry.setAttribute(QStringLiteral("out"), QStringLiteral("-1"));
             entry.setAttribute(QStringLiteral("producer"), t.value().first);
-            m_binIds << t.value().first;
+            m_binIds.insert(t.value().first);
             DocumentResource item;
             item.type = MissingType::MissingBinClip;
             item.status = MissingStatus::Fixed;
@@ -525,7 +561,13 @@ bool DocumentChecker::hasErrorInProject()
             // Process removal from end
             int x = tracksToRemove.takeLast();
             QDomNode nodeToRemove = tracks.item(x);
-            e.removeChild(nodeToRemove);
+            // tracks comes from elementsByTagName, so a self-referencing
+            // track can be nested below e; removeChild on e would silently
+            // fail and keep the circular reference in the project.
+            QDomNode parent = nodeToRemove.parentNode();
+            if (!parent.isNull()) {
+                parent.removeChild(nodeToRemove);
+            }
             circularRefs << tractorName;
         }
     }
@@ -915,15 +957,17 @@ void DocumentChecker::checkMissingImagesAndFonts(const QStringList &images, cons
             }
             m_items.push_back(item);
         } else {
-            m_safeImages.append(img);
+            m_safeImages.insert(img);
         }
     }
-    for (const QString &fontelement : fonts) {
-        if (m_processedFonts.contains(fontelement)) {
+    for (const QString &rawFont : fonts) {
+        const QString fontelement = rawFont.trimmed();
+        if (fontelement.isEmpty() || m_processedFonts.contains(fontelement)) {
             continue;
         }
         QFont f(fontelement);
-        if (fontelement != QFontInfo(f).family()) {
+        // Family matching is case-insensitive ("arial" is not missing).
+        if (fontelement.compare(QFontInfo(f).family(), Qt::CaseInsensitive) != 0) {
             DocumentResource item;
             item.type = MissingType::TitleFont;
             item.originalFilePath = fontelement;
@@ -931,7 +975,7 @@ void DocumentChecker::checkMissingImagesAndFonts(const QStringList &images, cons
             item.status = MissingStatus::Placeholder;
             m_items.push_back(item);
         }
-        m_processedFonts.append(fontelement);
+        m_processedFonts.insert(fontelement);
     }
 }
 
@@ -1331,88 +1375,103 @@ QString DocumentChecker::searchLuma(const QDir &dir, const QString &file)
     return result.isEmpty() ? searchPathRecursively(dir, QFileInfo(file).fileName()) : result;
 }
 
-QString DocumentChecker::searchPathRecursively(const QDir &dir, const QString &fileName, ClipType::ProducerType type)
+namespace {
+// The recursive relink searches run on the GUI thread and used to call
+// qApp->processEvents() once per directory (searchPath/searchDir) or
+// once per file (searchFile): spinning the event loop thousands of
+// times per search, each spin re-entering paint/timer handling. Keep
+// the UI responsive with the same mechanism, throttled to ~20 Hz.
+void processSearchEventsThrottled()
 {
-    QString foundFileName;
-    bool patternSlideshow = true;
-    QDir searchDir(dir);
-    QStringList filesAndDirs;
-    qApp->processEvents();
-    /*if (m_abortSearch) {
-        return QString();
-    }*/
-    if (type == ClipType::SlideShow) {
-        if (fileName.contains(QLatin1Char('%'))) {
-            searchDir.setNameFilters({fileName.section(QLatin1Char('%'), 0, -2) + QLatin1Char('*')});
-            filesAndDirs = searchDir.entryList(QDir::Files | QDir::Readable);
-
-        } else {
-            patternSlideshow = false;
-            QString slideDirName = QFileInfo(fileName).dir().dirName();
-            searchDir.setNameFilters({slideDirName});
-            filesAndDirs = searchDir.entryList(QDir::Dirs | QDir::Readable);
-        }
-    } else {
-        searchDir.setNameFilters({fileName});
-        filesAndDirs = searchDir.entryList(QDir::Files | QDir::Readable);
+    static QElapsedTimer timer;
+    if (!timer.isValid()) {
+        timer.start();
+        return;
     }
-    if (!filesAndDirs.isEmpty()) {
-        // File Found
-        if (type == ClipType::SlideShow) {
-            if (patternSlideshow) {
-                return searchDir.absoluteFilePath(fileName);
-            } else {
-                // mime type slideshow
-                searchDir.cd(filesAndDirs.first());
-                return searchDir.absoluteFilePath(QFileInfo(fileName).fileName());
-            }
-        } else {
-            return searchDir.absoluteFilePath(filesAndDirs.first());
-        }
+    if (timer.elapsed() >= 50) {
+        timer.restart();
+        qApp->processEvents();
     }
-    searchDir.setNameFilters(QStringList());
-    filesAndDirs = searchDir.entryList(QDir::Dirs | QDir::Readable | QDir::Executable | QDir::NoDotAndDotDot);
-    for (int i = 0; i < filesAndDirs.size() && foundFileName.isEmpty(); ++i) {
-        foundFileName = searchPathRecursively(searchDir.absoluteFilePath(filesAndDirs.at(i)), fileName, type);
-        if (!foundFileName.isEmpty()) {
-            break;
-        }
-    }
-    return foundFileName;
 }
 
-QString DocumentChecker::searchDirRecursively(const QDir &dir, const QString &matchHash, const QString &fullName)
+// MD5 of the first and last megabyte (whole file when <= 2 MB): the
+// exact bytes searchFileRecursively has always hashed, fed to the hash
+// incrementally instead of copying up to 2 MB into a QByteArray first.
+QString relinkFileHash(const QString &path)
 {
-    qApp->processEvents();
-    /*if (m_abortSearch) {
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) {
         return QString();
-    }*/
-    // Q_EMIT showScanning(i18n("Scanning %1", dir.absolutePath()));
-    QString fileName = QFileInfo(fullName).fileName();
-    // Check main dir
-    QString fileHash = ProjectClip::getFolderHash(dir, fileName).toHex();
-    if (fileHash == matchHash) {
+    }
+    QCryptographicHash hash(QCryptographicHash::Md5);
+    if (file.size() > 1000000 * 2) {
+        hash.addData(file.read(1000000));
+        if (file.seek(file.size() - 1000000)) {
+            hash.addData(file.readAll());
+        }
+    } else {
+        hash.addData(file.readAll());
+    }
+    return QString::fromLatin1(hash.result().toHex());
+}
+
+void buildSearchIndexInto(const QDir &dir, DocumentChecker::SearchIndex &index)
+{
+    processSearchEventsThrottled();
+    // One listing per directory. Name order + files-before-subdirs
+    // reproduces the visit order of searchPathRecursively /
+    // searchFileRecursively (separate name-sorted entryList calls for
+    // files, then for dirs), so first matches are unchanged.
+    const QFileInfoList entries = dir.entryInfoList(QDir::Files | QDir::Dirs | QDir::Readable | QDir::NoDotAndDotDot, QDir::Name);
+    QStringList subDirs;
+    for (const QFileInfo &entry : entries) {
+        if (entry.isFile()) {
+            const QString path = entry.absoluteFilePath();
+            if (!index.firstPathByName.contains(entry.fileName())) {
+                index.firstPathByName.insert(entry.fileName(), path);
+            }
+            index.pathsBySize[entry.size()].append(path);
+        } else if (entry.isDir() && entry.isExecutable()) {
+            subDirs.append(entry.absoluteFilePath());
+        }
+    }
+    for (const QString &subDir : std::as_const(subDirs)) {
+        buildSearchIndexInto(QDir(subDir), index);
+    }
+}
+
+QString searchDirRecursivelyCached(const QDir &dir, const QString &matchHash, const QString &fullName, QHash<QString, QString> &folderHashCache)
+{
+    processSearchEventsThrottled();
+    const QString fileName = QFileInfo(fullName).fileName();
+    // getFolderHash() lists the folder and hashes sample files in it;
+    // the old recursion recomputed it for the same folder at every
+    // level (as a subfolder of its parent, then again as a search
+    // root). Memoize per folder for this one search pass: same visit
+    // order, same result, each folder hashed once.
+    auto folderHash = [&folderHashCache, &fileName](const QDir &folder) {
+        const QString key = folder.absolutePath();
+        auto it = folderHashCache.constFind(key);
+        if (it == folderHashCache.constEnd()) {
+            it = folderHashCache.insert(key, ProjectClip::getFolderHash(folder, fileName).toHex());
+        }
+        return it.value();
+    };
+    if (folderHash(dir) == matchHash) {
         return dir.absoluteFilePath(fileName);
     }
-    // Search subfolders
     const QStringList subDirs = dir.entryList(QDir::AllDirs | QDir::NoDot | QDir::NoDotDot);
     for (const QString &sub : subDirs) {
         QDir subFolder(dir.absoluteFilePath(sub));
-        fileHash = ProjectClip::getFolderHash(subFolder, fileName).toHex();
-        if (fileHash == matchHash) {
+        if (folderHash(subFolder) == matchHash) {
             return subFolder.absoluteFilePath(fileName);
         }
     }
-    /*if (m_abortSearch) {
-        return QString();
-    }*/
-    // Search inside subfolders
     for (const QString &sub : subDirs) {
         QDir subFolder(dir.absoluteFilePath(sub));
         const QStringList subSubDirs = subFolder.entryList(QDir::AllDirs | QDir::NoDot | QDir::NoDotDot);
         for (const QString &subsub : subSubDirs) {
-            QDir subDir(subFolder.absoluteFilePath(subsub));
-            QString result = searchDirRecursively(subDir, matchHash, fullName);
+            QString result = searchDirRecursivelyCached(QDir(subFolder.absoluteFilePath(subsub)), matchHash, fullName, folderHashCache);
             if (!result.isEmpty()) {
                 return result;
             }
@@ -1420,52 +1479,139 @@ QString DocumentChecker::searchDirRecursively(const QDir &dir, const QString &ma
     }
     return QString();
 }
+} // namespace
+
+QString DocumentChecker::searchPathRecursively(const QDir &dir, const QString &fileName, ClipType::ProducerType type)
+{
+    processSearchEventsThrottled();
+    if (type == ClipType::SlideShow) {
+        QDir searchDir(dir);
+        QStringList filesAndDirs;
+        bool patternSlideshow = true;
+        if (fileName.contains(QLatin1Char('%'))) {
+            searchDir.setNameFilters({fileName.section(QLatin1Char('%'), 0, -2) + QLatin1Char('*')});
+            filesAndDirs = searchDir.entryList(QDir::Files | QDir::Readable);
+        } else {
+            patternSlideshow = false;
+            QString slideDirName = QFileInfo(fileName).dir().dirName();
+            searchDir.setNameFilters({slideDirName});
+            filesAndDirs = searchDir.entryList(QDir::Dirs | QDir::Readable);
+        }
+        if (!filesAndDirs.isEmpty()) {
+            if (patternSlideshow) {
+                return searchDir.absoluteFilePath(fileName);
+            }
+            searchDir.cd(filesAndDirs.first());
+            return searchDir.absoluteFilePath(QFileInfo(fileName).fileName());
+        }
+        const QStringList subDirs = searchDir.entryList(QDir::Dirs | QDir::Readable | QDir::Executable | QDir::NoDotAndDotDot);
+        for (const QString &subDir : subDirs) {
+            const QString found = searchPathRecursively(searchDir.absoluteFilePath(subDir), fileName, type);
+            if (!found.isEmpty()) {
+                return found;
+            }
+        }
+        return QString();
+    }
+    // Single listing per directory instead of a name-filtered entryList
+    // plus a dirs entryList (two directory reads + stats of every entry
+    // per level). A file name without glob characters matches exactly,
+    // as the old name filter did; glob names keep pattern semantics.
+    const bool globName = fileName.contains(QLatin1Char('*')) || fileName.contains(QLatin1Char('?')) || fileName.contains(QLatin1Char('['));
+    const QFileInfoList entries = dir.entryInfoList(QDir::Files | QDir::Dirs | QDir::Readable | QDir::NoDotAndDotDot, QDir::Name);
+    QStringList subDirs;
+    for (const QFileInfo &entry : entries) {
+        if (entry.isFile()) {
+            if (globName ? QDir::match(fileName, entry.fileName()) : entry.fileName() == fileName) {
+                return entry.absoluteFilePath();
+            }
+        } else if (entry.isDir() && entry.isExecutable()) {
+            subDirs.append(entry.absoluteFilePath());
+        }
+    }
+    for (const QString &subDir : std::as_const(subDirs)) {
+        const QString found = searchPathRecursively(QDir(subDir), fileName, type);
+        if (!found.isEmpty()) {
+            return found;
+        }
+    }
+    return QString();
+}
+
+DocumentChecker::SearchIndex DocumentChecker::buildSearchIndex(const QDir &dir)
+{
+    SearchIndex index;
+    buildSearchIndexInto(dir, index);
+    return index;
+}
+
+QString DocumentChecker::searchNameInIndex(const SearchIndex &index, const QString &fileName)
+{
+    return index.firstPathByName.value(fileName);
+}
+
+QString DocumentChecker::searchFileInIndex(const SearchIndex &index, const QString &matchSize, const QString &matchHash)
+{
+    if (matchSize.isEmpty() || matchHash.isEmpty()) {
+        // searchFileRecursively only ever matched on size AND hash;
+        // with either missing it found nothing and the caller fell
+        // back to the name search.
+        return QString();
+    }
+    bool ok = false;
+    const qint64 size = matchSize.toLongLong(&ok);
+    if (!ok || QString::number(size) != matchSize) {
+        return QString();
+    }
+    for (const QString &path : index.pathsBySize.value(size)) {
+        processSearchEventsThrottled();
+        auto it = index.hashByPath.constFind(path);
+        if (it == index.hashByPath.constEnd()) {
+            it = index.hashByPath.insert(path, relinkFileHash(path));
+        }
+        if (it.value() == matchHash) {
+            return path;
+        }
+    }
+    return QString();
+}
+
+QString DocumentChecker::searchDirRecursively(const QDir &dir, const QString &matchHash, const QString &fullName)
+{
+    QHash<QString, QString> folderHashCache;
+    return searchDirRecursivelyCached(dir, matchHash, fullName, folderHashCache);
+}
 
 QString DocumentChecker::searchFileRecursively(const QDir &dir, const QString &matchSize, const QString &matchHash, const QString &fileName)
 {
     if (matchSize.isEmpty() && matchHash.isEmpty()) {
         return searchPathRecursively(dir, QUrl::fromLocalFile(fileName).fileName());
     }
-    QString foundFileName;
-    QByteArray fileData;
-    QByteArray fileHash;
-    QStringList filesAndDirs = dir.entryList(QDir::Files | QDir::Readable);
-    for (int i = 0; i < filesAndDirs.size() && foundFileName.isEmpty(); ++i) {
-        qApp->processEvents();
-        /*if (m_abortSearch) {
-            return QString();
-        }*/
-        QFile file(dir.absoluteFilePath(filesAndDirs.at(i)));
-        if (QString::number(file.size()) == matchSize) {
-            if (file.open(QIODevice::ReadOnly)) {
-                /*
-                 * 1 MB = 1 second per 450 files (or faster)
-                 * 10 MB = 9 seconds per 450 files (or faster)
-                 */
-                if (file.size() > 1000000 * 2) {
-                    fileData = file.read(1000000);
-                    if (file.seek(file.size() - 1000000)) {
-                        fileData.append(file.readAll());
-                    }
-                } else {
-                    fileData = file.readAll();
-                }
-                file.close();
-                fileHash = QCryptographicHash::hash(fileData, QCryptographicHash::Md5);
-                if (QString::fromLatin1(fileHash.toHex()) == matchHash) {
-                    return file.fileName();
-                }
+    processSearchEventsThrottled();
+    // Sizes come from the directory listing (entryInfoList) instead of
+    // a QFile::size() stat plus a QString::number() allocation per
+    // file, and the hash is incremental (see relinkFileHash).
+    bool ok = false;
+    const qint64 wantedSize = matchSize.toLongLong(&ok);
+    const bool sizeCanMatch = ok && QString::number(wantedSize) == matchSize;
+    const QFileInfoList entries = dir.entryInfoList(QDir::Files | QDir::Dirs | QDir::Readable | QDir::NoDotAndDotDot, QDir::Name);
+    QStringList subDirs;
+    for (const QFileInfo &entry : entries) {
+        if (entry.isFile()) {
+            if (sizeCanMatch && entry.size() == wantedSize && relinkFileHash(entry.absoluteFilePath()) == matchHash) {
+                return entry.absoluteFilePath();
             }
+        } else if (entry.isDir() && entry.isExecutable()) {
+            subDirs.append(entry.absoluteFilePath());
         }
     }
-    filesAndDirs = dir.entryList(QDir::Dirs | QDir::Readable | QDir::Executable | QDir::NoDotAndDotDot);
-    for (int i = 0; i < filesAndDirs.size() && foundFileName.isEmpty(); ++i) {
-        foundFileName = searchFileRecursively(dir.absoluteFilePath(filesAndDirs.at(i)), matchSize, matchHash, fileName);
-        if (!foundFileName.isEmpty()) {
-            break;
+    for (const QString &subDir : std::as_const(subDirs)) {
+        const QString found = searchFileRecursively(QDir(subDir), matchSize, matchHash, fileName);
+        if (!found.isEmpty()) {
+            return found;
         }
     }
-    return foundFileName;
+    return QString();
 }
 
 QString DocumentChecker::ensureAbsolutePath(QString filepath)
@@ -1709,7 +1855,16 @@ void DocumentChecker::fixTitleFont(const QDomNodeList &producers, const QString 
             QString xml = Xml::getXmlProperty(e, QStringLiteral("xmldata"));
             QStringList fonts = TitleWidget::extractFontList(xml);
             if (fonts.contains(oldFont)) {
-                xml.replace(QStringLiteral("font=\"%1\"").arg(oldFont), QStringLiteral("font=\"%1\"").arg(newFont));
+                // xmldata is serialized XML: attribute values are escaped, so a
+                // hostile font name containing &, <, > or " must be escaped to
+                // match (and to avoid breaking the XML on write-back).
+                const auto xmlEscape = [](QString value) {
+                    return value.replace(QLatin1Char('&'), QStringLiteral("&amp;"))
+                        .replace(QLatin1Char('<'), QStringLiteral("&lt;"))
+                        .replace(QLatin1Char('>'), QStringLiteral("&gt;"))
+                        .replace(QLatin1Char('"'), QStringLiteral("&quot;"));
+                };
+                xml.replace(QStringLiteral("font=\"%1\"").arg(xmlEscape(oldFont)), QStringLiteral("font=\"%1\"").arg(xmlEscape(newFont)));
                 Xml::setXmlProperty(e, QStringLiteral("xmldata"), xml);
                 Xml::setXmlProperty(e, QStringLiteral("force_reload"), QStringLiteral("2"));
                 Xml::setXmlProperty(e, QStringLiteral("_fullreload"), QStringLiteral("2"));

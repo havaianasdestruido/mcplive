@@ -55,6 +55,8 @@ protected:
     */
     void parseCustomAssetFile(const QString &file_name, std::unordered_map<QString, Info> &customAssets) const override;
 
+    bool preferHigherVersionCustomAsset() const override { return true; }
+
     /** @brief Returns the path to the effects that will be displayed*/
     QStringList assetIncludedPath() const override;
 

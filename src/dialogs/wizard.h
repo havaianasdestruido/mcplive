@@ -26,7 +26,7 @@ class Wizard : public QWizard
     Q_OBJECT
 public:
     explicit Wizard(bool autoClose, QWidget *parent = nullptr);
-    void installExtraMimes(const QString &baseName, const QStringList &globs);
+    bool installExtraMimes(const QString &baseName, const QStringList &globs);
     void runUpdateMimeDatabase();
     void adjustSettings();
     bool isOk() const;

@@ -296,11 +296,13 @@ void FilterTask::run()
     const QStringList args({QStringLiteral("-loglevel"), QStringLiteral("error"), QStringLiteral("progress=1"), sourceFile.fileName()});
     m_jobProcess = new QProcess;
     QObject::connect(this, &AbstractTask::jobCanceled, m_jobProcess, &QProcess::kill, Qt::DirectConnection);
-    QObject::connect(m_jobProcess, &QProcess::readyReadStandardError, this, &FilterTask::processLogInfo);
+    QObject::connect(m_jobProcess, &QProcess::readyReadStandardError, this, &FilterTask::processLogInfo, Qt::DirectConnection);
     m_jobProcess->start(KdenliveSettings::meltpath(), args);
     m_jobProcess->waitForFinished(-1);
     bool result = m_jobProcess->exitStatus() == QProcess::NormalExit;
-    m_jobProcess->deleteLater();
+    QObject::disconnect(m_jobProcess, nullptr, this, nullptr);
+    delete m_jobProcess;
+    m_jobProcess = nullptr;
     m_progress = 100;
     if (auto ptr = m_model.lock()) {
         QMetaObject::invokeMethod(ptr.get(), "setProgress", Q_ARG(int, 100));

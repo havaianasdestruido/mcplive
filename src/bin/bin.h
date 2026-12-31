@@ -18,6 +18,7 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include <QDir>
 #include <QDomElement>
 #include <QFuture>
+#include <QHash>
 #include <QLineEdit>
 #include <QListView>
 #include <QListWidget>
@@ -528,6 +529,9 @@ public Q_SLOTS:
     void slotItemEdited(const QModelIndex &, const QModelIndex &, const QVector<int> &);
     /** @brief Open current clip in an external editing application */
     void slotOpenClipExtern();
+    /** @brief Open clip in the matching ArtCraft app, reload it on edit */
+    void slotOpenClipArtCraft();
+    void openClipInArtCraft(const std::shared_ptr<ProjectClip> &clip);
     void slotDuplicateClip();
     void slotLocateClip();
     void showClipProperties(const std::shared_ptr<ProjectClip> &clip, bool forceRefresh = false);
@@ -592,6 +596,7 @@ private:
     QToolBar *m_toolbar;
     KdenliveDoc *m_doc{nullptr};
     QLineEdit *m_searchLine;
+    bool m_searchWasEmpty{true};
     QToolButton *m_addButton;
     KSelectAction *m_listTypeAction{nullptr};
     QMenu *m_extractAudioAction{nullptr};
@@ -617,6 +622,8 @@ private:
     QMenu *m_menu{nullptr};
     QMenu *m_folderContextMenu{nullptr};
     QAction *m_openAction{nullptr};
+    QAction *m_artCraftAction{nullptr};
+    QHash<QString, QString> m_artCraftWatch; // file path -> bin id, for reload on ArtCraft edit
     QAction *m_editAction{nullptr};
     QAction *m_reloadAction{nullptr};
     QAction *m_insertAtTimecodeAction{nullptr};

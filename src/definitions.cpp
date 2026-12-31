@@ -8,6 +8,7 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include <KLocalizedString>
 
 #include <QColor>
+#include <QRegularExpression>
 #include <utility>
 
 #ifdef CRASH_AUTO_TEST
@@ -187,23 +188,25 @@ PlaylistState::ClipState stateFromBool(std::pair<bool, bool> av)
 
 SubtitleEvent::SubtitleEvent(const QString &eventString, const double fps, const double factor, std::pair<int, GenTime> *start)
 {
-    m_isDialogue = (eventString.section(":", 0, 0) == "Dialogue");
+    m_isDialogue = (eventString.section(":", 0, 0).trimmed() == QLatin1String("Dialogue"));
     QStringList parts = eventString.section(":", 1).split(",");
     if (parts.size() < 10) {
         // Invalid subtitle event
         return;
     }
 
-    // parse the parts
-    int layer = parts[0].toInt();
+    // parse the parts (fields other than Text are trimmed: ASS writers
+    // commonly emit "Dialogue: 0, 0:00:01.00, ..." with spaces)
+    bool layerOk = false;
+    const int layer = parts[0].trimmed().toInt(&layerOk);
     GenTime startTime = stringtoTime(parts[1], fps, factor);
     GenTime endTime = stringtoTime(parts[2], fps, factor);
-    QString styleName = parts[3];
-    QString name = parts[4];
-    int marginL = parts[5].toInt();
-    int marginR = parts[6].toInt();
-    int marginV = parts[7].toInt();
-    QString effect = parts[8];
+    QString styleName = parts[3].trimmed();
+    QString name = parts[4].trimmed();
+    int marginL = parts[5].trimmed().toInt();
+    int marginR = parts[6].trimmed().toInt();
+    int marginV = parts[7].trimmed().toInt();
+    QString effect = parts[8].trimmed();
     QString text = "";
     for (int i = 9; i < parts.size() - 1; i++) {
         text += parts.at(i) + ',';
@@ -211,8 +214,12 @@ SubtitleEvent::SubtitleEvent(const QString &eventString, const double fps, const
     text += parts.at(parts.size() - 1);
     text.replace(QLatin1String("\\n"), QLatin1String("\n"));
 
-    // check the validity
-    if (layer < 0 || endTime <= startTime) {
+    // check the validity. stringtoTime returns a negative sentinel for
+    // malformed or out-of-range timestamps; layers above the model cap
+    // (50, see SubtitleModel::setMaxLayer) can never be placed, so
+    // reject here instead of letting the import raise maxLayer and
+    // then drop the cue.
+    if (!layerOk || layer < 0 || layer > 50 || startTime.seconds() < 0 || endTime.seconds() < 0 || endTime <= startTime) {
         // Invalid subtitle event
         return;
     }
@@ -249,6 +256,26 @@ bool SubtitleEvent::operator!=(const SubtitleEvent &op) const
 
 QString SubtitleEvent::toString(int layer, GenTime start) const
 {
+    // This string lands in .ass files and in project XML attributes.
+    // Control characters (from a fuzzed import or MCP text) would make
+    // the XML unparseable on reload; commas/newlines in the fixed fields
+    // would shift every following ASS field.
+    const auto clean = [](QString value, bool fixedField) {
+        QString out;
+        out.reserve(value.size());
+        for (const QChar ch : value) {
+            const ushort code = ch.unicode();
+            if ((code < 0x20 && ch != QLatin1Char('\t') && ch != QLatin1Char('\n')) || code == 0xfffe || code == 0xffff) {
+                continue;
+            }
+            if (fixedField && (ch == QLatin1Char(',') || ch == QLatin1Char('\n') || ch == QLatin1Char('\r'))) {
+                out += QLatin1Char(' ');
+            } else {
+                out += ch;
+            }
+        }
+        return out;
+    };
     QString result;
 
     if (this->isDialogue())
@@ -260,61 +287,56 @@ QString SubtitleEvent::toString(int layer, GenTime start) const
                   .arg(layer)
                   .arg(this->timeToString(start, 0))
                   .arg(this->timeToString(this->endTime(), 0))
-                  .arg(this->styleName())
-                  .arg(this->name())
+                  .arg(clean(this->styleName(), true))
+                  .arg(clean(this->name(), true))
                   .arg(this->marginL())
                   .arg(this->marginR())
                   .arg(this->marginV())
-                  .arg(this->effect())
-                  .arg(this->text());
+                  .arg(clean(this->effect(), true))
+                  .arg(clean(this->text(), false));
     return result;
 }
 
 GenTime SubtitleEvent::stringtoTime(const QString &str, const double fps, const double factor)
 {
-    QStringList total, secs;
-    double milliseconds = 0;
-    GenTime pos;
-    total = str.split(QLatin1Char(':'));
-    if (total.count() == 3) {
-        // There is an hour timestamp
-        milliseconds += atoi(total.takeFirst().toStdString().c_str()) * 60 * 60 * 1000;
+    // Strict, non-crashing parse of [H:]MM:SS[,|.]fraction. Anything else
+    // (garbage, negative, absurd magnitude, bad fps/factor) returns a
+    // negative sentinel so callers drop the cue instead of aborting on
+    // Q_ASSERT (debug) or silently shifting it (atoi("-00") == 0).
+    // The fraction is scaled by its digit count: ",5" == ",50" == 500 ms
+    // (SRT/VTT) and ".50" == 500 ms (ASS centiseconds), ".5" == 500 ms.
+    const GenTime invalid(-1.0);
+    if (!(fps > 0) || !(factor > 0)) {
+        return invalid;
     }
-    if (total.count() == 2) {
-        // minutes
-        milliseconds += atoi(total.at(0).toStdString().c_str()) * 60 * 1000;
-        if (total.at(1).contains(QLatin1Char('.'))) {
-            secs = total.at(1).split(QLatin1Char('.')); // ssa file, sbv file or vtt file
-        } else {
-            secs = total.at(1).split(QLatin1Char(',')); // srt file
-        }
-        if (secs.count() < 2) {
-            // seconds
-            milliseconds += atoi(total.at(1).toStdString().c_str()) * 1000;
-        } else {
-            milliseconds += atoi(secs.at(0).toStdString().c_str()) * 1000;
-            // milliseconds or centiseconds
-            if (total.at(1).contains(QLatin1Char('.'))) {
-                if (secs.at(1).length() == 2) {
-                    // ssa file
-                    // milliseconds = centiseconds * 10
-                    milliseconds += atoi(secs.at(1).toStdString().c_str()) * 10;
-                } else {
-                    // vtt file or sbv file
-                    milliseconds += atoi(secs.at(1).toStdString().c_str());
-                }
-            } else {
-                // srt file
-                milliseconds += atoi(secs.at(1).toStdString().c_str());
-            }
-        }
+    static const QRegularExpression rx(QStringLiteral(R"(^(\d+):(\d{1,2}):(\d{1,2})(?:[,.](\d+))?$|^(\d+):(\d{1,2})(?:[,.](\d+))?$)"));
+    const QRegularExpressionMatch match = rx.match(str.trimmed());
+    if (!match.hasMatch()) {
+        return invalid;
+    }
+    qint64 hours = 0;
+    qint64 minutes = 0;
+    qint64 seconds = 0;
+    QString fraction;
+    if (!match.captured(1).isEmpty()) {
+        hours = match.captured(1).toLongLong();
+        minutes = match.captured(2).toLongLong();
+        seconds = match.captured(3).toLongLong();
+        fraction = match.captured(4);
     } else {
-        // invalid time found
-        Q_ASSERT(false);
-        return GenTime();
+        minutes = match.captured(5).toLongLong();
+        seconds = match.captured(6).toLongLong();
+        fraction = match.captured(7);
     }
-
-    pos = GenTime(milliseconds / 1000) / factor;
+    if (hours > 100000 || minutes > 100000 || seconds > 100000) {
+        return invalid;
+    }
+    qint64 milliseconds = ((hours * 60 + minutes) * 60 + seconds) * 1000;
+    if (!fraction.isEmpty()) {
+        // Pad/truncate to milliseconds: "5" -> 500, "50" -> 500, "1234" -> 123.
+        milliseconds += QString(fraction + QStringLiteral("000")).left(3).toLongLong();
+    }
+    GenTime pos = GenTime(milliseconds / 1000.0) / factor;
     // Ensure times are aligned with our project's frames
     int frames = pos.frames(fps);
     return GenTime(frames, fps);
@@ -322,85 +344,115 @@ GenTime SubtitleEvent::stringtoTime(const QString &str, const double fps, const 
 
 QString SubtitleEvent::timeToString(const GenTime &time, const int format)
 {
-    int millisecond = (int)time.ms();
-    int second = millisecond / 1000;
-    millisecond %= 1000;
-    int centisecond = (millisecond % 10 > 5) ? (millisecond / 10 + 1) : (millisecond / 10);
-    int minute = second / 60;
-    second %= 60;
-    int hour = minute / 60;
-    minute %= 60;
-
-    switch (format) {
-    // ASS Format
-    case 0:
+    // Round once, in the target unit, with carry: 1.999 s must become
+    // 00:00:02.00 in ASS, not the invalid 00:00:01.100 (which re-imported
+    // ~0.9 s early). Negative times clamp to zero.
+    const qint64 totalMs = qMax<qint64>(0, qRound64(time.ms()));
+    if (format == 0) {
+        const qint64 totalCs = (totalMs + 5) / 10;
+        const qint64 centisecond = totalCs % 100;
+        const qint64 totalSeconds = totalCs / 100;
         return QStringLiteral("%1:%2:%3.%4")
-            .arg(hour, 2, 10, QLatin1Char('0'))
-            .arg(minute, 2, 10, QLatin1Char('0'))
-            .arg(second, 2, 10, QLatin1Char('0'))
+            .arg(totalSeconds / 3600, 2, 10, QLatin1Char('0'))
+            .arg((totalSeconds / 60) % 60, 2, 10, QLatin1Char('0'))
+            .arg(totalSeconds % 60, 2, 10, QLatin1Char('0'))
             .arg(centisecond, 2, 10, QLatin1Char('0'));
-        break;
-    // SRT Format
-    case 1:
-        return QStringLiteral("%1:%2:%3,%4")
-            .arg(hour, 2, 10, QLatin1Char('0'))
-            .arg(minute, 2, 10, QLatin1Char('0'))
-            .arg(second, 2, 10, QLatin1Char('0'))
-            .arg(millisecond, 3, 10, QLatin1Char('0'));
-        break;
-    default:
-        return QString();
-        break;
     }
+    if (format == 1) {
+        const qint64 totalSeconds = totalMs / 1000;
+        return QStringLiteral("%1:%2:%3,%4")
+            .arg(totalSeconds / 3600, 2, 10, QLatin1Char('0'))
+            .arg((totalSeconds / 60) % 60, 2, 10, QLatin1Char('0'))
+            .arg(totalSeconds % 60, 2, 10, QLatin1Char('0'))
+            .arg(totalMs % 1000, 3, 10, QLatin1Char('0'));
+    }
+    return QString();
 }
 
 SubtitleStyle::SubtitleStyle(QString styleString)
 {
+    // A truncated/garbage Style line in a user .ass must not abort the app
+    // (QStringList::at() out of range). Missing fields keep the defaults
+    // declared in definitions.h; extra fields are ignored.
     QStringList parts = styleString.section(":", 1).trimmed().split(',');
-    // m_name = parts.at(0);
-    m_fontName = parts.at(1);
-    m_fontSize = parts.at(2).toDouble();
-    // Color : &HAABBGGRR
-    QString originPrimary = parts.at(3);
-    m_primaryColour.setAlpha(255 - originPrimary.mid(2, 2).toInt(nullptr, 16));
-    m_primaryColour.setBlue(originPrimary.mid(4, 2).toInt(nullptr, 16));
-    m_primaryColour.setGreen(originPrimary.mid(6, 2).toInt(nullptr, 16));
-    m_primaryColour.setRed(originPrimary.mid(8, 2).toInt(nullptr, 16));
-
-    QString originSecondary = parts.at(4);
-    m_secondaryColour.setAlpha(255 - originSecondary.mid(2, 2).toInt(nullptr, 16));
-    m_secondaryColour.setBlue(originSecondary.mid(4, 2).toInt(nullptr, 16));
-    m_secondaryColour.setGreen(originSecondary.mid(6, 2).toInt(nullptr, 16));
-    m_secondaryColour.setRed(originSecondary.mid(8, 2).toInt(nullptr, 16));
-
-    QString originOutline = parts.at(5);
-    m_outlineColour.setAlpha(255 - originOutline.mid(2, 2).toInt(nullptr, 16));
-    m_outlineColour.setBlue(originOutline.mid(4, 2).toInt(nullptr, 16));
-    m_outlineColour.setGreen(originOutline.mid(6, 2).toInt(nullptr, 16));
-    m_outlineColour.setRed(originOutline.mid(8, 2).toInt(nullptr, 16));
-
-    QString originBack = parts.at(6);
-    m_backColour.setAlpha(255 - originBack.mid(2, 2).toInt(nullptr, 16));
-    m_backColour.setBlue(originBack.mid(4, 2).toInt(nullptr, 16));
-    m_backColour.setGreen(originBack.mid(6, 2).toInt(nullptr, 16));
-    m_backColour.setRed(originBack.mid(8, 2).toInt(nullptr, 16));
-
-    m_bold = (parts.at(7) == "0" ? false : true);
-    m_italic = (parts.at(8) == "0" ? false : true);
-    m_underline = (parts.at(9) == "0" ? false : true);
-    m_strikeOut = (parts.at(10) == "0" ? false : true);
-    m_scaleX = parts.at(11).toDouble();
-    m_scaleY = parts.at(12).toDouble();
-    m_spacing = parts.at(13).toDouble();
-    m_angle = parts.at(14).toDouble();
-    m_borderStyle = parts.at(15).toInt();
-    m_outline = parts.at(16).toDouble();
-    m_shadow = parts.at(17).toDouble();
-    m_alignment = parts.at(18).toInt();
-    m_marginL = parts.at(19).toInt();
-    m_marginR = parts.at(20).toInt();
-    m_marginV = parts.at(21).toInt();
-    m_encoding = parts.at(22).toInt();
+    for (QString &part : parts) {
+        part = part.trimmed();
+    }
+    while (parts.size() < 23) {
+        parts.append(QString());
+    }
+    const auto colour = [](const QString &value, const QColor &fallback) {
+        // Accept &HAABBGGRR, &HBBGGRR and short forms by left-padding.
+        QString hex = value.trimmed();
+        if (hex.startsWith(QLatin1String("&H"), Qt::CaseInsensitive)) {
+            hex = hex.mid(2);
+        }
+        bool ok = false;
+        const uint parsed = hex.toUInt(&ok, 16);
+        if (!ok || hex.isEmpty() || hex.size() > 8) {
+            return fallback;
+        }
+        const uint abgr = parsed;
+        const int alpha = hex.size() <= 6 ? 255 : 255 - static_cast<int>((abgr >> 24) & 0xFF);
+        return QColor(static_cast<int>(abgr & 0xFF), static_cast<int>((abgr >> 8) & 0xFF), static_cast<int>((abgr >> 16) & 0xFF), alpha);
+    };
+    if (!parts.at(1).isEmpty()) {
+        // Font names come from untrusted files: a comma or line break
+        // would corrupt/shift every following field when written back.
+        m_fontName = parts.at(1).trimmed().left(200);
+        m_fontName.remove(QLatin1Char(','));
+        m_fontName.remove(QLatin1Char('\n'));
+        m_fontName.remove(QLatin1Char('\r'));
+        if (m_fontName.isEmpty()) {
+            m_fontName = QStringLiteral("Arial");
+        }
+    }
+    if (!parts.at(2).isEmpty()) {
+        m_fontSize = parts.at(2).toDouble();
+        // libass rasterizes without bound: Fontsize=9999 never finishes a
+        // 720p frame (a10). 500 stays well above any real subtitle style.
+        if (!(m_fontSize > 0)) {
+            m_fontSize = 60;
+        } else if (m_fontSize > 500) {
+            m_fontSize = 500;
+        }
+    }
+    m_primaryColour = colour(parts.at(3), m_primaryColour);
+    m_secondaryColour = colour(parts.at(4), m_secondaryColour);
+    m_outlineColour = colour(parts.at(5), m_outlineColour);
+    m_backColour = colour(parts.at(6), m_backColour);
+    m_bold = (parts.at(7) == "0" || parts.at(7).isEmpty() ? false : true);
+    m_italic = (parts.at(8) == "0" || parts.at(8).isEmpty() ? false : true);
+    m_underline = (parts.at(9) == "0" || parts.at(9).isEmpty() ? false : true);
+    m_strikeOut = (parts.at(10) == "0" || parts.at(10).isEmpty() ? false : true);
+    // Clamp numeric extremes from untrusted style strings (a17):
+    // inf/1e300 scale/spacing/angle reached the renderers unchecked.
+    const auto number = [&parts](int index, double fallback, double low, double high) {
+        bool ok = false;
+        const double value = parts.at(index).toDouble(&ok);
+        return ok && qIsFinite(value) ? qBound(low, value, high) : fallback;
+    };
+    const auto integer = [&parts](int index, int fallback, int low, int high) {
+        bool ok = false;
+        const int value = parts.at(index).toInt(&ok);
+        return ok ? qBound(low, value, high) : fallback;
+    };
+    m_scaleX = number(11, m_scaleX, 0., 1000.);
+    m_scaleY = number(12, m_scaleY, 0., 1000.);
+    if (!(m_scaleX > 0)) m_scaleX = 100;
+    if (!(m_scaleY > 0)) m_scaleY = 100;
+    m_spacing = number(13, m_spacing, -100., 100.);
+    m_angle = number(14, m_angle, -3600., 3600.);
+    m_borderStyle = integer(15, m_borderStyle, 0, 10);
+    // Outline/Shadow=9999 hang libass the same way (a10); 50 is generous.
+    m_outline = number(16, m_outline, 0., 50.);
+    m_shadow = number(17, m_shadow, 0., 50.);
+    if (!parts.at(18).isEmpty()) m_alignment = parts.at(18).toInt();
+    if (m_alignment < 1 || m_alignment > 9) m_alignment = 2;
+    m_marginL = integer(19, m_marginL, -10000, 10000);
+    m_marginR = integer(20, m_marginR, -10000, 10000);
+    m_marginV = integer(21, m_marginV, -10000, 10000);
+    m_encoding = integer(22, m_encoding, 0, 255);
 }
 
 QString SubtitleStyle::toString(QString name) const

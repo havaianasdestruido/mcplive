@@ -11,6 +11,7 @@
 #include "profilesdialog.h"
 
 #include "core.h"
+#include "startuptrace.h"
 #include <config-kdenlive.h>
 
 #include <framework/mlt_version.h>
@@ -23,6 +24,7 @@
 #include "kdenlive_debug.h"
 #include <QApplication>
 #include <QCheckBox>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QLabel>
 #include <QListWidget>
@@ -37,6 +39,11 @@
 #include <KAboutData>
 #include <KIO/JobUiDelegateFactory>
 #include <KIO/OpenUrlJob>
+
+#include <algorithm>
+#include <memory>
+#include <utility>
+#include <vector>
 
 // Recommended MLT version
 MyWizardPage::MyWizardPage(QWidget *parent)
@@ -79,10 +86,13 @@ Wizard::Wizard(bool autoClose, QWidget *parent)
 
     setButtonText(QWizard::CancelButton, i18n("Abort"));
     setButtonText(QWizard::FinishButton, i18n("OK"));
+    StartupTrace::mark("wizard: system check start");
     slotCheckMlt();
+    StartupTrace::mark("wizard: MLT/program check done");
     if (autoClose) {
         // This is a first run instance, check HW encoders
         testHwEncoders();
+        StartupTrace::mark("wizard: HW encoder check done");
     } else {
         QPair<QStringList, QStringList> conversion = EffectsRepository::get()->fixDeprecatedEffects();
         if (conversion.first.count() > 0) {
@@ -225,9 +235,9 @@ Wizard::Wizard(bool autoClose, QWidget *parent)
         });
         m_startLayout->addWidget(cb_decoding);
         QPushButton *pb = new QPushButton(i18n("Check hardware acceleration"), this);
-        connect(pb, &QPushButton::clicked, this, [&, cb_vaapi, cb_nvidia, cb_amf, cb_qsv, cb_videotoolbox, cb_decoding, pb]() {
+        connect(pb, &QPushButton::clicked, this, [this, cb_vaapi, cb_nvidia, cb_amf, cb_qsv, cb_videotoolbox, cb_decoding, pb]() {
+            pb->setEnabled(false); // before the blocking test: prevents re-entrant clicks
             testHwEncoders();
-            pb->setEnabled(false);
             const QString detectedCodecs = KdenliveSettings::supportedHWCodecs().join(QLatin1Char(' '));
             cb_vaapi->setChecked(detectedCodecs.contains(QLatin1String("_vaapi")));
             cb_nvidia->setChecked(detectedCodecs.contains(QLatin1String("_nvenc")));
@@ -287,14 +297,21 @@ void Wizard::checkMltComponents()
         }
         delete producers;
 
-        // Check that we have the frei0r effects installed
+        // One pass over the filter list for all three module checks below
+        // (was three full scans, each allocating a QString per filter).
         Mlt::Properties *filters = pCore->getMltRepository()->filters();
         bool hasFrei0r = false;
-        for (int i = 0; i < filters->count(); ++i) {
-            QString filterName = filters->get_name(i);
-            if (filterName.startsWith(QStringLiteral("frei0r."))) {
+        bool hasAvfilter = false;
+        bool hasSubtitle = false;
+        for (int i = 0; i < filters->count() && !(hasFrei0r && hasAvfilter && hasSubtitle); ++i) {
+            const QString filterName = filters->get_name(i);
+            if (!hasFrei0r && filterName.startsWith(QStringLiteral("frei0r."))) {
                 hasFrei0r = true;
-                break;
+            } else if (filterName.startsWith(QStringLiteral("avfilter."))) {
+                hasAvfilter = true;
+                if (filterName == QStringLiteral("avfilter.subtitles")) {
+                    hasSubtitle = true;
+                }
             }
         }
         if (!hasFrei0r) {
@@ -303,30 +320,11 @@ void Wizard::checkMltComponents()
             m_warnings.append(
                 i18n("<li>Missing package: <b>Frei0r</b> effects (frei0r-plugins)<br/>provides many effects and transitions. Install recommended</li>"));
         }
-
-        // Check that we have the avfilter effects installed
-        bool hasAvfilter = false;
-        for (int i = 0; i < filters->count(); ++i) {
-            QString filterName = filters->get_name(i);
-            if (filterName.startsWith(QStringLiteral("avfilter."))) {
-                hasAvfilter = true;
-                break;
-            }
-        }
         if (!hasAvfilter) {
             // AVFilter effects not found
             qDebug() << "Missing AVFilter module";
             m_warnings.append(i18n("<li>Missing package: <b>AVFilter</b><br/>provides many effects. Install recommended</li>"));
         } else {
-            // Check that we have the avfilter.subtitles effects installed
-            bool hasSubtitle = false;
-            for (int i = 0; i < filters->count(); ++i) {
-                QString filterName = filters->get_name(i);
-                if (filterName == QStringLiteral("avfilter.subtitles")) {
-                    hasSubtitle = true;
-                    break;
-                }
-            }
             if (!hasSubtitle) {
                 // avfilter.subtitles effect not found
                 qDebug() << "Missing avfilter.subtitles module";
@@ -583,7 +581,7 @@ void Wizard::slotCheckPrograms(QString &infos, QString &warnings, QString &error
     }
 }
 
-void Wizard::installExtraMimes(const QString &baseName, const QStringList &globs)
+bool Wizard::installExtraMimes(const QString &baseName, const QStringList &globs)
 {
     QMimeDatabase db;
     QString mimefile = baseName;
@@ -599,7 +597,7 @@ void Wizard::installExtraMimes(const QString &baseName, const QStringList &globs
         }
     }
     if (missingGlobs.isEmpty()) {
-        return;
+        return false;
     }
     if (!mime.isValid() || mime.isDefault()) {
         qCDebug(KDENLIVE_LOG) << "MIME type " << baseName << " not found";
@@ -619,7 +617,7 @@ void Wizard::installExtraMimes(const QString &baseName, const QStringList &globs
         QFile packageFile(packageFileName);
         if (!packageFile.open(QIODevice::WriteOnly)) {
             qCCritical(KDENLIVE_LOG) << "Couldn't open" << packageFileName << "for writing";
-            return;
+            return false;
         }
         QXmlStreamWriter writer(&packageFile);
         writer.setAutoFormatting(true);
@@ -646,7 +644,9 @@ void Wizard::installExtraMimes(const QString &baseName, const QStringList &globs
         writer.writeEndElement(); // mime-info
         writer.writeEndElement(); // mime-type
         writer.writeEndDocument();
+        return true;
     }
+    return false;
 }
 
 void Wizard::runUpdateMimeDatabase()
@@ -668,11 +668,16 @@ void Wizard::adjustSettings()
 
     globs << QStringLiteral("*.mts") << QStringLiteral("*.m2t") << QStringLiteral("*.mod") << QStringLiteral("*.ts") << QStringLiteral("*.m2ts")
           << QStringLiteral("*.m2v");
-    installExtraMimes(QStringLiteral("video/mpeg"), globs);
+    bool mimeChanged = installExtraMimes(QStringLiteral("video/mpeg"), globs);
     globs.clear();
     globs << QStringLiteral("*.dv");
-    installExtraMimes(QStringLiteral("video/dv"), globs);
-    runUpdateMimeDatabase();
+    mimeChanged = installExtraMimes(QStringLiteral("video/dv"), globs) || mimeChanged;
+    // update-mime-database blocks with no timeout; only pay for it when a
+    // package file was actually written (it used to run on every wizard
+    // accept, including manual re-runs where nothing changed).
+    if (mimeChanged) {
+        runUpdateMimeDatabase();
+    }
 }
 
 void Wizard::slotCheckMlt()
@@ -727,7 +732,12 @@ bool Wizard::checkHwEncoder(const QString &name, const QStringList &args, const 
     QProcess hwEncoders;
     qDebug() << "Checking" << name << "with FFmpeg args: " << args;
     hwEncoders.start(KdenliveSettings::ffmpegpath(), args);
-    if (hwEncoders.waitForFinished(5000)) {
+    if (!hwEncoders.waitForFinished(5000)) {
+        // Do not leave a hung ffmpeg behind (destroying a running QProcess
+        // only warns); kill it and reap it before returning.
+        hwEncoders.kill();
+        hwEncoders.waitForFinished(1000);
+    } else {
         if (hwEncoders.exitStatus() == QProcess::CrashExit) {
             qDebug() << "->" << name << "NOT supported";
             qDebug() << hwEncoders.readAll();
@@ -778,63 +788,100 @@ QStringList Wizard::codecs()
 
 void Wizard::testHwEncoders()
 {
-    QProcess hwEncoders;
+    // This runs on the GUI thread (first-run wizard / "Check hardware
+    // acceleration" button) and its result is read back immediately by the
+    // caller, so it stays synchronous -- but the probes are independent
+    // one-frame ffmpeg runs, so run them in small parallel batches instead
+    // of serially: worst case drops from codecs*5s (30-50s of frozen UI)
+    // to ceil(codecs/4)*5s. Batching caps simultaneous GPU/driver sessions.
+    // No processEvents(): it let the user close/finish the modal wizard
+    // (caller then deletes it) or re-click the test button while the
+    // clicked-lambda above still held raw child-widget pointers (UAF).
+    // waitForFinished() already blocks; nothing needs pumping here.
     QStringList workingCodecs;
-    QStringList possibleCodecs = codecs();
-    for (auto &codec : possibleCodecs) {
-        QStringList args;
-        args << "-hide_banner"
-             << "-f"
-             << "lavfi"
-             << "-i"
-             << "color=s=640x360"
-             << "-frames"
-             << "1"
-             << "-an";
-        if (codec.endsWith("_vaapi"))
-            args << "-init_hw_device"
-                 << "vaapi=vaapi0:"
-                 << "-filter_hw_device"
-                 << "vaapi0"
-                 << "-vf"
-                 << "format=nv12,hwupload";
-        else if (codec == "hevc_qsv")
-            args << "-load_plugin"
-                 << "hevc_hw";
-        args << "-c:v" << codec << "-f"
-             << "rawvideo"
-             << "pipe:";
-        QProcess proc;
-        proc.setStandardOutputFile(QProcess::nullDevice());
-        proc.setReadChannel(QProcess::StandardError);
-        proc.start(KdenliveSettings::ffmpegpath(), args, QIODevice::ReadOnly);
-        bool started = proc.waitForStarted(2000);
-        bool finished = false;
-        QCoreApplication::processEvents();
-        if (started) {
-            finished = proc.waitForFinished(5000);
-            QCoreApplication::processEvents();
+    const QStringList possibleCodecs = codecs();
+    const QString ffmpeg = KdenliveSettings::ffmpegpath();
+    // The scale_npp filter listing is independent of the codec
+    // probes: start it now so it runs concurrently instead of adding
+    // its own serial wait afterwards (a32). Drained below because
+    // the listing can exceed the pipe buffer on full ffmpeg builds.
+    QProcess filtersProc;
+    filtersProc.setReadChannel(QProcess::StandardOutput);
+    filtersProc.start(ffmpeg, {QStringLiteral("-hide_banner"), QStringLiteral("-filters")}, QIODevice::ReadOnly);
+    constexpr int batchSize = 4;
+    constexpr int probeTimeoutMs = 5000;
+    for (int batchStart = 0; batchStart < possibleCodecs.size(); batchStart += batchSize) {
+        const int batchEnd = std::min(batchStart + batchSize, int(possibleCodecs.size()));
+        std::vector<std::unique_ptr<QProcess>> probes;
+        probes.reserve(size_t(batchEnd - batchStart));
+        for (int i = batchStart; i < batchEnd; ++i) {
+            const QString &codec = possibleCodecs.at(i);
+            QStringList args;
+            args << "-hide_banner"
+                 << "-f"
+                 << "lavfi"
+                 << "-i"
+                 << "color=s=640x360"
+                 << "-frames"
+                 << "1"
+                 << "-an";
+            if (codec.endsWith("_vaapi"))
+                args << "-init_hw_device"
+                     << "vaapi=vaapi0:"
+                     << "-filter_hw_device"
+                     << "vaapi0"
+                     << "-vf"
+                     << "format=nv12,hwupload";
+            else if (codec == "hevc_qsv")
+                args << "-load_plugin"
+                     << "hevc_hw";
+            args << "-c:v" << codec << "-f"
+                 << "rawvideo"
+                 << "pipe:";
+            auto proc = std::make_unique<QProcess>();
+            proc->setStandardOutputFile(QProcess::nullDevice());
+            proc->setReadChannel(QProcess::StandardError);
+            proc->start(ffmpeg, args, QIODevice::ReadOnly);
+            probes.push_back(std::move(proc));
         }
-        if (started && finished && proc.exitStatus() == QProcess::NormalExit && !proc.exitCode()) {
-            workingCodecs << codec;
+        // One shared deadline for the batch, not 5s per probe.
+        QElapsedTimer deadline;
+        deadline.start();
+        for (int i = batchStart; i < batchEnd; ++i) {
+            QProcess *proc = probes.at(size_t(i - batchStart)).get();
+            const int remaining = probeTimeoutMs - int(deadline.elapsed());
+            bool finished = proc->state() == QProcess::NotRunning || (remaining > 0 && proc->waitForFinished(remaining));
+            if (!finished) {
+                proc->kill();
+                proc->waitForFinished(1000);
+            } else if (proc->exitStatus() == QProcess::NormalExit && !proc->exitCode() && proc->error() != QProcess::FailedToStart) {
+                // Preserve codecs() order regardless of finish order.
+                workingCodecs << possibleCodecs.at(i);
+            }
         }
     }
     KdenliveSettings::setSupportedHWCodecs(workingCodecs);
     qDebug() << "==========\nFOUND SUPPORTED CODECS: " << KdenliveSettings::supportedHWCodecs();
 
-    // Testing NVIDIA SCALER
-    QStringList args3{"-hide_banner", "-filters"};
-    qDebug() << "// FFMPEG ARGS: " << args3;
-    hwEncoders.start(KdenliveSettings::ffmpegpath(), args3);
+    // Testing NVIDIA SCALER (started above, concurrently with probes)
     bool nvScalingSupported = false;
-    if (hwEncoders.waitForFinished(5000)) {
-        QByteArray output = hwEncoders.readAll();
-        hwEncoders.close();
-        if (output.contains(QByteArray("scale_npp"))) {
-            qDebug() << "/// ++ SCALE_NPP YES SUPPORTED ::::::";
-            nvScalingSupported = true;
+    {
+        QByteArray filtersOutput;
+        QElapsedTimer deadline;
+        deadline.start();
+        bool filtersFinished = false;
+        while (deadline.elapsed() < 5000
+               && !(filtersFinished = filtersProc.waitForFinished(int(qMin<qint64>(100, 5000 - deadline.elapsed()))))) {
+            filtersOutput += filtersProc.readAll();
+        }
+        if (!filtersFinished) {
+            filtersProc.kill();
+            filtersProc.waitForFinished(1000);
         } else {
-            qDebug() << "/// ++ SCALE_NPP NOT SUPPORTED";
+            filtersOutput += filtersProc.readAll();
+            filtersProc.close();
+            nvScalingSupported = filtersOutput.contains(QByteArray("scale_npp"));
+            qDebug() << (nvScalingSupported ? "/// ++ SCALE_NPP YES SUPPORTED ::::::" : "/// ++ SCALE_NPP NOT SUPPORTED");
         }
     }
     KdenliveSettings::setNvScalingEnabled(nvScalingSupported);
@@ -875,4 +922,5 @@ void Wizard::updateHwStatus()
     m_startLayout->addWidget(statusLabel);
     statusLabel->animatedShow();
     QTimer::singleShot(3000, statusLabel, &KMessageWidget::animatedHide);
+    QTimer::singleShot(4000, statusLabel, &QObject::deleteLater); // else one hidden widget leaks per check
 }

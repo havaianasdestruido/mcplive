@@ -40,32 +40,50 @@ av_always_inline QString av_err2string(int errnum)
 
 void computePeaks(const int16_t *in, int16_t *out, const size_t nChannels, const size_t nSamplesIn, const size_t nSamplesOut)
 {
-    Q_ASSERT(in != nullptr);
-    Q_ASSERT(out != nullptr);
-    Q_ASSERT(nSamplesOut > 0);
-    Q_ASSERT(nSamplesIn > 0);
-    Q_ASSERT(nChannels > 0);
-
-    const float scale = static_cast<float>(nSamplesIn) / nSamplesOut;
+    // Release builds must not read out of bounds on degenerate input
+    // (corrupt clip reporting 0 channels / 0 samples): Q_ASSERT is a
+    // no-op there, so guard for real.
+    if (in == nullptr || out == nullptr || nChannels == 0 || nSamplesIn == 0 || nSamplesOut == 0) {
+        return;
+    }
 
     for (size_t ch = 0; ch < nChannels; ++ch) {
         const auto *pIn = in + ch; // Pointer to the start of the current channel in the input
         auto *pOut = out + ch;     // Pointer to the start of the current channel in the output
 
+        // Integer window boundaries, one pass per channel (a12): the
+        // window start is carried instead of recomputed (multiply +
+        // divide) per output point, and magnitudes are computed in
+        // int. This runs on the GUI thread in
+        // TimelineWaveform::compute() on every zoom/trim recompute.
+        size_t start = 0;
         for (size_t outIdx = 0; outIdx < nSamplesOut; ++outIdx) {
-            // [start, end] is a sliding window over the input samples
-            const size_t start = outIdx * scale;
-            size_t end = (outIdx + 1) * scale;
-            if (end > nSamplesIn) end = nSamplesIn;
-
-            Q_ASSERT(start < nSamplesIn);
-            Q_ASSERT(outIdx < nSamplesOut);
-
-            int16_t maxValue = std::abs(pIn[start * nChannels]);
-            for (size_t inIdx = start; inIdx < end; ++inIdx) {
-                maxValue = std::max(maxValue, static_cast<int16_t>(std::abs(pIn[inIdx * nChannels])));
+            size_t end = (outIdx + 1) * nSamplesIn / nSamplesOut;
+            if (end > nSamplesIn) {
+                end = nSamplesIn;
             }
-            pOut[outIdx * nChannels] = maxValue;
+            if (end <= start) {
+                // Upsampling (more points than samples): sample the
+                // single input at the window start.
+                const size_t sample = std::min(start, nSamplesIn - 1);
+                const int value = pIn[sample * nChannels];
+                pOut[outIdx * nChannels] = static_cast<int16_t>(std::min(value < 0 ? -value : value, 32767));
+                start = end;
+                continue;
+            }
+            int maxValue = 0;
+            for (size_t inIdx = start; inIdx < end; ++inIdx) {
+                // Magnitude in int, clamped to 32767: abs(-32768) is
+                // 32768, which does not fit int16_t and used to wrap
+                // to -32768 (full-scale peak reported as silence).
+                const int value = pIn[inIdx * nChannels];
+                const int magnitude = value < 0 ? -value : value;
+                if (magnitude > maxValue) {
+                    maxValue = magnitude;
+                }
+            }
+            pOut[outIdx * nChannels] = static_cast<int16_t>(std::min(maxValue, 32767));
+            start = end;
         }
     }
 }
@@ -97,6 +115,12 @@ QVector<int16_t> generateMLT(const size_t streamIdx, const QString &service, con
 
     const double framesPerSecond = aProd.get_fps();
     const int lengthInFrames = aProd.get_length();
+    if (channels <= 0 || lengthInFrames <= 0 || !(framesPerSecond > 0)) {
+        // Corrupt/degenerate clip: a negative length would size the
+        // levels vector with a huge allocation instead of failing soft.
+        qWarning() << "Cannot generate audio levels for" << resource << ": channels" << channels << "length" << lengthInFrames << "fps" << framesPerSecond;
+        return {};
+    }
     mlt_audio_format audioFormat = mlt_audio_s16; // target sample format == interleaved uint16_t
 
     QVector<int16_t> levels(lengthInFrames * AUDIOLEVELS_POINTS_PER_FRAME * channels);
@@ -111,7 +135,7 @@ QVector<int16_t> generateMLT(const size_t streamIdx, const QString &service, con
         if (mltFrame && mltFrame->is_valid()) {
             int samples = mlt_audio_calculate_frame_samples(static_cast<float>(framesPerSecond), sampleRate, f);
             const auto buf = static_cast<int16_t *>(mltFrame->get_audio(audioFormat, sampleRate, channels, samples));
-            if (buf != nullptr) {
+            if (buf != nullptr && samples > 0) {
                 computePeaks(buf, &levels[f * AUDIOLEVELS_POINTS_PER_FRAME * channels], channels, samples, AUDIOLEVELS_POINTS_PER_FRAME);
             } else {
                 qWarning() << "null audio buffer at frame" << f << "in" << resource << ", skipping";
@@ -233,6 +257,14 @@ QVector<int16_t> generateLibav(const size_t streamIdx, const QString &uri, const
     src_rate = codec_ctx->sample_rate;
     dst_rate = src_rate;
 
+    if (src_rate <= 0 || src_nb_channels <= 0 || !(MLTfps > 0) || MLTlengthInFrames == 0) {
+        // Corrupt header (0 Hz / 0 channels) or degenerate profile:
+        // samplesPerMLTFrame would be 0 and the fifo drain loop below
+        // would spin on empty frames. Bail out; caller falls back to MLT.
+        qWarning() << "Cannot generate audio levels for" << uri << ": rate" << src_rate << "channels" << src_nb_channels << "fps" << MLTfps;
+        goto cleanup;
+    }
+
     ret = swr_alloc_set_opts2(&swr_ctx, dst_ch_layout, dst_sample_fmt, dst_rate, src_ch_layout, src_sample_fmt, src_rate, 0, nullptr);
     if (ret < 0) {
         qWarning() << "Failed to set SwrContext options:" << av_err2string(ret);
@@ -301,24 +333,31 @@ QVector<int16_t> generateLibav(const size_t streamIdx, const QString &uri, const
                 max_buf_nbsamples = buf_nbsamples;
             }
 
-            // Convert sample format, put data into buffer
+            // Convert sample format, put data into buffer. swr_convert
+            // returns the number of samples actually written, which can
+            // be less than dst_nb_samples (the capacity estimate) while
+            // the resampler buffers; 0 is legal, only < 0 is an error.
             ret = swr_convert(swr_ctx, buf, dst_nb_samples, const_cast<const uint8_t **>(frame->extended_data), frame->nb_samples);
-            if (ret <= 0) {
+            if (ret < 0) {
                 qWarning() << "Failed to convert samples:" << av_err2string(ret);
                 levels.clear();
                 goto cleanup;
             }
+            const int convertedSamples = ret;
 
-            // Write the buffer into the fifo (grows automatically if needed)
-            ret = av_audio_fifo_write(fifo, reinterpret_cast<void **>(buf), dst_nb_samples);
-            if (ret < 0) {
+            // Write only the converted samples into the fifo (grows
+            // automatically if needed). Writing dst_nb_samples here used
+            // to push the uninitialized buffer tail into the waveform as
+            // spurious peaks and inflate the fifo.
+            ret = av_audio_fifo_write(fifo, reinterpret_cast<void **>(buf), convertedSamples);
+            if (ret < convertedSamples) {
                 qWarning() << "Failed to write samples to audio fifo:" << av_err2string(ret);
                 levels.clear();
                 goto cleanup;
             }
 
             // If there is enough samples for one MLT frame in the fifo, compute the peaks and advance one MLT frame !
-            while (av_audio_fifo_size(fifo) >= samplesPerMLTFrame) {
+            while (samplesPerMLTFrame > 0 && av_audio_fifo_size(fifo) >= samplesPerMLTFrame) {
                 av_audio_fifo_read(fifo, reinterpret_cast<void **>(buf), samplesPerMLTFrame);
                 const qsizetype requiredSize = static_cast<qsizetype>((MLTFrameCount + 1) * AUDIOLEVELS_POINTS_PER_FRAME * dst_nb_channels);
                 if (requiredSize > levels.size()) {

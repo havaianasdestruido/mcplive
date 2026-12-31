@@ -64,6 +64,9 @@ qint64 AudioDevInfo::writeData(const char *data, qint64 len)
     Q_ASSERT(m_format.bytesPerSample() * 8 % 8 == 0);
     const int channelBytes = m_format.bytesPerSample();
     const int sampleBytes = m_format.channelCount() * channelBytes;
+    if (sampleBytes <= 0 || data == nullptr || len <= 0) {
+        return len;
+    }
     Q_ASSERT(len % sampleBytes == 0);
     const int numSamples = len / sampleBytes;
     {
@@ -154,6 +157,9 @@ void MediaCapture::initializeAudioSetup()
     m_audioInfo.reset(new AudioDevInfo(format));
     m_audioDeviceInfo = deviceInfo;
     QObject::connect(m_audioInfo.data(), &AudioDevInfo::levelChanged, this, [&](const QVector<qreal> &level) {
+        if (level.isEmpty()) {
+            return;
+        }
         m_levels = level;
         if (m_recordState == QMediaRecorder::RecordingState) {
             // Get the frame number
@@ -222,10 +228,12 @@ bool MediaCapture::changeMonitorState(int tid, bool run)
         m_audioSource->start(m_audioInfo.data());
         if (tid > -1 && m_audioSource->error()) {
             Q_EMIT displayMessage(i18n("Error accessing %1", m_audioDeviceInfo.description()), KMessageWidget::Warning);
-            m_audioInfo->close();
-            m_audioInfo.reset();
+            // Stop the source first: its audio thread writes into
+            // m_audioInfo, so resetting it first is a use-after-free.
             m_audioSource->reset();
             m_audioSource.reset(nullptr);
+            m_audioInfo->close();
+            m_audioInfo.reset();
             m_recordStatus = RecordReady;
             Q_EMIT monitorFailed(tid);
             return false;
@@ -234,15 +242,16 @@ bool MediaCapture::changeMonitorState(int tid, bool run)
         m_recordStatus = RecordMonitoring;
     } else {
         m_recordStatus = RecordReady;
+        // Stop the source first (see above): writeData runs on its thread.
+        if (m_audioSource) {
+            m_audioSource->reset();
+            m_audioSource.reset(nullptr);
+        }
         if (m_audioInfo) {
             m_audioInfo->close();
             m_audioInfo.reset();
         }
         m_audioDeviceInfo = QAudioDevice();
-        if (m_audioSource) {
-            m_audioSource->reset();
-            m_audioSource.reset(nullptr);
-        }
     }
     return true;
 }

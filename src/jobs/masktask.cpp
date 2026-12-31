@@ -46,7 +46,7 @@ void MaskTask::generateMask()
     const QString outFramesFolder = m_properties.value(MaskTask::OUTPUTFOLDER);
     m_scriptJob = new QProcess;
     QObject::connect(this, &AbstractTask::jobCanceled, m_scriptJob, &QProcess::kill, Qt::DirectConnection);
-    QObject::connect(m_scriptJob, &QProcess::readyReadStandardError, this, &MaskTask::processLogInfo);
+    QObject::connect(m_scriptJob, &QProcess::readyReadStandardError, this, &MaskTask::processLogInfo, Qt::DirectConnection);
     m_isFfmpegJob = true;
     // Now convert frames to video
     // ffmpeg -framerate 25 -pattern_type glob -i '*.png' -c:v ffv1 -pix_fmt yuva420p output.mkv
@@ -62,7 +62,9 @@ void MaskTask::generateMask()
                               outFile};
     m_scriptJob->start(KdenliveSettings::ffmpegpath(), args);
     m_scriptJob->waitForFinished(-1);
-    m_scriptJob->deleteLater();
+    QObject::disconnect(m_scriptJob, nullptr, this, nullptr);
+    delete m_scriptJob;
+    m_scriptJob = nullptr;
     if (!QFile::exists(outFile)) {
         QMetaObject::invokeMethod(pCore.get(), "displayBinLogMessage", Qt::QueuedConnection,
                                   Q_ARG(QString, m_errorMessage.isEmpty() ? i18n("Failed to render mask %1", outFile) : m_errorMessage),

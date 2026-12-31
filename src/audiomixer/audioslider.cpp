@@ -180,9 +180,13 @@ void AudioSlider::paintEvent(QPaintEvent *event)
 {
     Q_UNUSED(event);
     QPainter painter(this);
-    // Draw the cached background (groove and labels)
-    if (m_backgroundCache.isNull() || m_backgroundCache.size() != size()) {
-        updateBackgroundCache();
+    // Draw the cached background (groove and labels). The cache is stored at
+    // device pixels, so compare device-independent size: comparing raw size()
+    // against the logical widget size rebuilt the whole background (ticks +
+    // label text) on every paint whenever devicePixelRatio != 1.
+    if (m_backgroundDirty || m_backgroundCache.isNull() || m_backgroundCache.deviceIndependentSize().toSize() != size() ||
+        !qFuzzyCompare(m_backgroundCache.devicePixelRatio(), devicePixelRatioF())) {
+        rebuildBackgroundCache();
     }
     painter.drawPixmap(0, 0, m_backgroundCache);
 
@@ -256,13 +260,17 @@ void AudioSlider::focusOutEvent(QFocusEvent *event)
 void AudioSlider::resizeEvent(QResizeEvent *event)
 {
     QAbstractSlider::resizeEvent(event);
+    // Lazy: rebuilt in paintEvent, so a resize drag rasterizes labels once
+    // per painted frame instead of once per resize event.
     updateBackgroundCache();
+    update();
 }
 
 void AudioSlider::changeEvent(QEvent *event)
 {
-    if (event->type() == QEvent::EnabledChange || event->type() == QEvent::PaletteChange) {
+    if (event->type() == QEvent::EnabledChange || event->type() == QEvent::PaletteChange || event->type() == QEvent::FontChange) {
         updateBackgroundCache();
+        update();
     }
     QAbstractSlider::changeEvent(event);
 }
@@ -650,6 +658,11 @@ QRectF AudioSlider::getTickLabelRect(const QRectF &tickRect, const QRectF &knobR
 
 void AudioSlider::updateBackgroundCache()
 {
+    m_backgroundDirty = true;
+}
+
+void AudioSlider::rebuildBackgroundCache()
+{
     QSize newSize = size();
     if (!newSize.isValid() || newSize.width() <= 0 || newSize.height() <= 0) {
         return;
@@ -671,6 +684,7 @@ void AudioSlider::updateBackgroundCache()
     drawGroove(painter, groove);
     if (m_ticksVisible) drawTicks(painter, ticks);
     if (m_tickLabelsVisible) drawLabels(painter, labels, ticks);
+    m_backgroundDirty = false;
 }
 
 int AudioSlider::valueFromPosition(qreal pos) const

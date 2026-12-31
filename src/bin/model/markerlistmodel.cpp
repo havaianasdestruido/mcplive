@@ -20,7 +20,12 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <cmath>
 #include <utility>
+
+namespace {
+constexpr int kMaxImportedMarkers = 100000;
+} // namespace
 
 MarkerListModel::MarkerListModel(QString clipId, std::weak_ptr<DocUndoStack> undo_stack, QObject *parent)
     : QAbstractListModel(parent)
@@ -94,7 +99,12 @@ QList<int> MarkerListModel::loadCategories(const QStringList &categories, bool n
         }
         const QColor color(cat.section(QLatin1Char(':'), -1).simplified());
         const QString name = cat.section(QLatin1Char(':'), 0, -3);
-        int ix = cat.section(QLatin1Char(':'), -2, -2).toInt();
+        bool ixOk = false;
+        int ix = cat.section(QLatin1Char(':'), -2, -2).toInt(&ixOk);
+        if (!ixOk || ix < 0 || ix > 1000000) {
+            qDebug() << "Invalid guide category index found: " << cat;
+            continue;
+        }
         previousCategories.removeAll(ix);
         pCore->markerTypes.insert(ix, {color, name});
     }
@@ -131,6 +141,10 @@ QStringList MarkerListModel::guideCategoriesToStringList(const QString &categori
         return categories;
     }
     auto list = json.array();
+    if (list.size() > kMaxImportedMarkers) {
+        qDebug() << "Error : Too many markers in Json file:" << list.size();
+        return categories;
+    }
     for (const auto &entry : std::as_const(list)) {
         if (!entry.isObject()) {
             qDebug() << "Warning : Skipping invalid category data";
@@ -141,7 +155,14 @@ QStringList MarkerListModel::guideCategoriesToStringList(const QString &categori
             qDebug() << "Warning : Skipping invalid category data (does not contain index)";
             continue;
         }
-        int ix = entryObj[QLatin1String("index")].toInt();
+        int ix = -1;
+        if (!entryObj[QLatin1String("index")].isDouble() || entryObj[QLatin1String("index")].toDouble() < 0
+            || entryObj[QLatin1String("index")].toDouble() > 1000000
+            || std::floor(entryObj[QLatin1String("index")].toDouble()) != entryObj[QLatin1String("index")].toDouble()) {
+            qDebug() << "Warning : Skipping category with invalid index" << entryObj[QLatin1String("index")];
+            continue;
+        }
+        ix = int(entryObj[QLatin1String("index")].toDouble());
         QString comment = entryObj[QLatin1String("comment")].toString();
         QString color = entryObj[QLatin1String("color")].toString();
         categories << QStringLiteral("%1:%2:%3").arg(comment, QString::number(ix), color);
@@ -226,7 +247,9 @@ bool MarkerListModel::addMarker(GenTime pos, const QString &comment, int type, F
     Fun local_undo = []() { return true; };
     Fun local_redo = []() { return true; };
     if (type == -1) type = KdenliveSettings::default_marker_type();
-    Q_ASSERT(pCore->markerTypes.contains(type));
+    if (!pCore->markerTypes.contains(type) || pos < GenTime(0)) {
+        return false;
+    }
     if (hasMarker(pos)) {
         // In this case we simply change the comment and type
         CommentedTime current = marker(pos);
@@ -343,8 +366,19 @@ bool MarkerListModel::editMarker(GenTime oldPos, GenTime pos, QString comment, i
         type = current.markerType();
     }
     if (oldPos == pos && current.comment() == comment && current.markerType() == type && current.duration() == duration) return true;
+    if ((!pCore->markerTypes.contains(type) && type != current.markerType()) || pos < GenTime(0) || duration < GenTime(0)) {
+        return false;
+    }
     Fun undo = []() { return true; };
     Fun redo = []() { return true; };
+    if (oldPos != pos && hasMarker(pos)) {
+        // Moving onto an occupied frame replaces the occupant. Remove it
+        // first (composed into undo/redo) instead of leaving it orphaned in
+        // m_markerList with no m_markerPositions entry.
+        if (!removeMarker(pos, undo, redo)) {
+            return false;
+        }
+    }
     bool res = true;
     CommentedTime oldState = current;
     int mid = getIdFromPos(oldPos);
@@ -372,7 +406,7 @@ bool MarkerListModel::editMarker(GenTime oldPos, GenTime pos, QString comment, i
             endInsertRows();
             addSnapPoint(pos);
             if (duration > GenTime()) {
-                addSnapPoint(pos + previousDuration);
+                addSnapPoint(pos + duration);
             }
         } else {
             GenTime previousDuration = oldState.duration();
@@ -644,7 +678,8 @@ Fun MarkerListModel::deleteMarker_lambda(GenTime pos)
 
 std::shared_ptr<MarkerListModel> MarkerListModel::getModel(const QString &clipId)
 {
-    return pCore->projectItemModel()->getClipByBinID(clipId)->getMarkerModel();
+    std::shared_ptr<ProjectClip> clip = pCore->projectItemModel()->getClipByBinID(clipId);
+    return clip ? clip->getMarkerModel() : nullptr;
 }
 
 QHash<int, QByteArray> MarkerListModel::roleNames() const
@@ -883,6 +918,28 @@ bool MarkerListModel::importFromJson(const QString &data, bool ignoreConflicts, 
     return result;
 }
 
+namespace {
+// Marker JSON comes from files/projects and is untrusted: QJsonValue::toInt()
+// silently coerces strings/bools/fractions/huge doubles to 0, which used to
+// pile malformed markers at frame 0, and a negative "type" reached
+// QStringList::at(type % 9) with a negative index (abort/UB).
+constexpr int kMaxMarkerFrame = 100000000; // ~46 days at 25 fps
+constexpr int kMaxMarkerCommentChars = 4096;
+
+bool jsonFrameValue(const QJsonValue &value, int &out)
+{
+    if (!value.isDouble()) {
+        return false;
+    }
+    const double d = value.toDouble();
+    if (!std::isfinite(d) || d < 0 || d > kMaxMarkerFrame || std::floor(d) != d) {
+        return false;
+    }
+    out = int(d);
+    return true;
+}
+} // namespace
+
 bool MarkerListModel::importFromJson(const QString &data, bool ignoreConflicts, Fun &undo, Fun &redo)
 {
     if (data.isEmpty()) {
@@ -895,7 +952,14 @@ bool MarkerListModel::importFromJson(const QString &data, bool ignoreConflicts, 
         return false;
     }
     auto list = json.array();
+    // This JSON comes from the project file (guides / clip markers): cap
+    // the count and validate every field before it reaches the model.
+    int processed = 0;
     for (const auto &entry : std::as_const(list)) {
+        if (++processed > 100000) {
+            qDebug() << "Warning : too many markers in project data, truncating";
+            break;
+        }
         if (!entry.isObject()) {
             qDebug() << "Warning : Skipping invalid marker data";
             continue;
@@ -905,15 +969,33 @@ bool MarkerListModel::importFromJson(const QString &data, bool ignoreConflicts, 
             qDebug() << "Warning : Skipping invalid marker data (does not contain position)";
             continue;
         }
-        int pos = entryObj[QLatin1String("pos")].toInt();
-        QString comment = entryObj[QLatin1String("comment")].toString(i18n("Marker"));
-        int type = entryObj[QLatin1String("type")].toInt(0);
-        int duration = entryObj[QLatin1String("duration")].toInt(0); // Default to 0 for backward compatibility
+        int pos = 0;
+        if (!jsonFrameValue(entryObj[QLatin1String("pos")], pos)) {
+            qDebug() << "Warning : Skipping marker with invalid pos" << entryObj[QLatin1String("pos")];
+            continue;
+        }
+        QString comment = entryObj[QLatin1String("comment")].toString(i18n("Marker")).left(kMaxMarkerCommentChars);
+        int type = 0;
+        if (entryObj.contains(QLatin1String("type")) && !jsonFrameValue(entryObj[QLatin1String("type")], type)) {
+            // Negative/fractional/non-numeric type: recover below via % 9 on
+            // a non-negative value instead of indexing with a negative.
+            const double rawType = entryObj[QLatin1String("type")].toDouble(0);
+            type = std::isfinite(rawType) ? int(std::fmod(std::fabs(rawType), 9)) : 0;
+        }
+        int duration = 0; // Default to 0 for backward compatibility
+        if (entryObj.contains(QLatin1String("duration")) && !jsonFrameValue(entryObj[QLatin1String("duration")], duration)) {
+            qDebug() << "Warning : Skipping marker with invalid duration" << entryObj[QLatin1String("duration")];
+            continue;
+        }
         if (!pCore->markerTypes.contains(type)) {
             qDebug() << "Warning : invalid type found:" << type << " Recovering category";
-            type = type % 9;
+            type = ((type % 9) + 9) % 9;
             if (!pCore->markerTypes.contains(type)) {
-                QString originalCategory = KdenliveDoc::getDefaultGuideCategories().at(type);
+                const QStringList defaults = KdenliveDoc::getDefaultGuideCategories();
+                if (type >= defaults.size()) {
+                    continue;
+                }
+                QString originalCategory = defaults.at(type);
                 QColor color(originalCategory.section(QLatin1Char(':'), -1));
                 pCore->markerTypes.insert(type, {color, i18n("Recovered %1", type)});
                 Q_EMIT categoriesChanged();
@@ -948,7 +1030,14 @@ bool MarkerListModel::importFromTxt(const QString &fileData, Fun &undo, Fun &red
     bool lineRead = false;
     int type = KdenliveSettings::default_marker_type();
     const QStringList lines = fileData.split(QLatin1Char('\n'));
-    for (auto &line : lines) {
+    if (lines.size() > kMaxImportedMarkers) {
+        qDebug() << "Error : Too many marker lines in txt file:" << lines.size();
+        return false;
+    }
+    for (auto &rawLine : lines) {
+        // CRLF files: a trailing CR would stick to the comment (and break
+        // the "[duration]" suffix parse and later ffmetadata export).
+        const QString line = rawLine.endsWith(QLatin1Char('\r')) ? rawLine.chopped(1) : rawLine;
         if (line.isEmpty()) {
             continue;
         }
@@ -984,13 +1073,16 @@ bool MarkerListModel::importFromTxt(const QString &fileData, Fun &undo, Fun &red
             break;
         }
         }
-        if (!ok) {
-            // Could not read timecode
+        // QString::toDouble accepts "nan"/"inf" and negatives; a marker at
+        // a negative/NaN/huge position corrupts sorting, snap points and
+        // chapter export. Cap at ~46 days like the JSON importer.
+        const double positionSeconds = position.seconds();
+        if (!ok || !std::isfinite(positionSeconds) || positionSeconds < 0 || positionSeconds > 4000000) {
             qDebug() << "::: Could not read timecode from line: " << line;
             continue;
         }
 
-        QString comment = line.section(QLatin1Char(' '), 1);
+        QString comment = line.section(QLatin1Char(' '), 1).left(kMaxMarkerCommentChars);
         GenTime duration(0);
 
         if (comment.endsWith(']')) {
@@ -1000,7 +1092,7 @@ bool MarkerListModel::importFromTxt(const QString &fileData, Fun &undo, Fun &red
 
                 bool ok;
                 double durationSeconds = durationStr.toDouble(&ok);
-                if (ok && durationSeconds > 0) {
+                if (ok && std::isfinite(durationSeconds) && durationSeconds > 0 && durationSeconds <= 4000000) {
                     duration = GenTime(durationSeconds);
                     comment = comment.left(bracketStart).trimmed();
                 }
@@ -1207,9 +1299,15 @@ bool MarkerListModel::addRangeMarker(GenTime pos, GenTime duration, const QStrin
     Fun local_undo = []() { return true; };
     Fun local_redo = []() { return true; };
     if (type == -1) type = KdenliveSettings::default_marker_type();
-    Q_ASSERT(pCore->markerTypes.contains(type));
+    // An existing marker may keep its type even if that type was since
+    // removed from the configured marker types (same rule as editMarker).
+    const bool existing = hasMarker(pos);
+    const int existingType = existing ? marker(pos).markerType() : -1;
+    if ((!pCore->markerTypes.contains(type) && !(existing && type == existingType)) || pos < GenTime(0) || duration < GenTime(0)) {
+        return false;
+    }
 
-    if (hasMarker(pos)) {
+    if (existing) {
         CommentedTime current = marker(pos);
         local_undo = addOrUpdateRangeMarker_lambda(pos, current.duration(), current.comment(), current.markerType());
         local_redo = addOrUpdateRangeMarker_lambda(pos, duration, comment, type);

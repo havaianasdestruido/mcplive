@@ -20,6 +20,9 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include <KMessageBox>
 
 #include <QApplication>
+#include <QCheckBox>
+#include <QMessageBox>
+#include <QPushButton>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -28,6 +31,7 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 
 #include <QStandardPaths>
 #include <lib/localeHandling.h>
+#include <cmath>
 #include <utility>
 
 DocumentValidator::DocumentValidator(const QDomDocument &doc, QUrl documentUrl)
@@ -52,12 +56,86 @@ QPair<bool, QString> DocumentValidator::validate(const double currentVersion, co
     QDomElement kdenliveDoc = mlt.firstChildElement(QStringLiteral("kdenlivedoc"));
     QString rootDir = mlt.attribute(QStringLiteral("root"));
     if (rootDir == QLatin1String("$CURRENTPATH")) {
-        // The document was extracted from a Kdenlive archived project, fix root directory
-        QString playlist = m_doc.toString();
-        playlist.replace(QLatin1String("$CURRENTPATH"), m_url.adjusted(QUrl::RemoveFilename | QUrl::StripTrailingSlash).toLocalFile());
-        m_doc.setContent(playlist);
-        mlt = m_doc.firstChildElement(QStringLiteral("mlt"));
-        kdenliveDoc = mlt.firstChildElement(QStringLiteral("kdenlivedoc"));
+        // The document was extracted from a Kdenlive archived project, fix root directory.
+        // Rewrite attribute/text values in the DOM: serializing, string-replacing and
+        // reparsing corrupts the document when the real path contains XML-special
+        // characters (e.g. a folder named "A & B") and also rewrites unrelated text
+        // that merely contains the placeholder.
+        const QString realRoot = m_url.adjusted(QUrl::RemoveFilename | QUrl::StripTrailingSlash).toLocalFile();
+        const QDomNodeList all = m_doc.elementsByTagName(QStringLiteral("*"));
+        for (int i = 0; i < all.count(); ++i) {
+            QDomElement el = all.at(i).toElement();
+            const QDomNamedNodeMap attrs = el.attributes();
+            for (int j = 0; j < attrs.count(); ++j) {
+                QDomAttr attr = attrs.item(j).toAttr();
+                if (attr.value().contains(QLatin1String("$CURRENTPATH"))) {
+                    el.setAttribute(attr.name(), attr.value().replace(QLatin1String("$CURRENTPATH"), realRoot));
+                }
+            }
+            for (QDomNode child = el.firstChild(); !child.isNull(); child = child.nextSibling()) {
+                if (child.isText() && child.nodeValue().contains(QLatin1String("$CURRENTPATH"))) {
+                    child.setNodeValue(child.nodeValue().replace(QLatin1String("$CURRENTPATH"), realRoot));
+                }
+            }
+        }
+    }
+
+    // Reject self-referential / cyclic playlist+tractor graphs before the
+    // timeline model walks them (fuzz: main_bin entry producer="main_bin"
+    // segfaults; tractor0<->tractor1 hangs). MLT ids are document-global.
+    // Iterative DFS: a crafted deep graph must not overflow the stack here.
+    {
+        QHash<QString, QStringList> refs;
+        auto collect = [this, &refs](const QString &tag, const QString &childTag) {
+            const QDomNodeList nodes = m_doc.elementsByTagName(tag);
+            for (int i = 0; i < nodes.count(); i++) {
+                const QDomElement el = nodes.at(i).toElement();
+                const QString id = el.attribute(QStringLiteral("id"));
+                if (id.isEmpty()) {
+                    continue;
+                }
+                for (QDomNode kid = el.firstChild(); !kid.isNull(); kid = kid.nextSibling()) {
+                    if (kid.toElement().tagName() != childTag) {
+                        continue;
+                    }
+                    const QString target = kid.toElement().attribute(QStringLiteral("producer"));
+                    if (!target.isEmpty()) {
+                        refs[id].append(target);
+                    }
+                }
+            }
+        };
+        collect(QStringLiteral("playlist"), QStringLiteral("entry"));
+        collect(QStringLiteral("tractor"), QStringLiteral("track"));
+        QHash<QString, int> state; // 1 = on DFS stack, 2 = done
+        for (auto it = refs.constBegin(); it != refs.constEnd(); ++it) {
+            if (state.value(it.key()) == 2) {
+                continue;
+            }
+            QList<QPair<QString, int>> stack{{it.key(), 0}};
+            state[it.key()] = 1;
+            while (!stack.isEmpty()) {
+                const QString id = stack.last().first;
+                const QStringList targets = refs.value(id);
+                if (stack.last().second >= targets.size()) {
+                    state[id] = 2;
+                    stack.removeLast();
+                    continue;
+                }
+                const QString next = targets.at(stack.last().second++);
+                if (!refs.contains(next)) {
+                    continue;
+                }
+                if (state.value(next) == 1) {
+                    qCCritical(KDENLIVE_LOG) << "Rejecting project: cyclic playlist/tractor reference involving" << next;
+                    return QPair<bool, QString>(false, QString());
+                }
+                if (state.value(next) == 0) {
+                    state[next] = 1;
+                    stack.append({next, 0});
+                }
+            }
+        }
     }
 
     QLocale documentLocale = QLocale::c(); // Document locale for conversion. Previous MLT / Kdenlive versions used C locale by default
@@ -82,10 +160,14 @@ QPair<bool, QString> DocumentValidator::validate(const double currentVersion, co
 
         if (localeMatch.second == LocaleHandling::MatchType::NoMatch) {
             // Requested locale not available, ask for install
-            KMessageBox::error(QApplication::activeWindow(),
-                               i18n("The document was created in \"%1\" locale, which is not installed on your system. Please install that language pack. "
-                                    "Until then, Kdenlive might not be able to correctly open the document.",
-                                    mltLocale));
+            if (pCore->isHeadless()) {
+                qCCritical(KDENLIVE_LOG) << "Document locale" << mltLocale << "is not installed; opening anyway (headless).";
+            } else {
+                KMessageBox::error(QApplication::activeWindow(),
+                                   i18n("The document was created in \"%1\" locale, which is not installed on your system. Please install that language pack. "
+                                        "Until then, Kdenlive might not be able to correctly open the document.",
+                                        mltLocale));
+            }
         }
 
         documentLocale.setNumberOptions(QLocale::OmitGroupSeparator);
@@ -121,10 +203,21 @@ QPair<bool, QString> DocumentValidator::validate(const double currentVersion, co
             }
         }
     }
+    if (!std::isfinite(version) || version < 0) {
+        // Corrupted version ("nan" parses successfully and would bypass every
+        // comparison in upgrade(), including the newer-than-supported check;
+        // a negative version would run the ancient <=0.6 upgrade on a modern file)
+        qCCritical(KDENLIVE_LOG) << "Invalid document version:" << version;
+        return QPair<bool, QString>(false, QString());
+    }
     if (qFuzzyIsNull(version)) {
         // version missing, try with latest
-        KMessageBox::error(QApplication::activeWindow(), i18n("Version of the project file cannot be read.\nAttempting to open nonetheless."),
-                           i18n("Incorrect project file"));
+        if (pCore->isHeadless()) {
+            qCCritical(KDENLIVE_LOG) << "Version of the project file cannot be read; attempting to open nonetheless (headless).";
+        } else {
+            KMessageBox::error(QApplication::activeWindow(), i18n("Version of the project file cannot be read.\nAttempting to open nonetheless."),
+                               i18n("Incorrect project file"));
+        }
         version = currentVersion;
     }
     int mltMajorVersion = 0;
@@ -138,7 +231,7 @@ QPair<bool, QString> DocumentValidator::validate(const double currentVersion, co
         mltPatchVersion = v.at(2).toInt();
     }
     qDebug() << "FOUND MLT PROJECT VERSION: " << mltMajorVersion << " / " << mltServiceVersion << " / " << mltPatchVersion;
-    if (mltMajorVersion <= 7 && mltServiceVersion <= 15) {
+    if (mltMajorVersion < 7 || (mltMajorVersion == 7 && mltServiceVersion <= 15)) {
         // MLT <= 7.15.0 used the mute_on_pause property that is now deprecated and breaks audio playback so remove it
         QDomNodeList producers = m_doc.elementsByTagName(QStringLiteral("producer"));
         QDomNodeList chains = m_doc.elementsByTagName(QStringLiteral("chain"));
@@ -152,6 +245,11 @@ QPair<bool, QString> DocumentValidator::validate(const double currentVersion, co
             QDomElement t = chains.at(i).toElement();
             Xml::removeXmlProperty(t, QStringLiteral("mute_on_pause"));
         }
+    }
+
+    // MCPLive (Fase 24b): projects with fork-only effects get a choice
+    if (!checkMcpliveEffects(main_playlist)) {
+        return QPair<bool, QString>(false, QString());
     }
 
     // Upgrade the document to the latest version
@@ -171,7 +269,72 @@ QPair<bool, QString> DocumentValidator::validate(const double currentVersion, co
     if (version < 1.00) {
         changedDecimalPoint = upgradeTo100(documentLocale);
     }
+    sanitizeFrameRanges();
     return QPair<bool, QString>(true, changedDecimalPoint);
+}
+
+bool DocumentValidator::checkMcpliveEffects(const QDomElement &mainPlaylist)
+{
+    // Detect fork-only effects actually present, plus the save marker.
+    QStringList found;
+    QDomNodeList filters = m_doc.elementsByTagName(QStringLiteral("filter"));
+    for (int i = 0; i < filters.count(); ++i) {
+        const QString id = Xml::getXmlProperty(filters.at(i).toElement(), QStringLiteral("kdenlive_id"));
+        if (id.startsWith(QLatin1String("mcplive.")) && !found.contains(id)) {
+            found.append(id);
+        }
+    }
+    const QString marker = Xml::getXmlProperty(mainPlaylist, QStringLiteral("kdenlive:docproperties.mcplive:requires"));
+    if (found.isEmpty() && marker.isEmpty()) {
+        return true;
+    }
+    if (found.isEmpty()) {
+        found.append(marker);
+    }
+
+    QString mode = KdenliveSettings::mcpliveLoadMode();
+    if (mode == QLatin1String("ask")) {
+        if (QApplication::activeWindow() == nullptr) {
+            // Headless/MCP load: never block on a dialog nobody can answer.
+            qCWarning(KDENLIVE_LOG) << "MCPLive effects present, loading forced (no GUI):" << found;
+            mode = QStringLiteral("force");
+        } else {
+            QMessageBox box(QApplication::activeWindow());
+            box.setIcon(QMessageBox::Warning);
+            box.setWindowTitle(i18n("Project uses MCPLive effects"));
+            box.setText(i18n("This project uses effects that only exist in MCPLive:\n%1", found.join(QStringLiteral("\n"))));
+            box.setInformativeText(i18n("Load it with those effects, load it without them, or cancel?"));
+            QPushButton *forceBtn = box.addButton(i18n("Load with effects"), QMessageBox::AcceptRole);
+            QPushButton *stripBtn = box.addButton(i18n("Load without effects"), QMessageBox::DestructiveRole);
+            box.addButton(QMessageBox::Cancel);
+            QCheckBox *remember = new QCheckBox(i18n("Remember my choice"), &box);
+            box.setCheckBox(remember);
+            box.exec();
+            if (box.clickedButton() == forceBtn) {
+                mode = QStringLiteral("force");
+            } else if (box.clickedButton() == stripBtn) {
+                mode = QStringLiteral("strip");
+            } else {
+                return false; // cancelled
+            }
+            if (remember->isChecked()) {
+                KdenliveSettings::setMcpliveLoadMode(mode);
+            }
+        }
+    }
+    if (mode == QLatin1String("strip")) {
+        int removed = 0;
+        for (int i = filters.count() - 1; i >= 0; --i) {
+            QDomElement filter = filters.at(i).toElement();
+            if (Xml::getXmlProperty(filter, QStringLiteral("kdenlive_id")).startsWith(QLatin1String("mcplive."))) {
+                filter.parentNode().removeChild(filter);
+                ++removed;
+            }
+        }
+        qCWarning(KDENLIVE_LOG) << "MCPLive effects stripped on load:" << removed;
+        m_modified = true;
+    }
+    return true;
 }
 
 bool DocumentValidator::upgradePatchVersion(double version, int patchVersion)
@@ -218,11 +381,13 @@ bool DocumentValidator::upgrade(double version, int patchVersion, const double c
     if (version > currentVersion) {
         qCCritical(KDENLIVE_LOG) << "Unable to open document with version " << version << "because it is newer than what this Kdenlive release supports ("
                                  << currentVersion << ")";
-        KMessageBox::error(QApplication::activeWindow(),
-                           i18n("This project is unsupported because its document version (%1) is new than what this Kdenlive release supports (version %2 and "
-                                "older).\nPlease consider upgrading your Kdenlive version.",
-                                version, currentVersion),
-                           i18n("Unable to open project"));
+        if (!pCore->isHeadless()) {
+            KMessageBox::error(QApplication::activeWindow(),
+                               i18n("This project is unsupported because its document version (%1) is new than what this Kdenlive release supports (version %2 and "
+                                    "older).\nPlease consider upgrading your Kdenlive version.",
+                                    version, currentVersion),
+                               i18n("Unable to open project"));
+        }
         return false;
     }
 
@@ -230,8 +395,10 @@ bool DocumentValidator::upgrade(double version, int patchVersion, const double c
     if (qFuzzyCompare(version, 0.5) || qFuzzyCompare(version, 0.7)) {
         // 0.7 is unsupported
         qCCritical(KDENLIVE_LOG) << "Unable to open document with version " << version << "(0.5 and 0.7 are unsupported)";
-        KMessageBox::error(QApplication::activeWindow(), i18n("This project type is unsupported (version %1) and cannot be loaded.", version),
-                           i18n("Unable to open project"));
+        if (!pCore->isHeadless()) {
+            KMessageBox::error(QApplication::activeWindow(), i18n("This project type is unsupported (version %1) and cannot be loaded.", version),
+                               i18n("Unable to open project"));
+        }
         return false;
     }
 
@@ -786,6 +953,9 @@ bool DocumentValidator::upgrade(double version, int patchVersion, const double c
                 QDomElement kproducer = kproducerNodes.at(i).toElement();
                 if (kproducer.attribute(QStringLiteral("type")).toInt() == int(ClipType::Text)) {
                     QDomDocument data;
+                    if (Xml::xmlExceedsNestingDepth(kproducer.attribute(QStringLiteral("xmldata")))) {
+                        continue;
+                    }
                     data.setContent(kproducer.attribute(QStringLiteral("xmldata")));
                     QDomNodeList items = data.firstChild().childNodes();
                     for (int j = 0; j < items.count() && convert != KMessageBox::SecondaryAction; ++j) {
@@ -794,7 +964,9 @@ bool DocumentValidator::upgrade(double version, int patchVersion, const double c
                             if (textProperties.namedItem(QStringLiteral("font-pixel-size")).isNull() &&
                                 !textProperties.namedItem(QStringLiteral("font-size")).isNull()) {
                                 // Ask the user if he wants to convert
-                                if (convert != KMessageBox::PrimaryAction && convert != KMessageBox::SecondaryAction) {
+                                if (pCore->isHeadless()) {
+                                    convert = KMessageBox::SecondaryAction;
+                                } else if (convert != KMessageBox::PrimaryAction && convert != KMessageBox::SecondaryAction) {
                                     convert = KMessageBox::ButtonCode(KMessageBox::warningTwoActions(
                                         QApplication::activeWindow(),
                                         i18n("Some of your text clips were saved with size in points, which means different sizes on different displays. Do "
@@ -1352,7 +1524,9 @@ bool DocumentValidator::upgrade(double version, int patchVersion, const double c
             }
         }
         if (playlist.isNull()) {
-            KMessageBox::error(QApplication::activeWindow(), i18n("Cannot recover this project file"));
+            if (!pCore->isHeadless()) {
+                KMessageBox::error(QApplication::activeWindow(), i18n("Cannot recover this project file"));
+            }
             return false;
         }
         // Migrate document notes
@@ -1635,7 +1809,9 @@ bool DocumentValidator::upgrade(double version, int patchVersion, const double c
                 mainplaylist = playlists.at(i);
                 QString oldGroups = Xml::getXmlProperty(mainplaylist.toElement(), QStringLiteral("kdenlive:clipgroups"));
                 QDomDocument groupsDoc;
-                groupsDoc.setContent(oldGroups);
+                if (!Xml::xmlExceedsNestingDepth(oldGroups)) {
+                    groupsDoc.setContent(oldGroups);
+                }
                 QDomNodeList groups = groupsDoc.elementsByTagName(QStringLiteral("group"));
                 for (int g = 0; g < groups.count(); g++) {
                     QDomNodeList elements = groups.at(g).childNodes();
@@ -1915,8 +2091,12 @@ bool DocumentValidator::upgrade(double version, int patchVersion, const double c
             }
         }
         if (!changedEffects.isEmpty()) {
-            KMessageBox::informationList(nullptr, "changedEffects", changedEffects);
-            pCore->window()->slotReloadEffects(changedEffects);
+            if (pCore->isHeadless() || pCore->window() == nullptr) {
+                qCWarning(KDENLIVE_LOG) << "Effects changed on disk during upgrade (headless, not reloading):" << changedEffects;
+            } else {
+                KMessageBox::informationList(nullptr, "changedEffects", changedEffects);
+                pCore->window()->slotReloadEffects(changedEffects);
+            }
         }
     }
     // Doc 1.03: Kdenlive 21.08.2
@@ -2278,6 +2458,10 @@ void DocumentValidator::convertSubtitles()
 
                     newSubFile.setFileName(path.replace(path.lastIndexOf(".srt"), 4, ".ass"));
                     if (newSubFile.exists()) {
+                        if (pCore->isHeadless()) {
+                            // Never overwrite an existing subtitle file without a user decision.
+                            continue;
+                        }
                         if (KMessageBox::questionTwoActions(
                                 QApplication::activeWindow(),
                                 i18n("The subtitle file:<br/>%1<br/>already exists. Do you want to overwrite it?", newSubFile.fileName()), {},
@@ -2565,6 +2749,121 @@ QString DocumentValidator::colorToString(const QColor &c)
     return ret;
 }
 
+void DocumentValidator::sanitizeFrameRanges()
+{
+    // Forged in/out/length values (plain frames or HH:MM:SS.mmm timecodes)
+    // are handed to MLT, whose positions are int frames: a blank of
+    // 2147483647 frames or an entry out at 999999:00:00.000 overflows
+    // clip_start/duration arithmetic in MLT and in the timeline builders.
+    // Clamp every range to a generous cap (100M frames is ~46 days at
+    // 25 fps) and cap each timeline playlist's cumulative length the same
+    // way, so many individually-legal entries cannot sum past int either.
+    // Values within the cap are left byte-identical.
+    constexpr qint64 maxFrames = 100000000;
+    double fps = 25.;
+    const QDomElement profile = m_doc.documentElement().firstChildElement(QStringLiteral("profile"));
+    if (!profile.isNull()) {
+        const double num = profile.attribute(QStringLiteral("frame_rate_num")).toDouble();
+        const double den = profile.attribute(QStringLiteral("frame_rate_den")).toDouble();
+        if (num > 0 && den > 0 && num / den >= 1. && num / den <= 1000.) {
+            fps = num / den;
+        }
+    }
+    // Parse a plain frame count or a timecode into frames; -1 if neither
+    // (leave such values for MLT/the parser to judge).
+    auto parseFrames = [fps](const QString &value) -> qint64 {
+        bool ok = false;
+        const qint64 plain = value.toLongLong(&ok);
+        if (ok) {
+            return plain;
+        }
+        const QStringList parts = value.split(QLatin1Char(':'));
+        if (parts.size() != 3) {
+            return -1;
+        }
+        const qint64 hours = parts.at(0).toLongLong(&ok);
+        if (!ok || hours < 0 || hours > 1000000) {
+            return hours > 1000000 ? maxFrames + 1 : -1;
+        }
+        const qint64 minutes = parts.at(1).toLongLong(&ok);
+        if (!ok || minutes < 0 || minutes > 100000) {
+            return -1;
+        }
+        const double seconds = parts.at(2).toDouble(&ok);
+        if (!ok || seconds < 0 || seconds > 100000) {
+            return -1;
+        }
+        const double totalSeconds = double(hours) * 3600. + double(minutes) * 60. + seconds;
+        return qint64(totalSeconds * fps + 0.5);
+    };
+    auto clampAttr = [&](QDomElement &element, const QString &attr, qint64 cap) -> qint64 {
+        if (!element.hasAttribute(attr)) {
+            return -1;
+        }
+        const qint64 frames = parseFrames(element.attribute(attr));
+        if (frames < 0 && element.attribute(attr).startsWith(QLatin1Char('-'))) {
+            element.setAttribute(attr, QStringLiteral("0"));
+            m_modified = true;
+            return 0;
+        }
+        if (frames > cap) {
+            element.setAttribute(attr, QString::number(cap));
+            m_modified = true;
+            return cap;
+        }
+        return frames;
+    };
+    const QStringList rangeTags = {QStringLiteral("producer"), QStringLiteral("chain"), QStringLiteral("filter"),
+                                   QStringLiteral("transition"), QStringLiteral("tractor")};
+    for (const QString &tag : rangeTags) {
+        const QDomNodeList elements = m_doc.elementsByTagName(tag);
+        for (int i = 0; i < elements.count(); ++i) {
+            QDomElement element = elements.at(i).toElement();
+            const qint64 in = clampAttr(element, QStringLiteral("in"), maxFrames);
+            qint64 out = clampAttr(element, QStringLiteral("out"), maxFrames);
+            if (in >= 0 && out >= 0 && out < in) {
+                element.setAttribute(QStringLiteral("out"), QString::number(in));
+                m_modified = true;
+                out = in;
+            }
+            clampAttr(element, QStringLiteral("length"), maxFrames);
+        }
+    }
+    const QDomNodeList playlists = m_doc.elementsByTagName(QStringLiteral("playlist"));
+    for (int i = 0; i < playlists.count(); ++i) {
+        QDomElement playlist = playlists.at(i).toElement();
+        const bool isBin = playlist.attribute(QStringLiteral("id")) == QLatin1String("main_bin") ||
+                           playlist.attribute(QStringLiteral("id")) == QLatin1String("main bin");
+        qint64 cumulative = 0;
+        for (QDomElement child = playlist.firstChildElement(); !child.isNull(); child = child.nextSiblingElement()) {
+            if (child.tagName() == QLatin1String("blank")) {
+                const qint64 cap = isBin ? maxFrames : qMax<qint64>(0, maxFrames - cumulative);
+                const qint64 length = clampAttr(child, QStringLiteral("length"), cap);
+                if (length > 0) {
+                    cumulative += length;
+                }
+            } else if (child.tagName() == QLatin1String("entry")) {
+                const qint64 in = clampAttr(child, QStringLiteral("in"), maxFrames);
+                qint64 out = clampAttr(child, QStringLiteral("out"), maxFrames);
+                if (in >= 0 && out >= 0 && out < in) {
+                    child.setAttribute(QStringLiteral("out"), QString::number(in));
+                    m_modified = true;
+                    out = in;
+                }
+                if (!isBin && in >= 0 && out >= in) {
+                    qint64 duration = out - in + 1;
+                    if (cumulative + duration > maxFrames && cumulative < maxFrames) {
+                        duration = maxFrames - cumulative;
+                        child.setAttribute(QStringLiteral("out"), QString::number(in + duration - 1));
+                        m_modified = true;
+                    }
+                    cumulative += duration;
+                }
+            }
+        }
+    }
+}
+
 bool DocumentValidator::isProject() const
 {
     return m_doc.documentElement().tagName() == QLatin1String("mlt") || m_doc.documentElement().tagName() == QLatin1String("westley");
@@ -2581,6 +2880,13 @@ bool DocumentValidator::checkMovit()
     if (!playlist.contains(QStringLiteral("movit."))) {
         // Project does not use Movit GLSL effects, we can load it
         return true;
+    }
+    if (pCore->isHeadless()) {
+        // Converting Movit effects can lose data; without a user decision
+        // refuse the load instead of blocking on the dialog or converting
+        // silently. The caller surfaces this as a load error.
+        qCCritical(KDENLIVE_LOG) << "Project uses GPU (Movit) effects but GPU acceleration is disabled; refusing headless load.";
+        return false;
     }
     if (KMessageBox::questionTwoActions(QApplication::activeWindow(),
                                         i18n("The project file uses some GPU effects. GPU acceleration is not currently enabled.\nDo you want to convert the "
@@ -2677,7 +2983,9 @@ bool DocumentValidator::checkMovit()
 
     convertedFilters.removeDuplicates();
     discardedFilters.removeDuplicates();
-    if (discardedFilters.isEmpty()) {
+    if (pCore->isHeadless()) {
+        qCWarning(KDENLIVE_LOG) << "Converted GPU filters/transitions:" << convertedFilters << "deleted:" << discardedFilters;
+    } else if (discardedFilters.isEmpty()) {
         KMessageBox::informationList(QApplication::activeWindow(), i18n("The following filters/transitions were converted to non GPU versions:"),
                                      convertedFilters);
     } else {
@@ -2812,6 +3120,9 @@ void DocumentValidator::fixTitleProducerLocale(QDomElement &producer)
 {
     QString data = Xml::getXmlProperty(producer, QStringLiteral("xmldata"));
     QDomDocument doc;
+    if (Xml::xmlExceedsNestingDepth(data)) {
+        return;
+    }
     doc.setContent(data);
     QDomNodeList nodes = doc.elementsByTagName(QStringLiteral("position"));
     bool fixed = false;

@@ -64,10 +64,8 @@ void BinPlaylist::manageBinItemInsertion(const std::shared_ptr<AbstractProjectIt
 
 const QString BinPlaylist::getSequenceId(const QUuid &uuid)
 {
-    if (m_sequenceClips.contains(uuid)) {
-        return m_sequenceClips.value(uuid);
-    }
-    return QString();
+    const auto it = m_sequenceClips.constFind(uuid);
+    return it == m_sequenceClips.constEnd() ? QString() : it.value();
 }
 
 bool BinPlaylist::hasSequenceId(const QUuid &uuid) const

@@ -13,9 +13,21 @@
 #include "mltconnection.h"
 #include "timeline2/model/timelineitemmodel.hpp"
 
+#include <QDateTime>
 #include <QDirIterator>
+#include <QFileInfo>
 #include <QFileDialog>
 #include <QtConcurrent/QtConcurrentRun>
+
+namespace {
+// Cache key for validated LUTs. Keying by path alone meant a LUT replaced
+// or corrupted after its first validation was trusted forever.
+QString lutCacheKey(const QString &path)
+{
+    const QFileInfo info(path);
+    return QStringLiteral("%1|%2|%3").arg(path).arg(info.size()).arg(info.lastModified().toSecsSinceEpoch());
+}
+} // namespace
 
 UrlListParamWidget::UrlListParamWidget(std::shared_ptr<AssetParameterModel> model, QModelIndex index, QWidget *parent)
     : AbstractParamWidget(std::move(model), index, parent)
@@ -36,9 +48,10 @@ UrlListParamWidget::UrlListParamWidget(std::shared_ptr<AssetParameterModel> mode
         m_knsbutton->setConfigFile(configFile);
         connect(m_knsbutton, &KNSWidgets::Button::dialogFinished, this, [this, configFile](const QList<KNSCore::Entry> &changedEntries) {
             if (changedEntries.count() > 0) {
-                if (configFile.contains(QStringLiteral("kdenlive_wipes.knsrc"))) {
+                if (configFile.contains(QStringLiteral("mcplive_wipes.knsrc"))) {
                     MltConnection::refreshLumas();
                 }
+                m_cacheValid = false; // new files on disk, rescan
                 slotRefresh();
             }
         });
@@ -138,12 +151,22 @@ QString UrlListParamWidget::getValue()
 
 void UrlListParamWidget::slotRefresh()
 {
-    const QSignalBlocker bk(m_list);
-    m_list->clear();
     QStringList names = m_model->data(m_index, AssetParameterModel::ListNamesRole).toStringList();
     QStringList values = m_model->data(m_index, AssetParameterModel::ListValuesRole).toStringList();
     QString currentValue = m_model->data(m_index, AssetParameterModel::ValueRole).toString();
     QString filter = m_model->data(m_index, AssetParameterModel::FilterRole).toString();
+    // This refresh rescans folders (lumas/LUTs/masks), validates .cube files
+    // and rebuilds thumbnails; it used to run on every stack refresh.
+    if (m_cacheValid && names == m_cachedNames && values == m_cachedValues && currentValue == m_cachedValue && filter == m_cachedFilter) {
+        return;
+    }
+    m_cachedNames = names;
+    m_cachedValues = values;
+    m_cachedValue = currentValue;
+    m_cachedFilter = filter;
+    m_cacheValid = true;
+    const QSignalBlocker bk(m_list);
+    m_list->clear();
     QMap<QString, QString> listValues;
     QStringList thumbnailsToBuild;
     filter.remove(0, filter.indexOf("(") + 1);
@@ -237,11 +260,11 @@ void UrlListParamWidget::slotRefresh()
         QStringList lutsToRemove;
         while (l.hasNext()) {
             l.next();
-            if (l.value().endsWith(QLatin1String(".cube"), Qt::CaseInsensitive) && !KdenliveSettings::validated_luts().contains(l.value())) {
+            if (l.value().endsWith(QLatin1String(".cube"), Qt::CaseInsensitive) && !KdenliveSettings::validated_luts().contains(lutCacheKey(l.value()))) {
                 // Open LUT file and check validity
                 if (isValidCubeFile(l.value())) {
                     QStringList validated = KdenliveSettings::validated_luts();
-                    validated << l.value();
+                    validated << lutCacheKey(l.value());
                     KdenliveSettings::setValidated_luts(validated);
                 } else {
                     qDebug() << ":::: FOUND INVALID LUT FILE: " << l.value();
@@ -389,20 +412,67 @@ void UrlListParamWidget::updateItemThumb(const QString &path)
 
 bool UrlListParamWidget::isValidCubeFile(const QString &path)
 {
+    // Real validation: the old check accepted any file containing the
+    // substring "LUT_3D_SIZE" anywhere (even in a comment, with a garbage
+    // or absurd size, or truncated after the header), and lineCt was never
+    // incremented so headerless files were scanned whole on the UI thread.
+    // Such files then failed inside avfilter lut3d at render/preview time.
     QFile f(path);
-    if (f.open(QFile::ReadOnly | QFile::Text)) {
-        int lineCt = 0;
-        QTextStream in(&f);
-        while (!in.atEnd() && lineCt < 30) {
-            const QString line = in.readLine();
-            if (line.contains(QStringLiteral("LUT_3D_SIZE"))) {
-                f.close();
-                return true;
+    if (!f.open(QFile::ReadOnly | QFile::Text)) {
+        return false;
+    }
+    qint64 size3d = -1;
+    qint64 size1d = 0;
+    qint64 dataRows = 0;
+    QTextStream in(&f);
+    while (!in.atEnd()) {
+        const QString line = in.readLine().trimmed();
+        if (line.isEmpty() || line.startsWith(QLatin1Char('#'))) {
+            continue;
+        }
+        const QStringList tokens = line.split(QLatin1Char(' '), Qt::SkipEmptyParts);
+        const QString keyword = tokens.first();
+        if (keyword == QLatin1String("LUT_3D_SIZE") || keyword == QLatin1String("LUT_1D_SIZE")) {
+            bool ok = false;
+            const qint64 size = tokens.size() >= 2 ? tokens.at(1).toLongLong(&ok) : -1;
+            if (!ok) {
+                return false;
+            }
+            if (keyword == QLatin1String("LUT_3D_SIZE")) {
+                // ffmpeg lut3d accepts 2..256; anything else errors there.
+                if (size3d != -1 || size < 2 || size > 256) {
+                    return false;
+                }
+                size3d = size;
+            } else {
+                if (size1d != 0 || size < 2 || size > 65536) {
+                    return false;
+                }
+                size1d = size;
+            }
+            continue;
+        }
+        if (keyword == QLatin1String("TITLE") || keyword == QLatin1String("DOMAIN_MIN") || keyword == QLatin1String("DOMAIN_MAX") ||
+            keyword == QLatin1String("LUT_1D_INPUT_RANGE") || keyword == QLatin1String("LUT_3D_INPUT_RANGE")) {
+            continue;
+        }
+        // Data row: exactly three finite numbers.
+        if (tokens.size() != 3) {
+            return false;
+        }
+        for (const QString &token : tokens) {
+            bool ok = false;
+            const double value = token.toDouble(&ok);
+            if (!ok || !qIsFinite(value) || value < -100. || value > 100.) {
+                return false;
             }
         }
-        f.close();
+        ++dataRows;
+        if (size3d > 0 && dataRows > size1d + size3d * size3d * size3d) {
+            return false;
+        }
     }
-    return false;
+    return size3d >= 2 && dataRows == size1d + size3d * size3d * size3d;
 }
 
 void UrlListParamWidget::openFile()
@@ -446,7 +516,13 @@ void UrlListParamWidget::openFile()
         }
         if (m_listType == LUTLIST && urlString.endsWith(QLatin1String(".cube"), Qt::CaseInsensitive)) {
             if (isValidCubeFile(urlString)) {
+                QStringList validated = KdenliveSettings::validated_luts();
+                if (!validated.contains(lutCacheKey(urlString))) {
+                    validated << lutCacheKey(urlString);
+                    KdenliveSettings::setValidated_luts(validated);
+                }
                 Q_EMIT valueChanged(m_index, urlString, true);
+                m_cacheValid = false;
                 slotRefresh();
                 return;
             } else {
@@ -454,6 +530,7 @@ void UrlListParamWidget::openFile()
             }
         } else {
             Q_EMIT valueChanged(m_index, urlString, true);
+            m_cacheValid = false;
             slotRefresh();
             return;
         }

@@ -7,6 +7,7 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 */
 
 #include "bin.h"
+#include "artcraft/artcraftgui.h"
 #include "bin/sequenceclip.h"
 #include "bincommands.h"
 #include "clipcreator.hpp"
@@ -603,13 +604,17 @@ public:
 
     void paint(QPainter *painter, const QStyleOptionViewItem &option, const QModelIndex &index) const override
     {
-        if (index.column() == BinColumns::Name && !index.data().isNull()) {
+        if (index.column() == BinColumns::Name) {
+            QStyleOptionViewItem opt(option);
+            initStyleOption(&opt, index);
+            if (opt.text.isNull()) {
+                QStyledItemDelegate::paint(painter, option, index);
+                return;
+            }
             QRect r1 = option.rect;
             painter->save();
             painter->setRenderHint(QPainter::SmoothPixmapTransform, true);
             painter->setClipRect(r1);
-            QStyleOptionViewItem opt(option);
-            initStyleOption(&opt, index);
             int type = index.data(AbstractProjectItem::ItemTypeRole).toInt();
             QStyle *style = opt.widget ? opt.widget->style() : QApplication::style();
             const int textMargin = style->pixelMetric(QStyle::PM_FocusFrameHMargin) + 1;
@@ -688,7 +693,7 @@ public:
                 r2.adjust(0, mid + textMargin, 0, 0);
                 QRectF bounding;
                 QFontMetrics fm(font);
-                painter->drawText(r1, Qt::AlignLeft | Qt::AlignTop, index.data(AbstractProjectItem::DataName).toString(), &bounding);
+                painter->drawText(r1, Qt::AlignLeft | Qt::AlignTop, opt.text, &bounding);
                 font.setBold(false);
                 painter->setFont(font);
                 QString subText = index.data(AbstractProjectItem::DataDuration).toString();
@@ -777,7 +782,7 @@ public:
                         }
                     }
                     int jobProgress = index.data(AbstractProjectItem::JobProgress).toInt();
-                    auto status = index.data(AbstractProjectItem::JobStatus).value<TaskManagerStatus>();
+                    auto status = jobProgress < 100 ? index.data(AbstractProjectItem::JobStatus).value<TaskManagerStatus>() : TaskManagerStatus::NoJob;
                     if (jobProgress < 100 && (status == TaskManagerStatus::Pending || status == TaskManagerStatus::Running)) {
                         // Draw job progress bar
                         int progressWidth = option.fontMetrics.averageCharWidth() * 8;
@@ -821,7 +826,7 @@ public:
 
                 r1.adjust(decoWidth, 0, 0, 0);
                 QRectF bounding;
-                painter->drawText(r1, Qt::AlignLeft | Qt::AlignVCenter, index.data(AbstractProjectItem::DataName).toString(), &bounding);
+                painter->drawText(r1, Qt::AlignLeft | Qt::AlignVCenter, opt.text, &bounding);
             }
             painter->restore();
         } else if (index.column() == BinColumns::Rating) {
@@ -929,10 +934,10 @@ public:
 
     void paint(QPainter *painter, const QStyleOptionViewItem &option, const QModelIndex &index) const override
     {
-        if (!index.data().isNull()) {
+        QStyleOptionViewItem opt(option);
+        initStyleOption(&opt, index);
+        if (!opt.text.isNull()) {
             painter->setRenderHint(QPainter::SmoothPixmapTransform, true);
-            QStyleOptionViewItem opt(option);
-            initStyleOption(&opt, index);
             QStyle *style = opt.widget ? opt.widget->style() : QApplication::style();
             style->drawPrimitive(QStyle::PE_PanelItemViewItem, &opt, painter, opt.widget);
             QRect r = style->subElementRect(QStyle::SE_ItemViewItemDecoration, &opt, opt.widget);
@@ -957,7 +962,7 @@ public:
                 textRect.adjust(0, m_thumbRect.height() + textMargin, 0, 0);
             }
             QRectF bounding;
-            QString itemText = index.data(AbstractProjectItem::DataName).toString();
+            QString itemText = opt.text;
             // Draw usage counter
             const QString usage = isFolder ? QString() : index.data(AbstractProjectItem::UsageCount).toString();
             if (!usage.isEmpty()) {
@@ -1081,7 +1086,7 @@ public:
                 }
             }
             int jobProgress = index.data(AbstractProjectItem::JobProgress).toInt();
-            auto status = index.data(AbstractProjectItem::JobStatus).value<TaskManagerStatus>();
+            auto status = jobProgress < 100 ? index.data(AbstractProjectItem::JobStatus).value<TaskManagerStatus>() : TaskManagerStatus::NoJob;
             if (jobProgress < 100 && (status == TaskManagerStatus::Pending || status == TaskManagerStatus::Running)) {
                 // Draw job progress bar
                 int progressHeight = option.fontMetrics.ascent() / 4;
@@ -1218,8 +1223,11 @@ void MyListView::mousePressEvent(QMouseEvent *event)
                     m_clickedIndexes << s;
                 }
             }
-            QAbstractItemDelegate *del = itemDelegateForIndex(m_clickedIndexes.first());
-            m_dragType = static_cast<BinListItemDelegate *>(del)->dragType;
+            // m_clickedIndexes only holds Name-column indexes; a click that
+            // produced none (or a view without delegate) must not deref
+            // first()/nullptr here.
+            QAbstractItemDelegate *del = m_clickedIndexes.isEmpty() ? nullptr : itemDelegateForIndex(m_clickedIndexes.first());
+            m_dragType = del ? static_cast<BinListItemDelegate *>(del)->dragType : PlaylistState::Disabled;
             m_startPos = event->pos();
         } else {
             m_dragType = PlaylistState::Disabled;
@@ -1416,7 +1424,7 @@ void MyTreeView::mousePressEvent(QMouseEvent *event)
             qDebug() << ":::::: FINAL SELECTION: " << m_clickedIndexes << "// INTERNAL ID: " << m_clickedIndexes.first().internalId()
                      << "\n\n***************************************";*/
             QAbstractItemDelegate *del = itemDelegateForIndex(clickedIndex);
-            m_dragType = static_cast<BinItemDelegate *>(del)->dragType;
+            m_dragType = del ? static_cast<BinItemDelegate *>(del)->dragType : PlaylistState::Disabled;
             m_startPos = event->pos();
         } else {
             m_dragType = PlaylistState::Disabled;
@@ -1504,7 +1512,7 @@ void MyTreeView::mouseMoveEvent(QMouseEvent *event)
         if (index.isValid()) {
             if (KdenliveSettings::hoverPreview()) {
                 QAbstractItemDelegate *del = itemDelegateForIndex(index);
-                int frame = static_cast<BinItemDelegate *>(del)->getFrame(index, event->pos().x());
+                int frame = del ? static_cast<BinItemDelegate *>(del)->getFrame(index, event->pos().x()) : -1;
                 if (frame >= 0) {
                     Q_EMIT displayBinFrame(index, frame, event->modifiers() & Qt::ShiftModifier);
                     if (m_lastHoveredItem != index) {
@@ -1817,12 +1825,16 @@ Bin::Bin(std::shared_ptr<ProjectItemModel> model, QWidget *parent, bool isMainBi
     connect(m_searchLine, &QLineEdit::textChanged, this, [this](const QString &str) {
         m_proxyModel->slotSetSearchString(str);
         if (str.isEmpty()) {
+            m_searchWasEmpty = true;
             // focus last selected item when clearing search line
             QModelIndex current = m_proxyModel->selectionModel()->currentIndex();
             if (current.isValid()) {
                 m_itemView->scrollTo(current, QAbstractItemView::EnsureVisible);
             }
-        } else {
+        } else if (m_searchWasEmpty) {
+            // Expand once when a search starts; expandAll() on every
+            // keystroke re-walks the whole tree for no visual change.
+            m_searchWasEmpty = false;
             if (m_listType == BinTreeView) {
                 auto *tView = static_cast<QTreeView *>(m_itemView);
                 if (tView) {
@@ -2423,7 +2435,7 @@ std::shared_ptr<ProjectClip> Bin::getFirstSelectedClip()
     }
     for (const QModelIndex &ix : indexes) {
         std::shared_ptr<AbstractProjectItem> item = m_itemModel->getBinItemByIndex(m_proxyModel->mapToSource(ix));
-        if (item->itemType() == AbstractProjectItem::ClipItem) {
+        if (item && item->itemType() == AbstractProjectItem::ClipItem) {
             auto clip = std::static_pointer_cast<ProjectClip>(item);
             if (clip) {
                 return clip;
@@ -2628,6 +2640,9 @@ void Bin::slotReloadClip()
             continue;
         }
         std::shared_ptr<AbstractProjectItem> item = m_itemModel->getBinItemByIndex(m_proxyModel->mapToSource(ix));
+        if (!item) {
+            continue;
+        }
         std::shared_ptr<ProjectClip> currentItem = nullptr;
         if (item->itemType() == AbstractProjectItem::ClipItem) {
             currentItem = std::static_pointer_cast<ProjectClip>(item);
@@ -2851,6 +2866,9 @@ void Bin::slotReplaceClip()
         }
         remainingSelection--;
         std::shared_ptr<AbstractProjectItem> item = m_itemModel->getBinItemByIndex(m_proxyModel->mapToSource(ix));
+        if (!item) {
+            continue;
+        }
         std::shared_ptr<ProjectClip> currentItem = nullptr;
         if (item->itemType() == AbstractProjectItem::ClipItem) {
             currentItem = std::static_pointer_cast<ProjectClip>(item);
@@ -2991,6 +3009,9 @@ void Bin::slotLocateClip()
             continue;
         }
         std::shared_ptr<AbstractProjectItem> item = m_itemModel->getBinItemByIndex(m_proxyModel->mapToSource(ix));
+        if (!item) {
+            continue;
+        }
         std::shared_ptr<ProjectClip> currentItem = nullptr;
         if (item->itemType() == AbstractProjectItem::ClipItem) {
             currentItem = std::static_pointer_cast<ProjectClip>(item);
@@ -3694,6 +3715,10 @@ void Bin::selectProxyModel(const QModelIndex &id)
             m_openAction->setEnabled(type == ClipType::Image || type == ClipType::Audio || type == ClipType::TextTemplate || type == ClipType::Text ||
                                      type == ClipType::Animation || type == ClipType::Video || type == ClipType::AV);
             m_openAction->setVisible(!isFolder);
+            if (m_artCraftAction) {
+                m_artCraftAction->setEnabled(!isFolder && clip && artCraftCanOpen(clip->url()));
+                m_artCraftAction->setVisible(!isFolder);
+            }
             m_duplicateAction->setEnabled(isClip);
             m_duplicateAction->setVisible(!isFolder);
             if (m_inTimelineAction) {
@@ -3761,6 +3786,9 @@ void Bin::selectProxyModel(const QModelIndex &id)
     m_locateAction->setEnabled(false);
     m_duplicateAction->setEnabled(false);
     m_openAction->setEnabled(false);
+    if (m_artCraftAction) {
+        m_artCraftAction->setEnabled(false);
+    }
     m_deleteAction->setEnabled(false);
     m_renameAction->setEnabled(false);
     updateClipsCount();
@@ -3922,7 +3950,10 @@ void Bin::slotInitView(QAction *action)
     m_proxyModel = std::make_unique<ProjectSortProxyModel>(this);
     // Connect models
     m_proxyModel->setSourceModel(m_itemModel.get());
-    connect(m_itemModel.get(), &QAbstractItemModel::dataChanged, m_proxyModel.get(), &ProjectSortProxyModel::slotDataChanged);
+    // NOTE: do not connect the source model's dataChanged to the proxy
+    // manually: QSortFilterProxyModel already maps and re-emits it, so a
+    // manual connection delivered every update (thumbnail, usage, job
+    // progress...) to the view twice.
     connect(m_proxyModel.get(), &ProjectSortProxyModel::updateRating, this, [&](const QModelIndex &ix, uint rating) {
         const QModelIndex index = m_proxyModel->mapToSource(ix);
         std::shared_ptr<AbstractProjectItem> item = m_itemModel->getBinItemByIndex(index);
@@ -4303,9 +4334,9 @@ void Bin::slotSwitchClipProperties()
         // User clicked in the icon, open clip properties
         std::shared_ptr<AbstractProjectItem> item = m_itemModel->getBinItemByIndex(m_proxyModel->mapToSource(current));
         std::shared_ptr<ProjectClip> currentItem = nullptr;
-        if (item->itemType() == AbstractProjectItem::ClipItem) {
+        if (item && item->itemType() == AbstractProjectItem::ClipItem) {
             currentItem = std::static_pointer_cast<ProjectClip>(item);
-        } else if (item->itemType() == AbstractProjectItem::SubClipItem || item->itemType() == AbstractProjectItem::SubSequenceItem) {
+        } else if (item && (item->itemType() == AbstractProjectItem::SubClipItem || item->itemType() == AbstractProjectItem::SubSequenceItem)) {
             currentItem = std::static_pointer_cast<ProjectSubClip>(item)->getMasterClip();
         }
         if (currentItem) {
@@ -4682,6 +4713,9 @@ void Bin::setupGeneratorMenu()
     }
     m_menu->addAction(m_editAction);
     m_menu->addAction(m_openAction);
+    if (m_artCraftAction) {
+        m_menu->addAction(m_artCraftAction);
+    }
     m_menu->addAction(m_renameAction);
     m_menu->addAction(m_deleteAction);
     m_menu->insertSeparator(m_deleteAction);
@@ -4811,6 +4845,20 @@ void Bin::setupMenu()
     m_openAction->setData("edit_clip");
     m_openAction->setEnabled(false);
     connect(m_openAction, &QAction::triggered, this, &Bin::slotOpenClipExtern);
+
+    m_artCraftAction = addBinAction(QStringLiteral("edit_clip_artcraft"), i18n("Open in ArtCraft"), QIcon::fromTheme(QStringLiteral("document-open")));
+    m_artCraftAction->setData("edit_clip_artcraft");
+    m_artCraftAction->setEnabled(false);
+    connect(m_artCraftAction, &QAction::triggered, this, &Bin::slotOpenClipArtCraft);
+    // Edits saved in the ArtCraft app reload the same bin clip, like the
+    // Glaxnimate/external-editor round-trip. Versioned .vN import
+    // (artcraftroundtrip.h) is a separate product decision (A18 report).
+    connect(&artCraftLauncher(), &ArtCraftLauncher::fileEdited, this, [this](const QString &path) {
+        const auto it = m_artCraftWatch.constFind(path);
+        if (it != m_artCraftWatch.constEnd()) {
+            reloadClip(it.value());
+        }
+    });
 
     m_renameAction = KStandardAction::renameFile(this, SLOT(slotRenameItem()), this);
     m_renameAction->setEnabled(false);
@@ -5061,7 +5109,12 @@ void Bin::slotItemDropped(const QStringList ids, const QModelIndex parent, bool 
     std::shared_ptr<AbstractProjectItem> parentItem;
     if (parent.isValid()) {
         parentItem = m_itemModel->getBinItemByIndex(parent);
-        parentItem = parentItem->getEnclosingFolder(false);
+        if (parentItem) {
+            parentItem = parentItem->getEnclosingFolder(false);
+        }
+        if (!parentItem) {
+            parentItem = m_itemModel->getRootFolder();
+        }
     } else {
         parentItem = m_itemModel->getRootFolder();
     }
@@ -5872,6 +5925,25 @@ void Bin::slotOpenClipExtern()
     }
     if (!errorString.isEmpty()) {
         KMessageBox::detailedError(QApplication::activeWindow(), i18n("Cannot open file %1", clip->url()), errorString);
+    }
+}
+
+void Bin::slotOpenClipArtCraft()
+{
+    openClipInArtCraft(getFirstSelectedClip());
+}
+
+void Bin::openClipInArtCraft(const std::shared_ptr<ProjectClip> &clip)
+{
+    if (!clip) {
+        return;
+    }
+    const QString path = clip->url();
+    m_artCraftWatch.insert(path, clip->binId());
+    const QString errorString = artCraftOpenFile(path);
+    if (!errorString.isEmpty()) {
+        m_artCraftWatch.remove(path);
+        KMessageBox::detailedError(QApplication::activeWindow(), i18n("Cannot open file %1 in ArtCraft", path), errorString);
     }
 }
 

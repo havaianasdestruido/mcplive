@@ -8,6 +8,7 @@
 #include "abstractparamwidget.hpp"
 #include "utils/qcolorutils.h"
 #include <QDomElement>
+#include <QMap>
 #include <QWidget>
 
 class ColorWheel;
@@ -37,6 +38,13 @@ private:
     FlowLayout *m_flowLayout;
     std::shared_ptr<AssetParameterModel> m_model;
     QPersistentModelIndex m_index;
+    QMap<QString, QPersistentModelIndex> m_indexes;
+    // Playback cache: channel indexes resolved once (slotRefresh runs per
+    // frame) and last pushed values, so unchanged wheels are not repainted.
+    QPersistentModelIndex m_channelIndexes[9];
+    bool m_channelsResolved{false};
+    double m_lastValues[9]{};
+    bool m_lastValid{false};
 
 protected:
     void resizeEvent(QResizeEvent *ev) override;
@@ -52,5 +60,5 @@ Q_SIGNALS:
 public Q_SLOTS:
     /** @brief refresh the properties to reflect changes in the model
      */
-    void slotRefresh(int pos);
+    void slotRefresh(int pos, bool force = false);
 };

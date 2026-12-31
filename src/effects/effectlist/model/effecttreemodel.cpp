@@ -19,6 +19,7 @@
 #include <QMenu>
 #include <QMessageBox>
 #include <QMimeData>
+#include <QSet>
 
 EffectTreeModel::EffectTreeModel(QObject *parent)
     : AssetTreeModel(parent)
@@ -43,10 +44,12 @@ std::shared_ptr<EffectTreeModel> EffectTreeModel::construct(const QString &categ
     if (!categoryFile.isEmpty() && Xml::docContentFromFile(doc, categoryFile, false)) {
         QDomNodeList groups = doc.documentElement().elementsByTagName(QStringLiteral("group"));
         auto groupLegacy = self->rootItem->appendChild(QList<QVariant>{i18n("Legacy"), QStringLiteral("root")});
+        const bool gpuAccel = KdenliveSettings::gpu_accel();
+        const QString gpuGroupName = i18n("GPU effects");
 
         for (int i = 0; i < groups.count(); i++) {
             QString groupName = i18n(groups.at(i).firstChild().firstChild().nodeValue().toUtf8().constData());
-            if (!KdenliveSettings::gpu_accel() && groupName == i18n("GPU effects")) {
+            if (!gpuAccel && groupName == gpuGroupName) {
                 continue;
             }
             QStringList list = groups.at(i).toElement().attribute(QStringLiteral("list")).split(QLatin1Char(','), Qt::SkipEmptyParts);
@@ -72,13 +75,20 @@ std::shared_ptr<EffectTreeModel> EffectTreeModel::construct(const QString &categ
     }
 
     // We parse effects
-    auto allEffects = EffectsRepository::get()->getNames();
+    auto *repository = EffectsRepository::get().get();
+    auto allEffects = repository->getNames();
     QString favCategory = QStringLiteral("kdenlive:favorites");
+    // Read once: this used to re-read the settings list (and linear-scan it)
+    // twice for every effect at startup.
+    const QStringList favoriteList = KdenliveSettings::favorite_effects();
+    const QSet<QString> favorites(favoriteList.cbegin(), favoriteList.cend());
+    const QString deprecatedName = i18n("Deprecated");
     for (const auto &effect : std::as_const(allEffects)) {
         auto targetCategory = miscCategory;
-        AssetListType::AssetType type = EffectsRepository::get()->getType(effect.first);
-        if (effectCategory.contains(effect.first)) {
-            targetCategory = effectCategory[effect.first];
+        AssetListType::AssetType type = repository->getType(effect.first);
+        const auto categoryIt = effectCategory.constFind(effect.first);
+        if (categoryIt != effectCategory.constEnd()) {
+            targetCategory = categoryIt.value();
         } else if (type == AssetListType::AssetType::Audio) {
             targetCategory = audioCategory;
         }
@@ -91,20 +101,23 @@ std::shared_ptr<EffectTreeModel> EffectTreeModel::construct(const QString &categ
         }
 
         // we create the data list corresponding to this profile
-        bool isFav = KdenliveSettings::favorite_effects().contains(effect.first);
+        bool isFav = favorites.contains(effect.first);
         bool supportsTenBit = false;
         bool isPreferred = false;
         bool includeListed = false;
-        EffectsRepository::get()->getAttributes(effect.first, &isPreferred, &includeListed, &supportsTenBit);
+        repository->getAttributes(effect.first, &isPreferred, &includeListed, &supportsTenBit);
         QList<QVariant> data;
-        if (targetCategory->dataColumn(0).toString() == i18n("Deprecated")) {
+        if (targetCategory->dataColumn(0).toString() == deprecatedName) {
             QString updatedName = effect.second + i18n(" - deprecated");
-            data = {updatedName, effect.first, QVariant::fromValue(type), isFav, targetCategory->row(), isPreferred, includeListed, supportsTenBit};
+            data = {QVariant(updatedName), QVariant(effect.first), QVariant::fromValue(type), QVariant(isFav), QVariant(targetCategory->row()), QVariant(isPreferred), QVariant(includeListed), QVariant(supportsTenBit)};
         } else {
-            data = {effect.second, effect.first, QVariant::fromValue(type), isFav, targetCategory->row(), isPreferred, includeListed, supportsTenBit};
+            data = {QVariant(effect.second), QVariant(effect.first), QVariant::fromValue(type), QVariant(isFav), QVariant(targetCategory->row()), QVariant(isPreferred), QVariant(includeListed), QVariant(supportsTenBit)};
         }
-        if (KdenliveSettings::favorite_effects().contains(effect.first) && effectCategory.contains(favCategory)) {
-            targetCategory = effectCategory[favCategory];
+        if (isFav) {
+            const auto favIt = effectCategory.constFind(favCategory);
+            if (favIt != effectCategory.constEnd()) {
+                targetCategory = favIt.value();
+            }
         }
         targetCategory->appendChild(data);
     }
@@ -218,7 +231,9 @@ void EffectTreeModel::reloadAssetMenu(QMenu *effectsMenu, KActionCategory *effec
             effectsMenu->addMenu(catMenu);
             for (int j = 0; j < item->childCount(); j++) {
                 std::shared_ptr<TreeItem> child = item->child(j);
-                QAction *a = new QAction(i18n(child->dataColumn(AssetTreeModel::NameCol).toString().toUtf8().data()), catMenu);
+                // Name is already translated (repository parse); the i18n()
+                // lookup per action per menu rebuild returned its input.
+                QAction *a = new QAction(child->dataColumn(AssetTreeModel::NameCol).toString(), catMenu);
                 const QString id = child->dataColumn(AssetTreeModel::IdCol).toString();
                 a->setData(id);
                 catMenu->addAction(a);
@@ -257,12 +272,17 @@ void EffectTreeModel::editCustomAsset(const QString &newName, const QString &new
 
     std::shared_ptr<TreeItem> item = getItemById(int(index.internalId()));
     QString currentName = item->dataColumn(AssetTreeModel::NameCol).toString();
+    const QString currentId = item->dataColumn(AssetTreeModel::IdCol).toString();
 
     QDomDocument doc;
 
-    QDomElement effect = EffectsRepository::get()->getXml(currentName);
+    QDomElement effect = EffectsRepository::get()->getXml(currentId);
+    if (effect.isNull()) {
+        KMessageBox::error(QApplication::activeWindow(), i18n("Cannot edit unknown effect %1", currentId));
+        return;
+    }
     QDir dir(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + QStringLiteral("/effects/"));
-    QString oldpath = dir.absoluteFilePath(currentName + QStringLiteral(".xml"));
+    QString oldpath = EffectsRepository::get()->getCustomPath(currentId);
 
     doc.appendChild(doc.importNode(effect, true));
 
@@ -280,6 +300,10 @@ void EffectTreeModel::editCustomAsset(const QString &newName, const QString &new
     }
 
     if (!newName.trimmed().isEmpty() && newName != currentName) {
+        if (newName.contains(QLatin1Char('/')) || newName.contains(QLatin1Char('\\'))) {
+            KMessageBox::error(QApplication::activeWindow(), i18n("Effect name %1 is not valid.", newName));
+            return;
+        }
         if (!dir.exists()) {
             dir.mkpath(QStringLiteral("."));
         }
@@ -297,21 +321,29 @@ void EffectTreeModel::editCustomAsset(const QString &newName, const QString &new
         QDomElement newNodeTag = doc.createElement(QStringLiteral("name"));
         QDomText text = doc.createTextNode(newName);
         newNodeTag.appendChild(text);
-        root.replaceChild(newNodeTag, nodelist);
+        if (!nodelist.isNull()) {
+            root.replaceChild(newNodeTag, nodelist);
+        } else {
+            root.appendChild(newNodeTag);
+        }
 
         QDomElement e = doc.documentElement();
         e.setAttribute("id", newName);
 
+        bool written = false;
         if (file.open(QFile::WriteOnly | QFile::Truncate)) {
             QTextStream out(&file);
             out << doc.toString();
-        } else {
-            KMessageBox::error(QApplication::activeWindow(), i18n("Cannot write to file %1", file.fileName()));
+            written = out.status() == QTextStream::Ok;
         }
         file.close();
+        if (!written) {
+            // Keep the old effect: deleting it now would lose it entirely.
+            KMessageBox::error(QApplication::activeWindow(), i18n("Cannot write to file %1", file.fileName()));
+            return;
+        }
 
         // Update favorite effects if current effect is favorite
-        const QString currentId = item->dataColumn(AssetTreeModel::IdCol).toString();
         QStringList favs = KdenliveSettings::favorite_effects();
         int favIndex = favs.indexOf(currentId);
         if (favIndex != -1) {
@@ -323,7 +355,7 @@ void EffectTreeModel::editCustomAsset(const QString &newName, const QString &new
         reloadEffect(dir.absoluteFilePath(newName + QStringLiteral(".xml")));
 
     } else {
-        QFile file(dir.absoluteFilePath(currentName + QStringLiteral(".xml")));
+        QFile file(oldpath);
         if (file.open(QFile::WriteOnly | QFile::Truncate)) {
             QTextStream out(&file);
             out << doc.toString();
@@ -338,12 +370,14 @@ void EffectTreeModel::editCustomAsset(const QString &newName, const QString &new
 QMimeData *EffectTreeModel::mimeData(const QModelIndexList &indexes) const
 {
     QMimeData *mimeData = new QMimeData;
+    if (indexes.isEmpty()) {
+        return mimeData;
+    }
     std::shared_ptr<TreeItem> item = getItemById(int(indexes.first().internalId()));
     if (item) {
         const QString assetId = item->dataColumn(AssetTreeModel::IdCol).toString();
         mimeData->setData(QStringLiteral("kdenlive/effect"), assetId.toUtf8());
         if (EffectsRepository::get()->isAudioEffect(assetId)) {
-            qDebug() << "::::: ASSET IS AUDIO!!!";
             mimeData->setData(QStringLiteral("type"), QByteArray("audio"));
         }
     }

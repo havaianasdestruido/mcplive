@@ -117,7 +117,10 @@ private:
     Ui::ConfigProject_UI m_configProject;
     Ui::ConfigProxy_UI m_configProxy;
     Ui::ConfigMarkers_UI m_configMarkers;
-    PluginsSettings *m_pluginsPage;
+    /** @brief Built lazily by ensurePluginsPage() on first visit to the
+     * Plugins page; nullptr until then. */
+    PluginsSettings *m_pluginsPage{nullptr};
+    QWidget *m_pluginsPlaceholder{nullptr};
     GuideCategories *m_guidesCategories;
     GuideCategories *m_projectBinTagsCategories;
     ProfileWidget *m_pw;
@@ -135,6 +138,12 @@ private:
     EncodingProfilesChooser *m_decklinkProfiles;
     EncodingProfilesChooser *m_grabProfiles;
     void initDevices();
+    /** @brief Construct the Plugins page on first use. Its ctor spawns
+     * Python dependency/GPU probes, walks model folders and parses Vosk
+     * dictionaries; the dialog is deleted on close, so doing that on every
+     * settings opening (even to change an unrelated option) was the bulk
+     * of the opening cost. */
+    void ensurePluginsPage();
     void loadTranscodeProfiles();
     void saveTranscodeProfiles();
     void setupJogshuttleBtns(const QString &device);

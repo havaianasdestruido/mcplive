@@ -33,6 +33,8 @@
 #include <QStyle>
 #include <QToolButton>
 
+#include <cmath>
+
 // Neutral values for spin boxes
 constexpr double NEUTRAL_VOLUME = 0.0;
 constexpr int NEUTRAL_BALANCE = 0;
@@ -272,11 +274,17 @@ void MixerWidget::setupFilters(Mlt::Tractor *service)
         } else if (filterService == QLatin1String("volume")) {
             m_levelFilter = fl;
             double volume = m_levelFilter->get_double("level");
+            if (!std::isfinite(volume)) {
+                volume = 0.0; // corrupt stored level: show neutral
+            }
             m_volumeSpin->setValue(volume);
             m_volumeSlider->setValue(fromDB(volume) * 100.);
         } else if (m_channels == 2 && filterService == QLatin1String("panner")) {
             m_balanceFilter = fl;
-            int val = int(m_balanceFilter->get_double("start") * 100) - 50;
+            // Clamp before the int cast: a stored start of NaN or
+            // 1e9 (hand-edited project) made the cast undefined.
+            const double start = m_balanceFilter->get_double("start");
+            int val = int((std::isfinite(start) ? qBound(0.0, start, 1.0) : 0.5) * 100) - 50;
             m_balanceSpin->setValue(val);
             m_balanceSlider->setValue(val);
         }
@@ -423,14 +431,18 @@ void MixerWidget::setupConnections()
     connect(m_volumeSlider, &QAbstractSlider::valueChanged, this, [&](int value) {
         QSignalBlocker bk(m_volumeSlider);
         if (m_recording || (m_monitor && m_monitor->isChecked())) {
-            m_volumeSpin->setValue(value / 100);
-            KdenliveSettings::setAudiocapturevolume(value / 100);
+            m_volumeSpin->setValue(value / 100.0);
+            KdenliveSettings::setAudiocapturevolume(value / 100.0);
             Q_EMIT m_manager->updateRecVolume();
         } else if (m_levelFilter != nullptr) {
             double dbValue = toDB(value / 100.0);
             m_volumeSpin->setValue(dbValue);
             m_levelFilter->set("level", dbValue);
-            if (value == 60) {
+            // Slider units are fromDB(dB) * 100, so neutral (0 dB)
+            // is 6000, not 60: 60 is about -23.8 dB, and disabling
+            // the filter there silently restored unity gain while
+            // the UI showed -23.8 dB.
+            if (value == 6000) {
                 m_levelFilter->set("disable", 1);
             } else {
                 m_levelFilter->clear("disable");
@@ -566,7 +578,7 @@ void MixerWidget::enforceSolo(bool enforce)
     }
 }
 
-void MixerWidget::gotRecLevels(QVector<qreal> levels)
+void MixerWidget::gotRecLevels(const QVector<qreal> &levels)
 {
     switch (levels.size()) {
     case 0:
@@ -597,14 +609,25 @@ void MixerWidget::updateMonitorState()
         m_volumeSlider->setTickLabelsVisible(true);
         m_volumeSlider->setNeutralPosition(KdenliveSettings::audiocapturevolume() * 100);
         m_volumeSpin->setNeutralPosition(KdenliveSettings::audiocapturevolume());
+        // Restoring the UI must not rewrite the capture volume via
+        // the slider/spin handlers (quantized, marks doc modified).
+        const QSignalBlocker spinBlock(m_volumeSpin);
+        const QSignalBlocker sliderBlock(m_volumeSlider);
         m_volumeSpin->setValue(KdenliveSettings::audiocapturevolume());
+        m_volumeSlider->setValue(KdenliveSettings::audiocapturevolume() * 100.0);
     } else {
         disconnect(pCore->getAudioDevice().get(), &MediaCapture::audioLevels, this, &MixerWidget::gotRecLevels);
         if (m_balanceSlider) {
             m_balanceSlider->setEnabled(true);
             m_balanceSpin->setEnabled(true);
         }
-        int level = m_levelFilter->get_int("level");
+        // get_double, not get_int: -6.5 dB used to come back as
+        // -6 after a monitor toggle. Filter may be absent if its
+        // creation failed in setupFilters().
+        double level = m_levelFilter ? m_levelFilter->get_double("level") : 0.0;
+        if (!std::isfinite(level)) {
+            level = 0.0;
+        }
         m_volumeSpin->setRange(-100, 60);
         m_dbLabel->setText(i18n("dB"));
         m_volumeSlider->setValueToSliderFunction([](double dB) { return static_cast<int>(fromDB(dB) * 100.0); });
@@ -612,7 +635,10 @@ void MixerWidget::updateMonitorState()
         m_volumeSlider->setTickLabelsVisible(true);
         m_volumeSlider->setNeutralPosition(fromDB(NEUTRAL_VOLUME) * 100);
         m_volumeSpin->setNeutralPosition(NEUTRAL_VOLUME);
+        const QSignalBlocker spinBlock(m_volumeSpin);
+        const QSignalBlocker sliderBlock(m_volumeSlider);
         m_volumeSpin->setValue(level);
+        m_volumeSlider->setValue(fromDB(level) * 100.);
     }
     updateTrackLabelStyle();
 }
@@ -659,10 +685,11 @@ void MixerWidget::connectMixer(bool doConnect)
     pauseMonitoring(!doConnect);
 }
 
-void MixerWidget::checkAudioValues(QMap<int, QVector<double>> levels)
+void MixerWidget::checkAudioValues(const QMap<int, QVector<double>> &levels)
 {
-    if (levels.contains(m_tid)) {
-        m_audioMeterWidget->setAudioValues(levels.value(m_tid));
+    const auto it = levels.constFind(m_tid);
+    if (it != levels.constEnd()) {
+        m_audioMeterWidget->setAudioValues(it.value());
     }
 }
 

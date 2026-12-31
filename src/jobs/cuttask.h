@@ -29,7 +29,7 @@ private:
     QStringList m_encodingParams;
     QString m_errorMessage;
     QString m_logDetails;
-    QProcess *m_jobProcess;
+    QProcess *m_jobProcess{nullptr};
     int m_jobDuration;
     bool m_addToProject;
 };

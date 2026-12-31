@@ -116,8 +116,27 @@ void ProxyTest::startTest()
         return;
     }
     QMutexLocker lk1(&m_locker);
+    // Wait in short slices on this worker thread and kill the child from
+    // here when closing. The old code connected jobCanceled with
+    // Qt::DirectConnection, i.e. QProcess::kill() ran on the GUI thread
+    // against a QProcess owned/used by this thread (QProcess is not
+    // thread-safe), and waitForFinished(-1) had no other way out.
+    // waitForFinished() returns as soon as the child exits, so the
+    // per-profile timings below are not skewed by the polling slice.
+    const auto waitOrCancel = [this]() {
+        while (!m_process->waitForFinished(100)) {
+            if (m_closing) {
+                m_process->kill();
+                m_process->waitForFinished(3000);
+                return false;
+            }
+            if (m_process->state() == QProcess::NotRunning) {
+                return false;
+            }
+        }
+        return true;
+    };
     m_process.reset(new QProcess());
-    connect(this, &ProxyTest::jobCanceled, m_process.get(), &QProcess::kill, Qt::DirectConnection);
     QMetaObject::invokeMethod(this, "showMessage", Qt::QueuedConnection, Q_ARG(QString, i18n("Generating a 60 seconds test video %1", src.fileName())));
     QStringList source = {QStringLiteral("-y"),
                           QStringLiteral("-f"),
@@ -130,12 +149,14 @@ void ProxyTest::startTest()
                           QStringLiteral("yuv420p"),
                           src.fileName()};
     m_process->start(KdenliveSettings::ffmpegpath(), source);
-    m_process->waitForStarted();
-    if (m_closing) {
+    if (!m_process->waitForStarted(5000) || m_closing) {
+        if (m_process->state() != QProcess::NotRunning) {
+            m_process->kill();
+            m_process->waitForFinished(3000);
+        }
         return;
     }
-    m_process->waitForFinished(-1);
-    if (m_closing) {
+    if (!waitOrCancel() || m_closing) {
         return;
     }
 
@@ -161,7 +182,6 @@ void ProxyTest::startTest()
             }
             params.replace(QStringLiteral("%nvcodec"), QStringLiteral("h264_cuvid"));
             m_process.reset(new QProcess());
-            connect(this, &ProxyTest::jobCanceled, m_process.get(), &QProcess::kill, Qt::DirectConnection);
             QStringList parameters = {QStringLiteral("-hide_banner"), QStringLiteral("-y"), QStringLiteral("-stats"), QStringLiteral("-v"),
                                       QStringLiteral("error")};
             if (params.contains(QLatin1String("-i "))) {
@@ -182,11 +202,11 @@ void ProxyTest::startTest()
             parameters << tmp.fileName();
             qDebug() << "==== STARTING TEST PROFILE : " << k.key() << " = " << parameters;
             m_process->start(KdenliveSettings::ffmpegpath(), parameters);
-            m_process->waitForStarted();
+            const bool started = m_process->waitForStarted(5000);
             timer.start();
             bool success = false;
             QStringList results = {params};
-            if (m_process->waitForFinished(-1)) {
+            if (started && waitOrCancel()) {
                 if (m_closing) {
                     return;
                 }

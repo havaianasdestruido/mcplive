@@ -58,7 +58,7 @@ void EffectStackModel::resetService(std::weak_ptr<Mlt::Service> service)
     m_childServices.clear();
     // replant all effects in new service
     for (int i = 0; i < rootItem->childCount(); ++i) {
-        std::static_pointer_cast<EffectItemModel>(rootItem->child(i))->plant(m_masterService);
+        std::static_pointer_cast<AbstractEffectItem>(rootItem->child(i))->plant(m_masterService);
     }
 }
 
@@ -67,7 +67,7 @@ void EffectStackModel::addService(std::weak_ptr<Mlt::Service> service)
     QWriteLocker locker(&m_lock);
     m_childServices.emplace_back(std::move(service));
     for (int i = 0; i < rootItem->childCount(); ++i) {
-        std::static_pointer_cast<EffectItemModel>(rootItem->child(i))->plantClone(m_childServices.back());
+        std::static_pointer_cast<AbstractEffectItem>(rootItem->child(i))->plantClone(m_childServices.back());
     }
 }
 
@@ -76,7 +76,7 @@ void EffectStackModel::loadService(std::weak_ptr<Mlt::Service> service)
     // Ensure child stack has the same effects count, otherwise re-sync
     if (auto ptr = service.lock()) {
         auto ms = m_masterService.lock();
-        if (ptr->filter_count() != ms->filter_count()) {
+        if (ms && ptr->filter_count() != ms->filter_count()) {
             // Filters mismatch
             ms->unlock();
             // Remove all filters from service
@@ -96,7 +96,9 @@ void EffectStackModel::loadService(std::weak_ptr<Mlt::Service> service)
     QWriteLocker locker(&m_lock);
     m_childServices.emplace_back(std::move(service));
     for (int i = 0; i < rootItem->childCount(); ++i) {
-        std::static_pointer_cast<EffectItemModel>(rootItem->child(i))->loadClone(m_childServices.back());
+        if (auto effect = std::dynamic_pointer_cast<EffectItemModel>(rootItem->child(i))) {
+            effect->loadClone(m_childServices.back());
+        }
     }
 }
 
@@ -108,7 +110,7 @@ void EffectStackModel::removeService(const std::shared_ptr<Mlt::Service> &servic
         auto ptr = m_childServices[uint(i)].lock();
         if (ptr && service->get_int("_childid") == ptr->get_int("_childid")) {
             for (int j = 0; j < rootItem->childCount(); ++j) {
-                std::static_pointer_cast<EffectItemModel>(rootItem->child(j))->unplantClone(ptr);
+                std::static_pointer_cast<AbstractEffectItem>(rootItem->child(j))->unplantClone(ptr);
             }
             to_delete.push_back(i);
         }
@@ -137,8 +139,8 @@ void EffectStackModel::removeAllEffects(Fun &undo, Fun &redo)
     int max = rootItem->childCount();
     while (max > 0) {
         max--;
-        std::shared_ptr<EffectItemModel> effect = std::static_pointer_cast<EffectItemModel>(rootItem->child(max));
-        if (effect->isBuiltIn()) {
+        std::shared_ptr<EffectItemModel> effect = std::dynamic_pointer_cast<EffectItemModel>(rootItem->child(max));
+        if (!effect || effect->isBuiltIn()) {
             continue;
         }
         int parentId = -1;
@@ -630,6 +632,11 @@ bool EffectStackModel::copyEffectWithUndo(const std::shared_ptr<AbstractEffectIt
             destEffect->setParameters(sourceEffect->getAllParameters());
             if (!enabled) {
                 destEffect->filter().set("disable", 1);
+            } else {
+                // The destination built-in is disabled by default; copying
+                // an enabled effect onto it must enable it, otherwise the
+                // pasted parameters silently have no effect.
+                destEffect->filter().clear("disable");
             }
             return true;
         }
@@ -1336,7 +1343,12 @@ void EffectStackModel::registerItem(const std::shared_ptr<TreeItem> &item)
 {
     QWriteLocker locker(&m_lock);
     if (!item->isRoot()) {
-        auto effectItem = std::static_pointer_cast<EffectItemModel>(item);
+        auto effectItem = std::dynamic_pointer_cast<EffectItemModel>(item);
+        if (!effectItem) {
+            // Effect group: no MLT filter of its own; children register themselves.
+            AbstractTreeModel::registerItem(item);
+            return;
+        }
         if (effectItem->data(QModelIndex(), AssetParameterModel::RequiresInOut).toBool() == true) {
             int in = pCore->getItemIn(m_ownerId);
             int out = in + pCore->getItemDuration(m_ownerId) - 1;
@@ -1345,9 +1357,9 @@ void EffectStackModel::registerItem(const std::shared_ptr<TreeItem> &item)
         if (!m_loadingExisting) {
             effectItem->plant(m_masterService);
             // Check if we have an internal effect that needs to stay on top
-            if (m_ownerId.type == KdenliveObjectType::Master || m_ownerId.type == KdenliveObjectType::TimelineTrack) {
+            auto ms = m_masterService.lock();
+            if (ms && (m_ownerId.type == KdenliveObjectType::Master || m_ownerId.type == KdenliveObjectType::TimelineTrack)) {
                 // check for subtitle and other internal effects like volume, pan, audiolevel
-                auto ms = m_masterService.lock();
                 QVector<int> ixToMove;
                 int audioLevelIx = -1;
                 int ct = ms->filter_count();
@@ -1485,7 +1497,7 @@ bool EffectStackModel::importEffects(const std::shared_ptr<EffectStackModel> &so
     if (!m_effectStackEnabled) {
         // Mark all effects as disabled by stack
         for (int i = 0; i < rootItem->childCount(); ++i) {
-            std::shared_ptr<EffectItemModel> sourceEffect = std::static_pointer_cast<EffectItemModel>(rootItem->child(i));
+            std::shared_ptr<AbstractEffectItem> sourceEffect = std::static_pointer_cast<AbstractEffectItem>(rootItem->child(i));
             sourceEffect->setEffectStackEnabled(false);
             sourceEffect->setAssetEnabled(true);
         }
@@ -1535,14 +1547,18 @@ void EffectStackModel::importEffects(const std::weak_ptr<Mlt::Service> &service,
             if (disabledStack && filter->get_int("kdenlive:bin-disabled") == 0) {
                 disabledStack = false;
             }
-            if (!effectEnabled && filter->get_int("kdenlive::builtin") == 1) {
+            if (!effectEnabled && filter->get_int("kdenlive:builtin") == 1) {
                 if (!KdenliveSettings::enableBuiltInEffects()) {
                     // don't consider disabled builtin effects
                     continue;
                 }
                 builtin++;
             }
-            const QString effectId = qstrdup(filter->get("kdenlive_id"));
+            const QString effectId = QString::fromUtf8(filter->get("kdenlive_id"));
+            if (!EffectsRepository::get()->exists(effectId)) {
+                qWarning() << "Skipping unknown effect" << effectId << "(missing plugin?)";
+                continue;
+            }
             if (m_ownerId.type == KdenliveObjectType::TimelineClip && EffectsRepository::get()->isUnique(effectId) && hasFilter(effectId)) {
                 pCore->displayMessage(i18n("Effect %1 cannot be added twice.", EffectsRepository::get()->getName(effectId)), ErrorMessage);
                 continue;
@@ -1619,7 +1635,7 @@ void EffectStackModel::importEffects(const std::weak_ptr<Mlt::Service> &service,
     if (!m_effectStackEnabled) {
         // Mark all effects as disabled by stack
         for (int i = 0; i < rootItem->childCount(); ++i) {
-            std::shared_ptr<EffectItemModel> sourceEffect = std::static_pointer_cast<EffectItemModel>(rootItem->child(i));
+            std::shared_ptr<AbstractEffectItem> sourceEffect = std::static_pointer_cast<AbstractEffectItem>(rootItem->child(i));
             sourceEffect->setEffectStackEnabled(false);
             sourceEffect->setAssetEnabled(true);
         }
@@ -2075,15 +2091,19 @@ void EffectStackModel::updateEffectZones()
 void EffectStackModel::passEffects(Mlt::Producer *producer, const QString &exception)
 {
     auto ms = m_masterService.lock();
+    if (!ms || !producer) {
+        return;
+    }
     for (int i = 0; i < ms->filter_count(); i++) {
-        if (ms->filter(i)->get_int("internal_added") > 0 || !ms->filter(i)->property_exists("kdenlive_id")) {
+        std::unique_ptr<Mlt::Filter> current(ms->filter(i));
+        if (!current || current->get_int("internal_added") > 0 || !current->property_exists("kdenlive_id")) {
             continue;
         }
-        if (!exception.isEmpty() && QString(ms->filter(i)->get("mlt_service")) == exception) {
+        if (!exception.isEmpty() && QString(current->get("mlt_service")) == exception) {
             continue;
         }
-        auto *filter = new Mlt::Filter(*ms->filter(i));
-        producer->attach(*filter);
+        Mlt::Filter filter(*current);
+        producer->attach(filter);
     }
 }
 

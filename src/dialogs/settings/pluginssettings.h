@@ -52,6 +52,7 @@ private:
     SamInterface *m_samInterface;
     SpeechList *m_speechListWidget;
     QAction *m_downloadModelAction;
+    int m_samDownloadsInFlight{0};
 
     /** @brief Check folder size */
     void checkWhisperFolderSize();

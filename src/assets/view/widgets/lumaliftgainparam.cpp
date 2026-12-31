@@ -37,6 +37,7 @@ LumaLiftGainParam::LumaLiftGainParam(std::shared_ptr<AssetParameterModel> model,
         QModelIndex local_index = m_model->index(i, 0);
         QString name = m_model->data(local_index, AssetParameterModel::NameRole).toString();
         indexes.insert(name, local_index);
+        m_indexes.insert(name, QPersistentModelIndex(local_index));
     }
 
     m_flowLayout->addWidget(m_lift);
@@ -118,17 +119,36 @@ int LumaLiftGainParam::miniHeight()
     return m_flowLayout->miniHeight();
 }
 
-void LumaLiftGainParam::slotRefresh(int pos)
+void LumaLiftGainParam::slotRefresh(int pos, bool force)
 {
-    QMap<QString, double> values;
-    for (int i = 0; i < m_model->rowCount(); ++i) {
-        const QModelIndex local_index = m_model->index(i, 0);
-        QString name = m_model->data(local_index, AssetParameterModel::NameRole).toString();
-        double val = m_model->getKeyframeModel()->getInterpolatedValue(pos, local_index).toDouble();
-        values.insert(name, val);
+    // Only the 9 lift/gamma/gain channels are displayed; interpolating every
+    // parameter of the effect on each playback frame was wasted work. The old
+    // code also built a QMap<QString, double> (9 QString keys, node
+    // allocations) and did 18 map lookups on every frame.
+    if (!m_channelsResolved) {
+        m_channelsResolved = true;
+        static const char *channels[9] = {"lift_r", "lift_g", "lift_b", "gamma_r", "gamma_g", "gamma_b", "gain_r", "gain_g", "gain_b"};
+        for (int i = 0; i < 9; ++i) {
+            const auto it = m_indexes.constFind(QLatin1String(channels[i]));
+            if (it != m_indexes.constEnd()) {
+                m_channelIndexes[i] = it.value();
+            }
+        }
     }
-    m_lift->setColor({(values.value(QStringLiteral("lift_r")) + 1) / 2., (values.value(QStringLiteral("lift_g")) + 1) / 2.,
-                      (values.value(QStringLiteral("lift_b")) + 1) / 2.});
-    m_gamma->setColor({values.value(QStringLiteral("gamma_r")), values.value(QStringLiteral("gamma_g")), values.value(QStringLiteral("gamma_b"))});
-    m_gain->setColor({values.value(QStringLiteral("gain_r")), values.value(QStringLiteral("gain_g")), values.value(QStringLiteral("gain_b"))});
+    double values[9];
+    bool changed = force || !m_lastValid;
+    for (int i = 0; i < 9; ++i) {
+        values[i] = m_channelIndexes[i].isValid() ? m_model->getKeyframeModel()->getInterpolatedValue(pos, m_channelIndexes[i]).toDouble() : 0.;
+        changed = changed || values[i] != m_lastValues[i];
+    }
+    if (!changed) {
+        return;
+    }
+    for (int i = 0; i < 9; ++i) {
+        m_lastValues[i] = values[i];
+    }
+    m_lastValid = true;
+    m_lift->setColor({(values[0] + 1) / 2., (values[1] + 1) / 2., (values[2] + 1) / 2.});
+    m_gamma->setColor({values[3], values[4], values[5]});
+    m_gain->setColor({values[6], values[7], values[8]});
 }

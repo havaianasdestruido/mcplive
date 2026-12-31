@@ -35,8 +35,17 @@ void SlideWidget::slotShowComment(bool) {}
 void SlideWidget::slotRefresh()
 {
     QString value = m_model->data(m_index, AssetParameterModel::ValueRole).toString();
-    QColor bg = QPalette().highlight().color();
-    setStyleSheet(QStringLiteral("QPushButton:checked {background-color:rgb(%1,%2,%3);}").arg(bg.red()).arg(bg.green()).arg(bg.blue()));
+    // setStyleSheet() forces a full style repolish; only redo it when the
+    // highlight colour actually changed (e.g. theme switch).
+    const QColor bg = QPalette().highlight().color();
+    const QString sheet = QStringLiteral("QPushButton:checked {background-color:rgb(%1,%2,%3);}").arg(bg.red()).arg(bg.green()).arg(bg.blue());
+    if (styleSheet() != sheet) {
+        setStyleSheet(sheet);
+    }
+    // Sliders are wired to updateValue()/commit; refreshing from the model
+    // must not emit valueChanged back into the model.
+    const QSignalBlocker bkStart(start_transp);
+    const QSignalBlocker bkEnd(end_transp);
     wipeInfo w = getWipeInfo(value);
     switch (w.start) {
     case UP:

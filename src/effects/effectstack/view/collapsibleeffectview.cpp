@@ -800,7 +800,13 @@ void CollapsibleEffectView::slotSaveEffect(const QString title, const QString de
             QDomElement newNodeTag = doc.createElement(QStringLiteral("description"));
             QDomText text = doc.createTextNode(enteredDescription);
             newNodeTag.appendChild(text);
-            root.replaceChild(newNodeTag, nodelist);
+            if (!nodelist.isNull()) {
+                root.replaceChild(newNodeTag, nodelist);
+            } else {
+                // replaceChild with a null node is a no-op and would
+                // silently drop the description.
+                root.appendChild(newNodeTag);
+            }
         }
 
         if (file.open(QFile::WriteOnly | QFile::Truncate)) {

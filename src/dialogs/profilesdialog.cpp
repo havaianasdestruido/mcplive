@@ -34,6 +34,9 @@ ProfilesDialog::ProfilesDialog(const QString &profileDescription, QWidget *paren
     m_view.colorspace->addItem(ProfileRepository::getColorspaceDescription(709), 709);
     m_view.colorspace->addItem(ProfileRepository::getColorspaceDescription(240), 240);
     m_view.colorspace->addItem(ProfileRepository::getColorspaceDescription(2020), 2020);
+    m_view.colorspace->addItem(ProfileRepository::getColorspaceDescription(2021), 2021);
+    m_view.colorspace->addItem(ProfileRepository::getColorspaceDescription(170), 170);
+    m_view.colorspace->addItem(ProfileRepository::getColorspaceDescription(470), 470);
     m_view.colorspace->addItem(ProfileRepository::getColorspaceDescription(0), 0);
 
     QStringList profilesFilter;
@@ -96,6 +99,9 @@ ProfilesDialog::ProfilesDialog(const QString &profilePath, bool, QWidget *parent
     m_view.colorspace->addItem(ProfileRepository::getColorspaceDescription(709), 709);
     m_view.colorspace->addItem(ProfileRepository::getColorspaceDescription(240), 240);
     m_view.colorspace->addItem(ProfileRepository::getColorspaceDescription(2020), 2020);
+    m_view.colorspace->addItem(ProfileRepository::getColorspaceDescription(2021), 2021);
+    m_view.colorspace->addItem(ProfileRepository::getColorspaceDescription(170), 170);
+    m_view.colorspace->addItem(ProfileRepository::getColorspaceDescription(470), 470);
     m_view.colorspace->addItem(ProfileRepository::getColorspaceDescription(0), 0);
 
     QStringList profilesFilter;
@@ -310,6 +316,11 @@ void ProfilesDialog::saveProfile(const QString &path)
         colorSpace = 709;
     }
     profile->m_colorspace = colorSpace;
+    if (!profile->is_valid()) {
+        KMessageBox::error(this, i18n("This profile is not valid: frame rate must be between 0.1 and 1000 fps with numerator and denominator up to 100000, "
+                                      "and dimensions and aspect ratios must be positive."));
+        return;
+    }
     ProfileRepository::get()->saveProfile(profile.get(), path);
 }
 
@@ -359,11 +370,8 @@ void ProfilesDialog::slotUpdateDisplay(QString currentProfilePath)
     m_view.scanning->setCurrentIndex(curProfile->progressive() ? 1 : 0);
     m_view.field_order->setCurrentIndex(curProfile->bottom_field_first() ? 1 : 0);
     slotScanningChanged(m_view.scanning->currentIndex());
-    if (curProfile->progressive() != 0) {
-        m_view.fields->setText(locale.toString(double(curProfile->frame_rate_num() / curProfile->frame_rate_den()), 'f', 2));
-    } else {
-        m_view.fields->setText(locale.toString(2.0 * curProfile->frame_rate_num() / curProfile->frame_rate_den(), 'f', 2));
-    }
+    const double fps = curProfile->frame_rate_den() > 0 ? double(curProfile->frame_rate_num()) / curProfile->frame_rate_den() : 0.;
+    m_view.fields->setText(locale.toString(curProfile->progressive() != 0 ? fps : 2.0 * fps, 'f', 2));
 
     int colorix = m_view.colorspace->findData(curProfile->colorspace());
     if (colorix > -1) {

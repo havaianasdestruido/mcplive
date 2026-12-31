@@ -35,6 +35,10 @@ public:
     explicit WidgetDelegate(QObject *parent = nullptr);
     void setHeight(const QModelIndex &index, int height);
     int height(const QModelIndex &index) const;
+    /** @brief Drop all cached heights (model swapped / stack cleared).
+        QPersistentModelIndex keys otherwise accumulate forever and keep
+        registering with every model the stack has ever shown. */
+    void clearHeights();
     QSize sizeHint(const QStyleOptionViewItem &option, const QModelIndex &index) const override;
 
 private:
@@ -108,7 +112,9 @@ private:
     QTimer m_scrollTimer;
     QTimer m_timerHeight;
     QPoint m_dragStart;
-    bool m_dragging;
+    bool m_dragging{false};
+    int m_dragRow{-1};
+    bool m_loadEffectsQueued{false};
     QWidget *m_builtStack{nullptr};
     QLabel *m_flipLabel{nullptr};
     QPushButton *m_flipV{nullptr};
@@ -133,6 +139,9 @@ private:
 
 private Q_SLOTS:
     void refresh(const QModelIndex &topLeft, const QModelIndex &bottomRight, const QVector<int> &roles);
+    /** @brief Coalesce bursts of rowsInserted/Removed/Moved (paste stack,
+        group apply, MCP batch) into a single loadEffects() rebuild. */
+    void scheduleLoadEffects();
     void slotCollapseAllEffects(bool collapse);
     void slotAdjustDelegate(const std::shared_ptr<EffectItemModel> &effectModel, int height);
     void slotDeleteEffect(const std::shared_ptr<EffectItemModel> &effect);

@@ -15,6 +15,7 @@
 
 #include <KArchive>
 #include <KArchiveDirectory>
+#include <KArchiveFile>
 #include <KIO/FileCopyJob>
 #include <KLineEdit>
 #include <KMessageBox>
@@ -26,6 +27,7 @@
 #include <QMimeData>
 #include <QMimeDatabase>
 #include <QTimer>
+#include <QUuid>
 #include <QtConcurrent/QtConcurrentRun>
 
 SpeechList::SpeechList(QWidget *parent)
@@ -52,6 +54,48 @@ void SpeechList::dropEvent(QDropEvent *event)
         }
     }
 }
+
+namespace {
+// Fase 14/a16: a model archive is untrusted input (downloaded or dropped
+// by the user). Reject entries that could land outside the destination
+// (absolute/parent paths, separators inside a child name, symlinks)
+// before KArchiveDirectory::copyTo() writes anything. Same idiom as
+// archiveContainsUnsafeEntry() in project/dialogs/archivewidget.cpp,
+// plus an entry-count cap against archive bombs.
+bool modelArchiveContainsUnsafeEntry(const KArchiveDirectory *rootDirectory)
+{
+    QList<const KArchiveDirectory *> pendingDirectories{rootDirectory};
+    int entryCount = 0;
+    qint64 totalUncompressed = 0;
+    while (!pendingDirectories.isEmpty()) {
+        const KArchiveDirectory *directory = pendingDirectories.takeLast();
+        for (const QString &entryName : directory->entries()) {
+            if (++entryCount > 100000 || entryName.isEmpty() || entryName == QLatin1String(".") || entryName == QLatin1String("..") ||
+                entryName.contains(QLatin1Char('/')) || entryName.contains(QLatin1Char('\\')) || entryName.contains(QChar::Null)) {
+                return true;
+            }
+            const KArchiveEntry *entry = directory->entry(entryName);
+            if (!entry || !entry->symLinkTarget().isEmpty()) {
+                return true;
+            }
+            // a14: entry-count cap alone does not stop a zip bomb --
+            // one entry can expand to fill the disk during copyTo().
+            // Vosk models are at most a few GiB; cap the declared
+            // uncompressed total well above that.
+            if (entry->isFile()) {
+                totalUncompressed += static_cast<const KArchiveFile *>(entry)->size();
+            }
+            if (totalUncompressed > 8LL * 1024 * 1024 * 1024) {
+                return true;
+            }
+            if (entry->isDirectory()) {
+                pendingDirectories.append(static_cast<const KArchiveDirectory *>(entry));
+            }
+        }
+    }
+    return false;
+}
+} // namespace
 
 PluginsSettings::PluginsSettings(QWidget *parent)
     : QWidget(parent)
@@ -561,15 +605,40 @@ void PluginsSettings::reloadWhisperModels()
 
 void PluginsSettings::downloadSamModel(const QString &url)
 {
-    if (!url.startsWith(QLatin1String("https"))) {
-        // TODO: error message
+    // Fase 14/a16: the URL comes from sammodelsinfo.rc, which KConfig
+    // cascade can override from a user-writable location, and the file
+    // is later torch.load'ed. "starts with https" accepted any host;
+    // pin scheme, host, path prefix and a plain .pt file name instead.
+    const QUrl srcUrl(url);
+    const QString fileName = srcUrl.fileName();
+    if (srcUrl.scheme() != QLatin1String("https") || srcUrl.host() != QLatin1String("dl.fbaipublicfiles.com") ||
+        !srcUrl.path().startsWith(QLatin1String("/segment_anything_2/")) || !fileName.endsWith(QLatin1String(".pt")) || fileName.contains(QLatin1Char('/')) ||
+        fileName.contains(QLatin1Char('\\')) || !srcUrl.userInfo().isEmpty() || (srcUrl.port() != -1 && srcUrl.port() != 443)) {
+        qWarning() << "Refusing SAM model download from unexpected URL:" << url;
         return;
     }
-    const QUrl srcUrl(url);
     QDir modelFolder(m_samInterface->modelFolder());
-    QUrl saveUrl = QUrl::fromLocalFile(modelFolder.absoluteFilePath(srcUrl.fileName()));
-    KIO::FileCopyJob *getJob = KIO::file_copy(srcUrl, saveUrl, -1, KIO::Overwrite);
-    connect(getJob, &KJob::result, this, &PluginsSettings::reloadSamModels);
+    const QString destPath = modelFolder.absoluteFilePath(srcUrl.fileName());
+    // a14: download to a unique .part name and rename only on
+    // success. The old code copied straight onto the final .pt with
+    // Overwrite, so an aborted/failed transfer left a truncated
+    // model that getInstalledModels() counted as installed (any
+    // non-empty .pt) and that was later torch.load'ed.
+    const QString partPath = destPath + QStringLiteral(".part-") + QUuid::createUuid().toString(QUuid::WithoutBraces);
+    KIO::FileCopyJob *getJob = KIO::file_copy(srcUrl, QUrl::fromLocalFile(partPath), -1, KIO::Overwrite);
+    connect(getJob, &KJob::result, this, [this, partPath, destPath](KJob *job) {
+        if (job->error() == 0) {
+            QFile::remove(destPath);
+            if (!QFile::rename(partPath, destPath)) {
+                QFile::remove(partPath);
+                qWarning() << "Could not move downloaded SAM model into place:" << destPath;
+            }
+        } else {
+            QFile::remove(partPath);
+            qWarning() << "SAM model download failed:" << job->errorString();
+        }
+        reloadSamModels();
+    });
     getJob->start();
 }
 
@@ -760,14 +829,17 @@ void PluginsSettings::showSamLog(const QString &jobData)
 void PluginsSettings::slotCheckSttConfig()
 {
     check_config->setEnabled(false);
-    qApp->processEvents();
+    // ExcludeUserInputEvents: plain processEvents() here let the user close
+    // the (WA_DeleteOnClose, non-modal) settings dialog, deleting this page
+    // before engine_vosk/m_stt* below were dereferenced (UAF).
+    qApp->processEvents(QEventLoop::ExcludeUserInputEvents);
     if (engine_vosk->isChecked()) {
         m_sttVosk->checkDependencies(true);
     } else {
         m_sttWhisper->checkDependencies(true);
     }
     // Leave button disabled for 3 seconds so that the user doesn't trigger it again while it is processing
-    QTimer::singleShot(3000, this, [&]() { check_config->setEnabled(true); });
+    QTimer::singleShot(3000, this, [this]() { check_config->setEnabled(true); });
 }
 
 void PluginsSettings::doShowSpeechMessage(const QString &message, int messageType)
@@ -784,7 +856,18 @@ void PluginsSettings::getDictionary(const QUrl &sourceUrl)
         return;
     }
     if (!url.isLocalFile()) {
-        KIO::FileCopyJob *copyjob = KIO::file_copy(url, QUrl::fromLocalFile(QDir::temp().absoluteFilePath(url.fileName())));
+        // Fase 14/a16: only https downloads (KIO would happily speak
+        // ftp/smb/etc.), a plain archive file name, and an unpredictable
+        // temp destination (the old fixed temp/<fileName> could be
+        // pre-planted as a symlink or collide with another download).
+        const QString fileName = url.fileName();
+        if (url.scheme() != QLatin1String("https") || fileName.isEmpty() || fileName == QLatin1String(".") || fileName == QLatin1String("..") ||
+            fileName.contains(QLatin1Char('/')) || fileName.contains(QLatin1Char('\\'))) {
+            doShowSpeechMessage(i18n("Refusing model download: only https URLs with a plain file name are accepted."), KMessageWidget::Warning);
+            return;
+        }
+        const QString tempName = QStringLiteral("kdenlive-vosk-%1-%2").arg(QUuid::createUuid().toString(QUuid::WithoutBraces), fileName);
+        KIO::FileCopyJob *copyjob = KIO::file_copy(url, QUrl::fromLocalFile(QDir::temp().absoluteFilePath(tempName)));
         doShowSpeechMessage(i18n("Downloading model…"), KMessageWidget::Information);
         connect(copyjob, &KIO::FileCopyJob::result, this, &PluginsSettings::downloadModelFinished);
     } else {
@@ -862,8 +945,12 @@ void PluginsSettings::processArchive(const QString &archiveFile)
         dir = QDir(modelDirectory);
     }
     if (archive->open(QIODevice::ReadOnly)) {
-        doShowSpeechMessage(i18n("Extracting archive…"), KMessageWidget::Information);
         const KArchiveDirectory *archiveDir = archive->directory();
+        if (modelArchiveContainsUnsafeEntry(archiveDir)) {
+            doShowSpeechMessage(i18n("Refusing model archive: it contains an unsafe path or symbolic link."), KMessageWidget::Warning);
+            return;
+        }
+        doShowSpeechMessage(i18n("Extracting archive…"), KMessageWidget::Information);
         if (!archiveDir->copyTo(dir.absolutePath())) {
             qDebug() << "=== Error extracting archive!!";
         } else {
@@ -978,8 +1065,12 @@ void PluginsSettings::checkCuda(bool isSam)
     if (!nvidiasmi.isEmpty()) {
         QProcess extractInfo;
         extractInfo.start(nvidiasmi, {QStringLiteral("--version")});
-        extractInfo.waitForFinished();
-        if (extractInfo.exitStatus() == QProcess::NormalExit) {
+        // Bounded wait on the GUI thread: a hung nvidia-smi (broken driver)
+        // used to freeze the settings dialog forever.
+        if (!extractInfo.waitForFinished(5000)) {
+            extractInfo.kill();
+            extractInfo.waitForFinished(1000);
+        } else if (extractInfo.exitStatus() == QProcess::NormalExit) {
             const QString output = extractInfo.readAllStandardOutput();
             const QStringList lines = output.split("\n");
             // Newer nvidia-smi reports version in "CUDA UMD" instead of "CUDA"

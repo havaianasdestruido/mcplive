@@ -15,6 +15,8 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include <QProcess>
 #include <QMutex>
 
+#include <atomic>
+
 class MyTreeWidgetItem : public QTreeWidgetItem {
   public:
   MyTreeWidgetItem(QTreeWidget* parent, const QStringList &list):QTreeWidgetItem(parent, list){}
@@ -49,7 +51,7 @@ private Q_SLOTS:
     void showMessage(const QString &message);
 
 private:
-    bool m_closing;
+    std::atomic<bool> m_closing; // written on GUI thread (~ProxyTest), read on QtConcurrent worker: plain bool was a data race
     std::unique_ptr<QProcess> m_process;
     MyTreeWidgetItem *m_failedProfiles;
     QMutex m_locker;

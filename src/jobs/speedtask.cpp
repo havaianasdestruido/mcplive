@@ -93,6 +93,12 @@ void SpeedTask::start(QObject *object, bool force)
         return;
     }
     double speed = speedInput.value();
+    if (qFuzzyIsNull(speed)) {
+        // 0% would divide by zero in the SpeedTask constructor and save a
+        // warp_speed=0 clip; MLT treats timewarp:0 as 1x, so it is never
+        // what the user meant. Abort instead of creating a broken clip.
+        return;
+    }
     bool warp_pitch = cb.isChecked();
     std::unordered_map<QString, QString> destinations; // keys are binIds, values are path to target files
     std::unordered_map<QString, QVariant> filterParams;
@@ -226,13 +232,15 @@ void SpeedTask::run()
     m_jobProcess = new QProcess();
     QMetaObject::invokeMethod(m_object, "updateJobProgress");
     QObject::connect(this, &AbstractTask::jobCanceled, m_jobProcess, &QProcess::kill, Qt::DirectConnection);
-    QObject::connect(m_jobProcess, &QProcess::readyReadStandardError, this, &SpeedTask::processLogInfo);
+    QObject::connect(m_jobProcess, &QProcess::readyReadStandardError, this, &SpeedTask::processLogInfo, Qt::DirectConnection);
     qDebug() << "=== STARTING PROCESS: " << producerArgs;
     m_jobProcess->start(KdenliveSettings::meltpath(), producerArgs);
     m_jobProcess->waitForFinished(-1);
     qDebug() << " + + + + + + + + SOURCE FILE PROCESSED: " << m_jobProcess->exitStatus();
     bool result = m_jobProcess->exitStatus() == QProcess::NormalExit;
-    m_jobProcess->deleteLater();
+    QObject::disconnect(m_jobProcess, nullptr, this, nullptr);
+    delete m_jobProcess;
+    m_jobProcess = nullptr;
     m_progress = 100;
     QMetaObject::invokeMethod(m_object, "updateJobProgress");
     if (m_isCanceled || !result) {

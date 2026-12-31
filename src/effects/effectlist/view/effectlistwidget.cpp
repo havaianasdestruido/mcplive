@@ -196,5 +196,8 @@ bool EffectListWidget::isMasterOnly(const QString &assetId) const
 void EffectListWidget::switchTenBitFilter()
 {
     KdenliveSettings::setEffectsFilter(m_filterButton->isChecked());
-    m_proxyModel->invalidate();
+    static_cast<EffectFilter *>(m_proxyModel.get())->refreshTenBitFilter();
+    // Filter only: invalidate() also throws away the sort order and pays a
+    // full locale-collation re-sort of every effect for a visibility toggle.
+    m_proxyModel->invalidateFilter();
 }

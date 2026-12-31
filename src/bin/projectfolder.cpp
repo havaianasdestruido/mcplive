@@ -55,23 +55,38 @@ std::shared_ptr<ProjectClip> ProjectFolder::clip(const QString &id)
     return std::shared_ptr<ProjectClip>();
 }
 
+namespace {
+// Append descendant clips to a single list in document order. The old
+// recursive version returned a fresh QList per folder and appended it into
+// the parent list, copying every shared_ptr once per ancestor level
+// (atomic refcount churn) -- childClips(root) on a nested 20k bin is on
+// many bin-wide operations (delete, export, relink, select-all).
+void appendChildClips(const ProjectFolder *folder, QList<std::shared_ptr<ProjectClip>> &allChildren)
+{
+    for (int i = 0; i < folder->childCount(); ++i) {
+        std::shared_ptr<AbstractProjectItem> childItem = std::static_pointer_cast<AbstractProjectItem>(folder->child(i));
+        if (childItem->itemType() == AbstractProjectItem::ClipItem) {
+            allChildren << std::static_pointer_cast<ProjectClip>(childItem);
+        } else if (childItem->itemType() == AbstractProjectItem::FolderItem) {
+            appendChildClips(static_cast<const ProjectFolder *>(childItem.get()), allChildren);
+        }
+    }
+}
+} // namespace
+
 QList<std::shared_ptr<ProjectClip>> ProjectFolder::childClips()
 {
     QList<std::shared_ptr<ProjectClip>> allChildren;
-    for (int i = 0; i < childCount(); ++i) {
-        std::shared_ptr<AbstractProjectItem> childItem = std::static_pointer_cast<AbstractProjectItem>(child(i));
-        if (childItem->itemType() == ClipItem) {
-            allChildren << std::static_pointer_cast<ProjectClip>(childItem);
-        } else if (childItem->itemType() == FolderItem) {
-            allChildren << std::static_pointer_cast<ProjectFolder>(childItem)->childClips();
-        }
-    }
+    appendChildClips(this, allChildren);
     return allChildren;
 }
 
 bool ProjectFolder::hasUserClips() const
 {
-    QList<std::shared_ptr<ProjectClip>> allChildren;
+    // Early-exit DFS. The old version materialized childClips() for every
+    // subfolder before checking any of them, so answering "is there a user
+    // clip" (asked on every import batch and bin paint) walked the whole
+    // 20k tree even when the first clip already qualified.
     for (int i = 0; i < childCount(); ++i) {
         std::shared_ptr<AbstractProjectItem> childItem = std::static_pointer_cast<AbstractProjectItem>(child(i));
         if (childItem->itemType() == ClipItem) {
@@ -79,12 +94,9 @@ bool ProjectFolder::hasUserClips() const
                 return true;
             }
         } else if (childItem->itemType() == FolderItem) {
-            allChildren << std::static_pointer_cast<ProjectFolder>(childItem)->childClips();
-        }
-    }
-    for (auto &c : allChildren) {
-        if (c->clipType() != ClipType::Timeline) {
-            return true;
+            if (static_cast<const ProjectFolder *>(childItem.get())->hasUserClips()) {
+                return true;
+            }
         }
     }
     return false;
@@ -92,18 +104,23 @@ bool ProjectFolder::hasUserClips() const
 
 QString ProjectFolder::childByHash(const QString &hash, const QString &uuid)
 {
-    QList<std::shared_ptr<ProjectClip>> allChildren;
+    // Early-exit DFS in the same document order the old list-building
+    // version scanned. That version first materialized every descendant
+    // clip, then called hash() (an MLT property lookup) on each until the
+    // match -- so a duplicate check that hits the first clip still paid
+    // for building a 20k list, and bulk paste/import paid it per clip.
     for (int i = 0; i < childCount(); ++i) {
         std::shared_ptr<AbstractProjectItem> childItem = std::static_pointer_cast<AbstractProjectItem>(child(i));
         if (childItem->itemType() == ClipItem) {
-            allChildren << std::static_pointer_cast<ProjectClip>(childItem);
+            auto clip = std::static_pointer_cast<ProjectClip>(childItem);
+            if ((!uuid.isEmpty() && clip->getControlUuid() == uuid) || (!hash.isEmpty() && clip->statusReady() && clip->hash() == hash)) {
+                return clip->clipId();
+            }
         } else if (childItem->itemType() == FolderItem) {
-            allChildren << std::static_pointer_cast<ProjectFolder>(childItem)->childClips();
-        }
-    }
-    for (auto &clip : allChildren) {
-        if ((!uuid.isEmpty() && clip->getControlUuid() == uuid) || (clip->statusReady() && clip->hash() == hash)) {
-            return clip->clipId();
+            QString found = std::static_pointer_cast<ProjectFolder>(childItem)->childByHash(hash, uuid);
+            if (!found.isEmpty()) {
+                return found;
+            }
         }
     }
     return QString();

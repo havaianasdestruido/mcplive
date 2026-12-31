@@ -58,7 +58,12 @@ Splash::Splash(const QString version, const QStringList urls, const QStringList 
     }
     m_engine->load(showWelcome ? QUrl(QStringLiteral("qrc:/qt/qml/org/kde/kdenlive/Splash.qml"))
                                : QUrl(QStringLiteral("qrc:/qt/qml/org/kde/kdenlive/Simplesplash.qml")));
-    m_rootObject = m_engine->rootObjects().at(0);
+    // rootObjects() is empty if the QML failed to load; .at(0) aborted startup.
+    m_rootObject = m_engine->rootObjects().isEmpty() ? nullptr : m_engine->rootObjects().at(0);
+    if (!m_rootObject) {
+        qWarning() << "Splash QML failed to load";
+        return;
+    }
     if (showWelcome) {
         connect(m_rootObject, SIGNAL(openBlank()), this, SIGNAL(openBlank()));
         connect(m_rootObject, SIGNAL(openOtherFile()), this, SIGNAL(openOtherFile()));

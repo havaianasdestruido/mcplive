@@ -236,14 +236,14 @@ SubtitleEdit::SubtitleEdit(QWidget *parent)
 
     connect(buttonEditStyle, &QToolButton::clicked, this, [this]() {
         bool ok;
-        QString styleName = m_model->getStyleName(m_activeSub);
+        const QString oldStyleName = m_model->getStyleName(m_activeSub);
+        QString styleName = oldStyleName;
         SubtitleStyle style = SubtitleStyleEdit::getStyle(this, m_model->getSubtitleStyle(styleName), styleName, m_model, false, &ok);
         if (ok) {
-            m_model->setSubtitleStyle(styleName, style);
-            if (m_model->getStyleName(m_activeSub) != styleName) {
+            m_model->renameSubtitleStyle(oldStyleName, styleName, style);
+            if (oldStyleName != styleName) {
                 comboStyle->addItem(styleName);
                 comboStyle->setCurrentIndex(comboStyle->findText(styleName));
-                // update the style of the subtitle automatically
             }
             pCore->refreshProjectMonitorOnce();
         }

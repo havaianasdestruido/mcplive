@@ -305,7 +305,8 @@ public:
     const QString baseThumbPath();
     /** @brief Returns false if the clip is or embeds a timeline with uuid. */
     virtual bool canBeDropped(const QUuid &) const;
-    const QList<QUuid> registeredUuids() const;
+    /** @brief Timelines embedding this clip, by uuid (no copy; keys are the registered uuids). */
+    const QMap<QUuid, QList<int>> &registeredClipsByUuid() const;
     /** @brief Get the sequence's unique identifier, empty if not a sequence clip. */
     virtual const QUuid getSequenceUuid() const;
     void resetSequenceThumbnails();
@@ -442,6 +443,14 @@ private:
 
     // A temporary uuid used to reset thumbnails on producer change
     QUuid m_uuid;
+    // Frame currently shown by hover scrubbing (-2 = none / invalidated by
+    // setThumbnail), used to ignore repeated mouse-move events for the
+    // same preview frame.
+    int m_lastPreviewThumbFrame{-2};
+    // Last IconOverlay value emitted to the bin model, so effect-stack
+    // changes that do not alter the overlay do not repaint the bin.
+    QString m_lastIconOverlay;
+    bool m_iconOverlayValid{false};
     /** @brief Update the clip description from the properties. */
     void updateDescription();
     /** @brief Load masks data from clip properties. */

@@ -21,6 +21,7 @@
 #include <KMessageBox>
 #include <QApplication>
 #include <QDomDocument>
+#include <QFile>
 #include <QMimeDatabase>
 #include <utility>
 
@@ -55,6 +56,31 @@ QDomElement createProducer(QDomDocument &xml, ClipType::ProducerType type, const
     return prod;
 }
 
+// APNG and animated WebP report an image/* mime type but carry several
+// frames. The qimage producer used for ClipType::Image only ever shows the
+// first frame, so detect the animation chunks (acTL before IDAT for PNG,
+// ANIM for WebP) and let those files load through avformat like GIF does.
+bool isAnimatedImage(const QString &path, const QString &mimeName)
+{
+    if (mimeName == QLatin1String("image/apng")) {
+        return true;
+    }
+    if (mimeName != QLatin1String("image/png") && mimeName != QLatin1String("image/webp")) {
+        return false;
+    }
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) {
+        return false;
+    }
+    // Both markers live in the header area; never scan a whole huge image.
+    const QByteArray header = file.read(64 * 1024);
+    if (mimeName == QLatin1String("image/png")) {
+        const int actl = header.indexOf("acTL");
+        const int idat = header.indexOf("IDAT");
+        return actl > -1 && (idat == -1 || actl < idat);
+    }
+    return header.startsWith("RIFF") && header.contains("ANIM");
+}
 } // namespace
 
 QString ClipCreator::createTitleClip(const std::unordered_map<QString, QString> &properties, int duration, const QString &name, const QString &parentFolder,
@@ -288,7 +314,8 @@ QDomDocument ClipCreator::getXmlFromUrl(const QString &path, ClipType::ProducerT
     }
 
     QDomElement prod;
-    if ((clipType == ClipType::Image || type.name().startsWith(QLatin1String("image/"))) && !type.name().contains(QLatin1String("image/gif"))) {
+    if ((clipType == ClipType::Image || type.name().startsWith(QLatin1String("image/"))) && !type.name().contains(QLatin1String("image/gif")) &&
+        !(clipType == ClipType::Unknown && isAnimatedImage(path, type.name()))) {
         int duration = pCore->getDurationFromString(KdenliveSettings::image_duration());
         prod = createProducer(xml, ClipType::Image, path, QString(), duration, QString());
     } else if (clipType == ClipType::Text || clipType == ClipType::TextTemplate || type.inherits(QStringLiteral("application/x-kdenlivetitle"))) {

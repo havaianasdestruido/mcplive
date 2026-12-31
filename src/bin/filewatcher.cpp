@@ -36,8 +36,15 @@ void FileWatcher::slotProcessQueue()
         return;
     }
     auto iter = m_pendingUrls.begin();
+    const QString queuedPath = iter->second;
     doAddFile(iter->first, iter->second);
     m_pendingUrls.erase(iter->first);
+    // Another queued clip may share this path; drop it only when the last
+    // pending reference goes away.
+    auto pendingIt = m_pendingPaths.find(queuedPath);
+    if (pendingIt != m_pendingPaths.end() && --pendingIt->second <= 0) {
+        m_pendingPaths.erase(pendingIt);
+    }
     if (m_pendingUrls.size() > 0 && !m_queueTimer.isActive()) {
         m_queueTimer.start();
     }
@@ -54,7 +61,18 @@ void FileWatcher::addFile(const QString &binId, const QString &url)
         }
         return;
     }
-    m_pendingUrls[binId] = url;
+    auto queued = m_pendingUrls.find(binId);
+    if (queued != m_pendingUrls.end() && queued->second != url) {
+        auto pendingIt = m_pendingPaths.find(queued->second);
+        if (pendingIt != m_pendingPaths.end() && --pendingIt->second <= 0) {
+            m_pendingPaths.erase(pendingIt);
+        }
+        queued->second = url;
+        ++m_pendingPaths[url];
+    } else if (queued == m_pendingUrls.end()) {
+        m_pendingUrls[binId] = url;
+        ++m_pendingPaths[url];
+    }
     if (!m_queueTimer.isActive()) {
         m_queueTimer.start();
     }
@@ -137,6 +155,7 @@ void FileWatcher::clear()
         m_fileWatcher->removeFile(f.first);
     }
     m_pendingUrls.clear();
+    m_pendingPaths.clear();
     m_occurences.clear();
     m_modifiedUrls.clear();
     m_binClipPaths.clear();
@@ -145,5 +164,12 @@ void FileWatcher::clear()
 
 bool FileWatcher::contains(const QString &path) const
 {
-    return m_fileWatcher->contains(path);
+    // Answer from our own indexes instead of KDirWatch: m_occurences keys
+    // are exactly the files handed to KDirWatch (added on first occurrence,
+    // removed when the last binId goes away), so this is the same set --
+    // plus the clips queued for watching during bulk import (one file is
+    // dequeued per 300 ms tick, so importing 20k clips leaves most of them
+    // "not existing" for urlExists() duplicate checks for a long time).
+    // Both lookups are O(1).
+    return m_occurences.find(path) != m_occurences.end() || m_pendingPaths.find(path) != m_pendingPaths.end();
 }

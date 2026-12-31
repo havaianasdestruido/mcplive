@@ -91,6 +91,11 @@ public:
     bool closing{false};
     QString lastActiveBin;
     bool debugMode{false};
+    // True when running without GUI (MCP headless, --render, --verify-file).
+    // Load paths must never block on modal dialogs in this mode: log and
+    // fail/default instead. See DocumentValidator/KdenliveDoc load code.
+    bool headless{false};
+    bool isHeadless() const { return headless; }
 
     ~Core() override;
 

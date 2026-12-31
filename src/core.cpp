@@ -38,6 +38,7 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include "project/projectmanager.h"
 #include "qmltypes/thumbnailprovider.h"
 #include "renderpresets/renderpresetrepository.hpp"
+#include "startuptrace.h"
 #include "timeline2/model/timelineitemmodel.hpp"
 #include "timeline2/view/timelinecontroller.h"
 #include "timeline2/view/timelinewidget.h"
@@ -127,6 +128,7 @@ bool Core::build(KdenlivePackageType packageType, bool testMode, bool debugMode,
     }
     m_self.reset(new Core(packageType, debugMode));
     m_self->initLocale();
+    StartupTrace::mark("Core constructed + locale");
 
     qRegisterMetaType<audioShortVector>("audioShortVector");
     qRegisterMetaType<QVector<double>>("QVector<double>");
@@ -208,6 +210,7 @@ bool Core::build(KdenlivePackageType packageType, bool testMode, bool debugMode,
         return true;
     }
 
+    StartupTrace::mark("Core::build pre-model");
     m_self->m_projectItemModel = ProjectItemModel::construct();
     m_self->m_projectManager = new ProjectManager(m_self.get());
     return true;
@@ -374,6 +377,7 @@ void Core::buildSplash(bool firstRun, bool showWelcome, bool showCrashRecovery, 
 
 void Core::initHeadless(const QUrl &url)
 {
+    headless = true;
     MltConnection::construct(QString());
     LocaleHandling::resetAllLocale();
     m_projectManager = new ProjectManager(this);
@@ -400,6 +404,7 @@ void Core::initGUI(const QString &MltPath, const QUrl &Url, const QStringList &c
         pCore->updateHideBarsTimer(false);
     });
     m_mainWindow = new MainWindow();
+    StartupTrace::mark("MainWindow constructed");
 
     // The MLT Factory will be initiated there, all MLT classes will be usable only after this
     bool inSandbox =
@@ -419,6 +424,7 @@ void Core::initGUI(const QString &MltPath, const QUrl &Url, const QStringList &c
 
     // TODO Qt6 see: https://doc.qt.io/qt-6/qtquickcontrols-changes-qt6.html#custom-styles-are-now-proper-qml-modules
 
+    StartupTrace::mark("MLT connection ready");
     connect(this, &Core::showConfigDialog, m_mainWindow, &MainWindow::slotShowPreferencePage);
     // Build main bin
     Bin *bin = new Bin(m_projectItemModel, m_mainWindow);
@@ -437,13 +443,20 @@ void Core::initGUI(const QString &MltPath, const QUrl &Url, const QStringList &c
     connect(m_projectItemModel.get(), &QAbstractItemModel::dataChanged, m_mainWindow->activeBin(), &Bin::slotItemEdited);
 
     m_monitorManager = new MonitorManager(this);
+    StartupTrace::mark("bin + monitor manager ready");
     projectManager()->init(Url, clipsToLoad);
     m_mainWindow->init();
+    StartupTrace::mark("MainWindow::init done (all docks built)");
 
     m_guiConstructed = true;
     m_projectItemModel->buildPlaylist(QUuid());
-    // load the profiles from disk
-    ProfileRepository::get()->refresh();
+    // No ProfileRepository::refresh() here: the repository is first created
+    // inside MainWindow::init() (setCurrentProfile), i.e. after
+    // MltConnection fixed the MLT profile path, and its constructor already
+    // scanned every profile on disk. Refreshing again milliseconds later
+    // only re-walked the same directories. New profile files dropped in
+    // while running are still picked up when the profile dialog opens
+    // (ProfileTreeModel::construct refreshes).
     // load default profile
     m_profile = KdenliveSettings::default_profile();
     // load default profile and ask user to select one if not found.
@@ -493,6 +506,9 @@ void Core::initGUI(const QString &MltPath, const QUrl &Url, const QStringList &c
     if (available > 0) {
         QTimer *timer = new QTimer(this);
         timer->setInterval(10000);
+        // Idle poll (re-armed at 5-12s forever): coarse wakeups are
+        // plenty for a descriptor check and let the OS batch them.
+        timer->setTimerType(Qt::CoarseTimer);
         timer->setSingleShot(true);
         if (KdenliveSettings::checkdescriptors() < 0) {
             // Auto detect warning level
@@ -792,15 +808,31 @@ bool Core::writeJSONSetupReport(const QString &outputFilename)
 
 void Core::buildLumaThumbs(const QStringList &values)
 {
-    for (auto &entry : values) {
-        if (MainWindow::m_lumacache.contains(entry)) {
-            continue;
-        }
+    // Runs on a QtConcurrent worker (see MltConnection::refreshLumas).
+    // MainWindow::m_lumacache is read on the GUI thread whenever a luma
+    // list widget is built, so the worker must not touch it directly:
+    // decode into a local map and merge on the GUI thread. The queued
+    // lambda is dropped automatically if Core is gone by then.
+    QMap<QString, QImage> thumbs;
+    for (const auto &entry : values) {
         QImage pix(entry);
         if (!pix.isNull()) {
-            MainWindow::m_lumacache.insert(entry, pix.scaled(50, 30, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+            thumbs.insert(entry, pix.scaled(50, 30, Qt::KeepAspectRatio, Qt::SmoothTransformation));
         }
     }
+    if (thumbs.isEmpty()) {
+        return;
+    }
+    QMetaObject::invokeMethod(
+        this,
+        [thumbs]() {
+            for (auto it = thumbs.cbegin(); it != thumbs.cend(); ++it) {
+                if (!MainWindow::m_lumacache.contains(it.key())) {
+                    MainWindow::m_lumacache.insert(it.key(), it.value());
+                }
+            }
+        },
+        Qt::QueuedConnection);
 }
 
 QString Core::openExternalApp(QString appPath, QStringList args, ClipType::ProducerType clipType)

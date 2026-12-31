@@ -67,8 +67,8 @@ public Q_SLOTS:
     void setRecordState(bool recording);
 
 private Q_SLOTS:
-    void gotRecLevels(QVector<qreal> levels);
-    void checkAudioValues(QMap<int, QVector<double>> levels);
+    void gotRecLevels(const QVector<qreal> &levels);
+    void checkAudioValues(const QMap<int, QVector<double>> &levels);
 
 protected:
     MixerManager *m_manager;

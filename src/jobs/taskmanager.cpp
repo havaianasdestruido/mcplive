@@ -352,37 +352,46 @@ int TaskManager::getJobProgressForClip(const ObjectId &owner)
     QStringList jobNames;
     QList<int> jobsProgress;
     QStringList jobsUuids;
-    QReadLocker lk(&m_tasksListLock);
-    if (m_taskList.find(owner.itemId) == m_taskList.end()) {
-        if (owner.itemId == displayedClip) {
+    const bool displayed = owner.itemId == displayedClip;
+    int cnt = 0;
+    int total = 0;
+    {
+        QReadLocker lk(&m_tasksListLock);
+        auto it = m_taskList.find(owner.itemId);
+        if (it != m_taskList.end()) {
+            // Iterate in place under the read lock; the old code copied the
+            // whole task vector on every progress tick of every job
+            for (AbstractTask *t : it->second) {
+                if (t->m_type == AbstractTask::LOADJOB || t->m_type == AbstractTask::THUMBJOB || t->m_progress == 100 || t->m_isCanceled) {
+                    // Don't show progress for load task or canceled tasks
+                    continue;
+                }
+                cnt++;
+                total += t->m_progress;
+                if (displayed) {
+                    jobNames << t->m_description;
+                    jobsProgress << t->m_progress;
+                    jobsUuids << t->m_uuid.toString();
+                }
+            }
+        }
+    }
+    if (displayed) {
+        // detailedProgress drives QML bindings in the monitor; emitting it
+        // unchanged on every tick of any job forces re-evaluation/repaint
+        if (owner.itemId != m_lastDetailedClip || jobNames != m_lastDetailedNames || jobsProgress != m_lastDetailedProgress ||
+            jobsUuids != m_lastDetailedUuids) {
+            m_lastDetailedClip = owner.itemId;
+            m_lastDetailedNames = jobNames;
+            m_lastDetailedProgress = jobsProgress;
+            m_lastDetailedUuids = jobsUuids;
             Q_EMIT detailedProgress(owner, jobNames, jobsProgress, jobsUuids);
         }
-        return 100;
-    }
-    std::vector<AbstractTask *> taskList = m_taskList.at(owner.itemId);
-    int cnt = taskList.size();
-    if (cnt == 0) {
-        return 100;
-    }
-    int total = 0;
-    for (AbstractTask *t : taskList) {
-        if (t->m_type == AbstractTask::LOADJOB || t->m_type == AbstractTask::THUMBJOB || t->m_progress == 100 || t->m_isCanceled) {
-            // Don't show progress for load task or canceled tasks
-            cnt--;
-        } else if (owner.itemId == displayedClip) {
-            jobNames << t->m_description;
-            jobsProgress << t->m_progress;
-            jobsUuids << t->m_uuid.toString();
-        }
-        total += t->m_progress;
-    }
-    lk.unlock();
-    if (owner.itemId == displayedClip) {
-        Q_EMIT detailedProgress(owner, jobNames, jobsProgress, jobsUuids);
     }
     if (cnt == 0) {
         return 100;
     }
-    total /= cnt;
-    return total;
+    // Note: total previously also summed the excluded tasks while cnt did
+    // not, so the average could hit 100 while jobs were still running
+    return total / cnt;
 }

@@ -36,7 +36,7 @@ private:
     std::function<void()> m_readyCallBack;
     QString m_errorMessage;
     QString m_logDetails;
-    QProcess *m_scriptJob;
+    QProcess *m_scriptJob{nullptr};
     bool m_isFfmpegJob{false};
     bool m_autoAddFilter{false};
     void generateMask();

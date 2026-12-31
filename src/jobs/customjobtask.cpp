@@ -294,12 +294,14 @@ void CustomJobTask::run()
     m_jobProcess = new QProcess;
     // m_jobProcess->setProcessChannelMode(QProcess::MergedChannels);
     QObject::connect(this, &CustomJobTask::jobCanceled, m_jobProcess, &QProcess::kill, Qt::DirectConnection);
-    QObject::connect(m_jobProcess, &QProcess::readyReadStandardError, this, &CustomJobTask::processLogInfo);
+    QObject::connect(m_jobProcess, &QProcess::readyReadStandardError, this, &CustomJobTask::processLogInfo, Qt::DirectConnection);
     m_jobProcess->start(binary, parameters, QIODevice::ReadOnly);
     AbstractTask::setPreferredPriority(m_jobProcess->processId());
     m_jobProcess->waitForFinished(-1);
     bool result = m_jobProcess->exitStatus() == QProcess::NormalExit;
-    m_jobProcess->deleteLater();
+    QObject::disconnect(m_jobProcess, nullptr, this, nullptr);
+    delete m_jobProcess;
+    m_jobProcess = nullptr;
     requestedOutput.removeAll(destPath);
     // remove temporary playlist if it exists
     m_progress = 100;

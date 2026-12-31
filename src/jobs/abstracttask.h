@@ -41,6 +41,23 @@ public:
     ~AbstractTask() override;
     static void closeAll();
     static void setPreferredPriority(qint64 pid);
+    /** @brief Append a chunk of subprocess stderr to a job log, keeping
+     * only the tail. FFmpeg -stats emits a progress line roughly twice
+     * a second, so an unbounded log grows by megabytes over a long
+     * proxy/transcode job (with reallocating copies on append) and is
+     * then dumped whole into the failure dialog; the tail is the part
+     * that explains a failure. */
+    static void appendJobLogTail(QString &log, const QString &chunk);
+    /** @brief Progress percent from an FFmpeg stderr chunk, or -1 when
+     * the chunk carries none. @p durationSeconds is in/out: when 0, a
+     * "Duration:" header in the chunk fills it (and no progress is
+     * reported for that chunk, as before). Parses the LAST time= in
+     * the chunk (a chunk can hold several stats lines; the last is
+     * current) without section()/split()/simplified() allocations. */
+    static int ffmpegProgressPercent(const QString &chunk, int &durationSeconds);
+    /** @brief Progress percent from an MLT/melt stderr chunk
+     * ("percentage: N"), or -1. */
+    static int mltProgressPercent(const QString &chunk);
     const ObjectId ownerId() const;
     bool operator==(const AbstractTask& b);
 

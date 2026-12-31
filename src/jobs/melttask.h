@@ -33,7 +33,7 @@ private:
     QString m_errorMessage;
     QString m_logDetails;
     int m_jobDuration{0};
-    QProcess *m_jobProcess;
+    QProcess *m_jobProcess{nullptr};
 
 Q_SIGNALS:
     void taskDone();

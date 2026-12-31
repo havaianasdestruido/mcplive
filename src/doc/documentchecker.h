@@ -11,6 +11,9 @@
 
 #include <QDir>
 #include <QDomElement>
+#include <QHash>
+#include <QSet>
+#include <QStringList>
 #include <QUrl>
 
 class DocumentChecker : public QObject
@@ -44,6 +47,12 @@ public:
      * @returns whether error have been found
      */
     bool hasErrorInProject();
+    /** @brief Apply only the automatic (Fixed) repairs, without showing
+     * the missing-items dialog. For headless/MCP project loading, where
+     * missing clips stay missing so they can be reported and relinked.
+     * Call after hasErrorInProject(). */
+    /** @brief true when the project has no main_bin playlist and cannot be recovered at all */
+    bool missingMainBin() const { return m_missingMainBin; }
     static QString fixLutFile(const QString &file);
     static QString fixLumaPath(const QString &file);
     static QString searchLuma(const QDir &dir, const QString &file);
@@ -56,7 +65,42 @@ public:
     static QString searchFileRecursively(const QDir &dir, const QString &matchSize, const QString &matchHash, const QString &fileName);
     static QString searchDirRecursively(const QDir &dir, const QString &matchHash, const QString &fullName);
 
+    /** @brief One-walk index of a relink search tree, for resolving many
+     * missing items against the same folder.
+     *
+     * The per-item searches above each walk the whole tree, so resolving
+     * M missing clips in a folder of F files costs M recursive walks
+     * (directory reads + stats, plus re-hashing every size-matching file
+     * once per clip). Building this index walks the tree once, in the
+     * exact order the recursive searches visit entries (a directory's
+     * files in name order, then its subdirectories in name order,
+     * depth-first), so first-match results are identical. Hashes of
+     * size-matching candidates are computed at most once per file for
+     * the lifetime of the index (one user-triggered search pass); the
+     * index is a local of that pass, never cached across searches, so
+     * files added between searches are always seen. */
+    struct SearchIndex
+    {
+        QHash<QString, QString> firstPathByName;
+        QHash<qint64, QStringList> pathsBySize;
+        mutable QHash<QString, QString> hashByPath;
+    };
+    static SearchIndex buildSearchIndex(const QDir &dir);
+    /** @brief searchFileRecursively() against a prebuilt index: first
+     * size+hash match in walk order, or empty. */
+    static QString searchFileInIndex(const SearchIndex &index, const QString &matchSize, const QString &matchHash);
+    /** @brief searchPathRecursively() name match against a prebuilt
+     * index, or empty. Exact name only: callers must fall back to
+     * searchPathRecursively() for names containing glob characters
+     * (* ? [ ]), which the recursive search treats as a name filter
+     * pattern, and for slideshows. */
+    static QString searchNameInIndex(const SearchIndex &index, const QString &fileName);
+
     bool resolveProblemsWithGUI();
+    /** @brief Headless counterpart: apply automatic fixes (Fixed/Reload)
+     * and leave genuinely missing clips in place as missing placeholders
+     * instead of aborting the open, so callers can report and relink them. */
+    bool resolveProblemsHeadless();
     /** @brief Get a count of missing items in each category */
     QMap<DocumentChecker::MissingType, int> getCheckResults();
     /** @brief Check if a luma seems to be an internally generated MLT luma file  */
@@ -79,10 +123,13 @@ private:
     QDomNodeList m_binEntries;
     std::vector<DocumentResource> m_items;
 
-    QStringList m_safeImages;
-    QStringList m_processedFonts;
+    // Membership-only collections (contains/insert/clear): QSet keeps
+    // project-open checks O(1) instead of O(n) QStringList scans.
+    QSet<QString> m_safeImages;
+    QSet<QString> m_processedFonts;
 
-    QStringList m_binIds;
+    QSet<QString> m_binIds;
+    bool m_missingMainBin = false;
     QStringList m_warnings;
     QMap<int, std::pair<QString, QUuid>> m_recoveryMap;
     QMap<int, QString> m_hashMap;

@@ -68,4 +68,8 @@ public Q_SLOTS:
 
 private:
     QComboBox *m_list;
+    QStringList m_cachedNames;
+    QStringList m_cachedValues;
+    QString m_cachedValue;
+    bool m_cacheValid{false};
 };

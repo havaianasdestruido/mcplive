@@ -82,6 +82,8 @@ public:
 private:
     std::shared_ptr<ProjectClip> m_masterClip;
     QString m_parentClipId;
+    // Frame currently shown by hover scrubbing (-2 = none / invalidated).
+    int m_lastPreviewThumbFrame{-2};
 
 private Q_SLOTS:
     void gotThumb(int pos, const QImage &img);

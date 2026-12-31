@@ -259,7 +259,9 @@ void MixerManager::slotSwitchSoloMode(int tid)
 
 void MixerManager::deregisterTrack(int tid)
 {
-    Q_ASSERT(m_mixers.count(tid) > 0);
+    if (m_mixers.count(tid) == 0) {
+        return;
+    }
 
     // Remove the mixer widget
     QWidget *mixerWidget = m_mixers[tid].get();

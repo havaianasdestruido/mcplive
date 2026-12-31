@@ -37,6 +37,7 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include <QMenu>
 #include <QMimeDatabase>
 #include <QProcessEnvironment>
+#include <QSet>
 #include <QSplitter>
 #include <QToolBar>
 #include <QVBoxLayout>
@@ -331,8 +332,8 @@ void MediaBrowser::connectView()
             enabledPlugs << QStringLiteral("ffmpegthumbs");
             modified = true;
         }
-        if (!enabledPlugs.contains(QStringLiteral("mltpreview"))) {
-            enabledPlugs << QStringLiteral("mltpreview");
+        if (!enabledPlugs.contains(QStringLiteral("mcplivemltpreview"))) {
+            enabledPlugs << QStringLiteral("mcplivemltpreview");
             modified = true;
         }
         if (modified) {
@@ -362,7 +363,9 @@ void MediaBrowser::detectShortcutConflicts()
         return;
     }
     QList<QAction *> actions = m_op->allActions();
-    QList<QKeySequence> shortcutsList;
+    // Hash set: the app-action scan below did a linear contains() over this
+    // list for every main-window action (~350 x ~60 comparisons).
+    QSet<QKeySequence> shortcutsList;
     m_browserActions.clear();
     m_conflictingAppActions.clear();
     for (auto &a : actions) {
@@ -373,7 +376,7 @@ void MediaBrowser::detectShortcutConflicts()
         }*/
         QKeySequence sh = a->shortcut();
         if (!sh.isEmpty()) {
-            shortcutsList << sh;
+            shortcutsList.insert(sh);
             m_browserActions << a;
             a->setEnabled(false);
         }

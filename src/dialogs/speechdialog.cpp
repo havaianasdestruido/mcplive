@@ -169,12 +169,21 @@ SpeechDialog::SpeechDialog(std::shared_ptr<TimelineItemModel> timeline, QPoint z
         if (m_stt->status() == AbstractPythonInterface::Installed) {
             checkDeps();
         } else {
-            QTimer::singleShot(200, this, [&]() { m_stt->checkSetup(); });
+            QTimer::singleShot(200, this, [this]() { m_stt->checkSetup(); });
         }
     }
 }
 
-SpeechDialog::~SpeechDialog() {}
+SpeechDialog::~SpeechDialog()
+{
+    // Closing the dialog mid-recognition used to destroy the QProcess (and
+    // the temp audio it is reading) under the running python job. Kill it
+    // and reap it with a bounded wait, like TextBasedEdit does.
+    if (m_speechJob && m_speechJob->state() != QProcess::NotRunning) {
+        m_speechJob->kill();
+        m_speechJob->waitForFinished(3000);
+    }
+}
 
 void SpeechDialog::checkDeps()
 {
@@ -276,6 +285,12 @@ void SpeechDialog::buildSpeechModelsList(SpeechToTextEngine::EngineType engine, 
 
 void SpeechDialog::slotProcessSpeech()
 {
+    // The processEvents() calls below re-enter the event loop while the
+    // audio export runs on this thread; never start a second export/job
+    // (it would replace m_speechJob/m_tmpAudio under the first one).
+    if (m_speechJob && m_speechJob->state() != QProcess::NotRunning) {
+        return;
+    }
     if (translate_seamless->isChecked()) {
         KdenliveSettings::setSrtSeamlessTranslate(true);
         KdenliveSettings::setSeamless_input(seamless_in->currentData().toString());
@@ -289,6 +304,9 @@ void SpeechDialog::slotProcessSpeech()
     speech_info->setText(i18n("Starting audio export"));
     speech_info->show();
     qApp->processEvents();
+    if (!isVisible()) {
+        return; // user closed the dialog during processEvents(); do not start a job for a dead dialog
+    }
     QString sceneList;
     QString audio;
     QTemporaryFile tmpPlaylist(QDir::temp().absoluteFilePath(QStringLiteral("XXXXXX.mlt")));
@@ -354,6 +372,9 @@ void SpeechDialog::slotProcessSpeech()
         }
         speech_info->setMessageType(KMessageWidget::Warning);
         speech_info->setText(i18n("Audio export failed"));
+        // Apply was disabled at entry; without this the dialog could never
+        // be retried after a failed export.
+        buttonBox->button(QDialogButtonBox::Apply)->setEnabled(true);
         qApp->processEvents();
         return;
     }
@@ -378,6 +399,9 @@ void SpeechDialog::slotProcessSpeech()
     speech_info->setMessageType(KMessageWidget::Information);
     speech_info->setText(i18n("Starting speech recognition"));
     qApp->processEvents();
+    if (!isVisible()) {
+        return; // closed during processEvents(); m_speechJob would be parented to a dialog about to be destroyed
+    }
     QString modelDirectory = m_stt->modelFolder();
     m_speechJob = std::make_unique<QProcess>(this);
     connect(m_speechJob.get(), static_cast<void (QProcess::*)(int, QProcess::ExitStatus)>(&QProcess::finished), this, &SpeechDialog::slotProcessSpeechStatus);
@@ -464,14 +488,18 @@ void SpeechDialog::slotProcessProgress()
     const QString saveData = QString::fromUtf8(m_speechJob->readAll());
     if (saveData.startsWith(QStringLiteral("progress:"))) {
         double prog = saveData.section(QLatin1Char(':'), 1).toInt() * 3.12;
-        speech_progress->setValue(static_cast<int>(100 * prog / m_duration));
+        const int value = static_cast<int>(100 * prog / m_duration);
+        if (speech_progress->value() != value) {
+            speech_progress->setValue(value);
+        }
     }
 }
 
 void SpeechDialog::slotProcessWhisperProgress()
 {
+    // tqdm fires this many times a second: no qDebug formatting/IO
+    // per chunk, and the bar only repaints when the value changes.
     const QString saveData = QString::fromUtf8(m_speechJob->readAll());
-    qDebug() << ":::: GOT SCRIPT OUTPUT: " << saveData;
     if (saveData.contains(QStringLiteral("UserWarning:"))) {
         const QString log = saveData.section(QStringLiteral("UserWarning:"), 1).section(QLatin1String("warnings.warn"), 0, 0).simplified() + QLatin1Char('\n');
         QTextCursor text_cursor = QTextCursor(logOutput->document());
@@ -481,9 +509,18 @@ void SpeechDialog::slotProcessWhisperProgress()
             logOutput->setVisible(true);
         }
     }
-    if (saveData.contains(QStringLiteral("%|"))) {
-        int prog = saveData.section(QLatin1Char('%'), 0, 0).toInt();
-        speech_progress->setValue(prog);
+    const int percentMark = saveData.lastIndexOf(QLatin1String("%|"));
+    if (percentMark > 0) {
+        // Digits immediately before "%|" (section('%',0,0).toInt()
+        // returned 0 whenever the chunk did not start with the number).
+        int begin = percentMark;
+        while (begin > 0 && saveData.at(begin - 1).isDigit()) {
+            --begin;
+        }
+        const int prog = QStringView(saveData).mid(begin, percentMark - begin).toInt();
+        if (speech_progress->value() != prog) {
+            speech_progress->setValue(prog);
+        }
         if (translate_seamless->isChecked() && prog == 0) {
             if (saveData.contains(QStringLiteral("translating"))) {
                 speech_info->setText(i18n("Translating text to %1", seamless_out->currentText()));
@@ -493,6 +530,9 @@ void SpeechDialog::slotProcessWhisperProgress()
         }
     } else {
         m_errorLog.append(saveData);
+        if (m_errorLog.size() > 16000) {
+            m_errorLog = m_errorLog.right(8000);
+        }
     }
 }
 

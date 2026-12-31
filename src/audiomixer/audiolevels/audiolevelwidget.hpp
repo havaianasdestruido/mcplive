@@ -16,6 +16,7 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include <QWidget>
 #include <Qt>
 #include <memory>
+#include <optional>
 
 class AudioLevelRenderer;
 
@@ -75,7 +76,21 @@ private:
     QVector<bool> m_clippingStates;
     QVector<int> m_clippingFrameCounters;
 
+    bool m_backgroundDirty = true;
+    // Cached layout: rebuilding it measures label text (boundingRect), which has
+    // no business happening on every paint. Invalidated on resize/hover/font/
+    // orientation/channel-count changes.
+    mutable std::optional<AudioLevelLayoutState> m_layoutState;
+    mutable bool m_layoutStateDirty = true;
+    QString m_lastToolTip;
+
+    // Background/borders pixmaps are rebuilt lazily in paintEvent so a burst of
+    // resize/hover/config changes rasterizes the dB labels once, not per event.
+    void scheduleBackgroundRedraw();
     void drawBackground();
+    void updateDisplayClipping();
+    QRect levelsDirtyRect() const;
+    const AudioLevelLayoutState &layoutState() const;
     void setupContextMenu();
     void updateContextMenu();
     /** @brief Update tooltip with current dB values */
@@ -83,7 +98,7 @@ private:
     void updateLayoutAndSizing();
     void updatePrimaryAxisPositions();
     void updateAxisLengths();
-    void updateClippingStates();
+    bool updateClippingStates();
 
     AudioLevelLayoutState::Config createLayoutConfig() const;
     AudioLevelRenderer::RenderData createRenderData() const;

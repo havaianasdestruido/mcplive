@@ -44,5 +44,5 @@ private:
     QStringList m_consumerArgs;
     QString m_errorMessage;
     QString m_logDetails;
-    QProcess *m_jobProcess;
+    QProcess *m_jobProcess{nullptr};
 };

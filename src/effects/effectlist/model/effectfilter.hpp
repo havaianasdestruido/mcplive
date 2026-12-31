@@ -27,6 +27,9 @@ public:
     */
     void setFilterType(bool enabled, AssetListType::AssetType type);
     void reloadFilterOnFavorite() override;
+    /** @brief Re-read the 10-bit filter settings and refilter (filter only,
+     * no re-sort). Call after effectsFilter/tenbitpipeline changed. */
+    void refreshTenBitFilter();
 
 protected:
     bool filterType(const std::shared_ptr<TreeItem> &item) const;
@@ -35,8 +38,12 @@ protected:
     /** @brief Sets the deprecated category index (m_deprecatedCategory) if found. */
     void getDeprecatedCategory();
 
-    bool m_type_enabled;
-    AssetListType::AssetType m_type_value;
+    bool m_type_enabled{false};
+    // Was uninitialized until the first setFilterType(); applyAll() reads it
+    // whenever a search pattern is present.
+    AssetListType::AssetType m_type_value{AssetListType::AssetType::Preferred};
+    bool m_deprecatedResolved{false};
+    bool m_tenBitFilterActive{false};
     /** @brief Index of the deprecated category (if any) to allow displaying it last in the list. */
     QPersistentModelIndex m_deprecatedCategory;
 };

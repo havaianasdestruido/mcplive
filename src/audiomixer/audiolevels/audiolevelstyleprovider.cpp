@@ -17,14 +17,17 @@ AudioLevelStyleProvider &AudioLevelStyleProvider::instance()
 
 AudioLevelStyleProvider::LevelColors AudioLevelStyleProvider::getLevelsFillColors() const
 {
-    LevelColors colors;
-    colors.darkGreen = QColor(0, 135, 60);
-    colors.green = QColor(20, 190, 20);
-    colors.yellow = QColor(248, 204, 27);
-    colors.orange = QColor(243, 115, 36);
-    colors.red = QColor(225, 39, 41);
-    colors.darkRed = QColor(200, 39, 41);
-
+    // Constant palette, queried on every meter paint: build it once.
+    static const LevelColors colors = [] {
+        LevelColors c;
+        c.darkGreen = QColor(0, 135, 60);
+        c.green = QColor(20, 190, 20);
+        c.yellow = QColor(248, 204, 27);
+        c.orange = QColor(243, 115, 36);
+        c.red = QColor(225, 39, 41);
+        c.darkRed = QColor(200, 39, 41);
+        return c;
+    }();
     return colors;
 }
 

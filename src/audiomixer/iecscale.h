@@ -13,6 +13,13 @@
 
 static inline double IEC_Scale(double dB)
 {
+    // A non-finite level (NaN sample, broken filter) must read as
+    // silence, not full scale: every comparison below is false for
+    // NaN, which used to fall through to fScale == 1.0, and +inf
+    // produced an infinite scale/offset.
+    if (!std::isfinite(dB)) {
+        return dB > 0.0 ? 1.0 : 0.0;
+    }
     double fScale = 1.0f;
 
     if (dB < -70.0f)
@@ -40,6 +47,10 @@ static inline double IEC_ScaleMax(double dB, double max)
 
 static inline double fromDB(double level)
 {
+    if (!std::isfinite(level)) {
+        // NaN -> neutral; +/-inf clamp to the slider ends (0..100).
+        return level > 0.0 ? 100.0 : (level < 0.0 ? 0.0 : 60.0);
+    }
     double value = 60;
     if (level > 0.) {
         // increase volume
@@ -47,11 +58,19 @@ static inline double fromDB(double level)
     } else if (level < 0.) {
         value = ((10 - pow(10, 1. - level / -50)) / -0.11395) + 59;
     }
+    if (value < 0.0) {
+        value = 0.0;
+    } else if (value > 100.0) {
+        value = 100.0;
+    }
     return value;
 }
 
 static inline double toDB(double value)
 {
+    if (!std::isfinite(value)) {
+        return 0.0;
+    }
     double dbValue = 0;
     if (value > 60) {
         // increase volume

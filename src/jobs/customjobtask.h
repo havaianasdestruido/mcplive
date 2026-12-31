@@ -32,7 +32,7 @@ private:
     int m_inPoint;
     int m_outPoint;
     QString m_jobId;
-    QProcess *m_jobProcess;
+    QProcess *m_jobProcess{nullptr};
     QString m_errorMessage;
     QString m_logDetails;
     QTemporaryFile m_tmpFrameFile;

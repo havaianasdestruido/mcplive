@@ -13,6 +13,7 @@
 #include <QApplication>
 #include <QDir>
 #include <QFile>
+#include <QSaveFile>
 #include <QStandardPaths>
 #include <QTextStream>
 
@@ -66,7 +67,7 @@ void EffectsRepository::parseCustomAssetFile(const QString &file_name, std::unor
     QDomElement base = doc.documentElement();
     if (base.tagName() == QLatin1String("effectgroup")) {
         QDomNodeList effects = base.elementsByTagName(QStringLiteral("effect"));
-        if (effects.count() > 1) {
+        if (effects.count() >= 1) {
             // Effect group
             Info result;
             result.xml = base;
@@ -278,9 +279,10 @@ bool EffectsRepository::hasInternalEffect(const QString &effectId) const
 QString EffectsRepository::getCustomPath(const QString &id)
 {
     QString customAssetDir = QStandardPaths::locate(QStandardPaths::AppDataLocation, QStringLiteral("effects"), QStandardPaths::LocateDirectory);
-    QPair<QStringList, QStringList> results;
     QDir current_dir(customAssetDir);
-    return current_dir.absoluteFilePath(QStringLiteral("%1.xml").arg(id));
+    // id comes from the effect XML itself; never let it escape the folder.
+    const QString safeId = (id.contains(QLatin1Char('/')) || id.contains(QLatin1Char('\\'))) ? QStringUtils::getCleanFileName(id) : id;
+    return current_dir.absoluteFilePath(QStringLiteral("%1.xml").arg(safeId));
 }
 
 QPair<QString, QString> EffectsRepository::reloadCustom(const QString &path)
@@ -392,10 +394,23 @@ QPair<QString, QString> EffectsRepository::fixCustomAssetFile(const QString &pat
                     }
                     ok = false;
                     int factor = param.attribute(QLatin1String("factor")).toInt(&ok);
-                    if (ok) {
-                        double defaultVal = param.attribute(QLatin1String("default")).toDouble() / factor;
-                        param.setAttribute(QLatin1String("default"), QString::number(defaultVal));
-                        if (currentValue.contains(QLatin1Char('='))) {
+                    if (ok && factor != 0) {
+                        if (param.hasAttribute(QLatin1String("default"))) {
+                            double defaultVal = param.attribute(QLatin1String("default")).toDouble() / factor;
+                            param.setAttribute(QLatin1String("default"), QString::number(defaultVal));
+                        }
+                        if (!currentValue.contains(QLatin1Char('=')) && !currentValue.isEmpty()) {
+                            // Plain (non-keyframed) value must be scaled too,
+                            // otherwise default and value disagree after fix.
+                            QStringList resultStr;
+                            const QStringList valueStr = currentValue.split(QLatin1Char(';'));
+                            for (const QString &val : valueStr) {
+                                bool valOk = false;
+                                const double v = val.toDouble(&valOk);
+                                resultStr << (valOk ? QString::number(v / factor) : val);
+                            }
+                            param.setAttribute(QLatin1String("value"), resultStr.join(QLatin1Char(';')));
+                        } else if (currentValue.contains(QLatin1Char('='))) {
                             QStringList valueStr = currentValue.split(QLatin1Char(';'));
                             QStringList resultStr;
                             for (const QString &val : std::as_const(valueStr)) {
@@ -420,19 +435,29 @@ QPair<QString, QString> EffectsRepository::fixCustomAssetFile(const QString &pat
         QDir dir(QFileInfo(path).absoluteDir());
         dir.cd(QStringLiteral("legacy"));
         QFile file(path);
-        if (!file.copy(dir.absoluteFilePath(QFileInfo(file).fileName()))) {
+        // A backup from a previous (partial) run must not block the fix
+        // forever: QFile::copy fails when the target already exists.
+        QString backupPath = dir.absoluteFilePath(QFileInfo(file).fileName());
+        for (int suffix = 1; QFile::exists(backupPath); ++suffix) {
+            backupPath = dir.absoluteFilePath(QStringLiteral("%1.%2").arg(QFileInfo(file).fileName()).arg(suffix));
+        }
+        if (!file.copy(backupPath)) {
             // Cannot copy the backup file
-            qWarning() << "Could not copy old effect to" << dir.absoluteFilePath(QFileInfo(file).fileName());
+            qWarning() << "Could not copy old effect to" << backupPath;
             results.second = path;
             return results;
         }
-        if (file.open(QFile::WriteOnly | QFile::Truncate)) {
-            QTextStream out(&file);
-            out << doc.toString();
-        } else {
-            KMessageBox::error(QApplication::activeWindow(), i18n("Cannot write to file %1", file.fileName()));
+        QSaveFile saveFile(path);
+        bool written = false;
+        if (saveFile.open(QFile::WriteOnly)) {
+            const QByteArray data = doc.toString().toUtf8();
+            written = saveFile.write(data) == data.size() && saveFile.commit();
         }
-        file.close();
+        if (!written) {
+            KMessageBox::error(QApplication::activeWindow(), i18n("Cannot write to file %1", path));
+            results.second = path;
+            return results;
+        }
         results.first = path;
     }
     return results;
@@ -444,7 +469,10 @@ void EffectsRepository::deleteEffect(const QString &id)
         return;
     }
     QDir dir(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + QStringLiteral("/effects/"));
-    QFile file(dir.absoluteFilePath(id + QStringLiteral(".xml")));
+    // id is read from the effect XML; "../../x" must not delete files
+    // outside the effects folder.
+    const QString safeId = (id.contains(QLatin1Char('/')) || id.contains(QLatin1Char('\\'))) ? QStringUtils::getCleanFileName(id) : id;
+    QFile file(dir.absoluteFilePath(safeId + QStringLiteral(".xml")));
     if (!file.exists()) {
         file.setFileName(dir.absoluteFilePath(QStringUtils::getCleanFileName(id) + QStringLiteral(".xml")));
     }

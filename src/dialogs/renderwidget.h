@@ -45,6 +45,8 @@ private:
     mutable QRect m_logRect;
     mutable QRect m_playlistRect;
     bool m_adjustSecondaryPath;
+    // Last hoverLink value emitted, so mouse-move events only signal transitions
+    bool m_hoverLink{false};
 Q_SIGNALS:
     bool hoverLink(bool hover);
 };
@@ -57,10 +59,27 @@ public:
     int status() const;
     void setMetadata(const QString &data);
     const QString metadata() const;
+    /** @brief Destination path normalized once at creation (see normalizeRenderPath),
+     * so progress updates do not re-normalize every queued job on each tick. */
+    const QString &normalizedDest() const { return m_normalizedDest; }
+    // Progress bookkeeping kept out of the item data roles: writing a role emits
+    // dataChanged/itemChanged and schedules a repaint of the queue on every tick.
+    qint64 lastElapsedSecs() const { return m_lastElapsedSecs; }
+    void setLastElapsedSecs(qint64 secs) { m_lastElapsedSecs = secs; }
+    int lastFrame() const { return m_lastFrame; }
+    void setLastFrame(int frame) { m_lastFrame = frame; }
+    void resetProgressBookkeeping()
+    {
+        m_lastElapsedSecs = 0;
+        m_lastFrame = 0;
+    }
 
 private:
     int m_status;
     QString m_data;
+    QString m_normalizedDest;
+    qint64 m_lastElapsedSecs{0};
+    int m_lastFrame{0};
 };
 
 class RenderWidget : public QDialog
@@ -220,6 +239,8 @@ private:
     QTimer m_lowSpaceTimer;
     KIO::filesize_t m_lastFreeSpace{0};
     MemCheckStatus m_lowMemStatus{NoWarning};
+    // Destination the share menu was last loaded for (slotCheckJob guard)
+    QString m_shareMenuDest;
     RenderStatus m_renderStatus{NotRendering};
     DriveSpaceStatus m_freeSpaceStatus{SpaceOk};
     QTimer m_memCheckTimer;

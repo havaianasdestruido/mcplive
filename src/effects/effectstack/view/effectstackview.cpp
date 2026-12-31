@@ -37,9 +37,8 @@
 #include <QVBoxLayout>
 
 #include <KMessageBox>
+#include <algorithm>
 #include <utility>
-
-int dragRow = -1;
 
 WidgetDelegate::WidgetDelegate(QObject *parent)
     : QStyledItemDelegate(parent)
@@ -49,17 +48,23 @@ WidgetDelegate::WidgetDelegate(QObject *parent)
 QSize WidgetDelegate::sizeHint(const QStyleOptionViewItem &option, const QModelIndex &index) const
 {
     QSize s = QStyledItemDelegate::sizeHint(option, index);
-    if (m_height.contains(index)) {
-        s.setHeight(height(index));
+    QReadLocker lock(&m_lock);
+    const auto it = m_height.constFind(index);
+    if (it != m_height.constEnd()) {
+        s.setHeight(it.value());
     }
     return s;
 }
 
 void WidgetDelegate::setHeight(const QModelIndex &index, int height)
 {
-    QWriteLocker lock(&m_lock);
-    m_height[index] = height;
-    lock.unlock();
+    {
+        QWriteLocker lock(&m_lock);
+        if (m_height.value(index, -1) == height) {
+            return;
+        }
+        m_height[index] = height;
+    }
     Q_EMIT sizeHintChanged(index);
 }
 
@@ -67,6 +72,12 @@ int WidgetDelegate::height(const QModelIndex &index) const
 {
     QReadLocker lock(&m_lock);
     return m_height.value(index);
+}
+
+void WidgetDelegate::clearHeights()
+{
+    QWriteLocker lock(&m_lock);
+    m_height.clear();
 }
 
 EffectStackView::EffectStackView(AssetPanel *parent)
@@ -129,8 +140,8 @@ void EffectStackView::dragLeaveEvent(QDragLeaveEvent *event)
 {
     dragPos = QPoint();
     event->accept();
-    if (dragRow > -1 && dragRow < m_model->rowCount()) {
-        auto item = m_model->getEffectStackRow(dragRow);
+    if (m_model && m_dragRow > -1 && m_dragRow < m_model->rowCount()) {
+        auto item = m_model->getEffectStackRow(m_dragRow);
         if (item->childCount() > 0) {
             // TODO: group
         } else {
@@ -138,14 +149,20 @@ void EffectStackView::dragLeaveEvent(QDragLeaveEvent *event)
             setDropTargetEffect(m_model->getIndexFromItem(eff), false);
         }
     }
-    dragRow = -1;
+    m_dragRow = -1;
 }
 
 void EffectStackView::dragMoveEvent(QDragMoveEvent *event)
 {
-    int prevTarget = dragRow;
-    dragRow = m_model->rowCount();
-    for (int i = 0; i < m_model->rowCount(); i++) {
+    if (!m_model || !m_filter) {
+        event->ignore();
+        return;
+    }
+    const int rowCount = m_model->rowCount();
+    const QPoint mousePos = event->position().toPoint();
+    int prevTarget = m_dragRow;
+    m_dragRow = rowCount;
+    for (int i = 0; i < rowCount; i++) {
         auto item = m_model->getEffectStackRow(i);
         if (item->childCount() > 0) {
             // TODO: group
@@ -154,31 +171,29 @@ void EffectStackView::dragMoveEvent(QDragMoveEvent *event)
         std::shared_ptr<EffectItemModel> eff = std::static_pointer_cast<EffectItemModel>(item);
         QModelIndex ix = m_filter->mapFromSource(m_model->getIndexFromItem(eff));
         QWidget *w = m_effectsTree->indexWidget(ix);
-        QPoint mousePos;
-        mousePos = event->position().toPoint();
         if (w && w->geometry().contains(mousePos)) {
-            dragRow = i;
-            if (i == m_model->rowCount() - 1) {
+            m_dragRow = i;
+            if (i == rowCount - 1) {
                 // Special case for last item in the stack, if we are lower than 2/3, drop after
                 if (mousePos.y() > w->geometry().y() + (2 * w->geometry().height()) / 3) {
-                    dragRow = m_model->rowCount();
+                    m_dragRow = rowCount;
                 }
             }
             break;
         }
     }
-    if (dragRow > -1 && event->source() == this) {
+    if (m_dragRow > -1 && event->source() == this) {
         const QString sourceData = event->mimeData()->data(QStringLiteral("kdenlive/effectsource"));
         int oldRow = sourceData.section(QLatin1Char(','), 2, 2).toInt();
-        if (dragRow == oldRow || dragRow == oldRow + 1) {
+        if (m_dragRow == oldRow || m_dragRow == oldRow + 1) {
             // Don't drag on itself
-            dragRow = -1;
+            m_dragRow = -1;
         }
     }
     dragPos = event->position().toPoint();
 
-    if (prevTarget != dragRow) {
-        if (prevTarget > -1 && prevTarget < m_model->rowCount()) {
+    if (prevTarget != m_dragRow) {
+        if (prevTarget > -1 && prevTarget < rowCount) {
             auto item = m_model->getEffectStackRow(prevTarget);
             if (item->childCount() > 0) {
                 // TODO: group
@@ -187,8 +202,8 @@ void EffectStackView::dragMoveEvent(QDragMoveEvent *event)
                 setDropTargetEffect(m_model->getIndexFromItem(eff), false);
             }
         }
-        if (dragRow > -1 && dragRow < m_model->rowCount()) {
-            auto item = m_model->getEffectStackRow(dragRow);
+        if (m_dragRow > -1 && m_dragRow < rowCount) {
+            auto item = m_model->getEffectStackRow(m_dragRow);
             if (item->childCount() > 0) {
                 // TODO: group
             } else {
@@ -197,33 +212,38 @@ void EffectStackView::dragMoveEvent(QDragMoveEvent *event)
             }
         }
     }
-    update();
+    // paintEvent only draws the drop line below the last effect; repainting
+    // the whole stack on every drag-move event is wasted work.
+    if (prevTarget != m_dragRow || m_dragRow == rowCount) {
+        update();
+    }
     Q_EMIT checkDragScrolling();
 }
 
 void EffectStackView::dropEvent(QDropEvent *event)
 {
     dragPos = QPoint();
-    if (dragRow < 0) {
+    if (!m_model || m_dragRow < 0) {
+        m_dragRow = -1;
         return;
     }
     const QString effectId = event->mimeData()->data(QStringLiteral("kdenlive/effect"));
     if (event->source() == this) {
         const QString sourceData = event->mimeData()->data(QStringLiteral("kdenlive/effectsource"));
         int oldRow = sourceData.section(QLatin1Char(','), 2, 2).toInt();
-        if (dragRow == oldRow || dragRow > m_model->rowCount()) {
+        if (m_dragRow == oldRow || m_dragRow > m_model->rowCount()) {
             return;
         }
-        QMetaObject::invokeMethod(m_model.get(), "moveEffectByRow", Qt::QueuedConnection, Q_ARG(int, dragRow), Q_ARG(int, oldRow));
+        QMetaObject::invokeMethod(m_model.get(), "moveEffectByRow", Qt::QueuedConnection, Q_ARG(int, m_dragRow), Q_ARG(int, oldRow));
     } else {
         bool added = false;
-        if (dragRow < m_model->rowCount()) {
+        if (m_dragRow < m_model->rowCount()) {
             Fun undo = []() { return true; };
             Fun redo = []() { return true; };
             bool result = m_model->appendEffectWithUndo(effectId, undo, redo).first;
             if (result) {
                 added = true;
-                m_model->moveEffectWithUndo(dragRow, m_model->getEffectStackRow(m_model->rowCount() - 1), undo, redo);
+                m_model->moveEffectWithUndo(m_dragRow, m_model->getEffectStackRow(m_model->rowCount() - 1), undo, redo);
             }
             if (result) {
                 pCore->pushUndo(undo, redo, i18n("Add effect %1", EffectsRepository::get()->getName(effectId)));
@@ -238,8 +258,8 @@ void EffectStackView::dropEvent(QDropEvent *event)
             m_scrollTimer.start();
         }
     }
-    if (dragRow > -1 && dragRow < m_model->rowCount()) {
-        auto item = m_model->getEffectStackRow(dragRow);
+    if (m_dragRow > -1 && m_dragRow < m_model->rowCount()) {
+        auto item = m_model->getEffectStackRow(m_dragRow);
         if (item->childCount() > 0) {
             // TODO: group
         } else {
@@ -247,13 +267,13 @@ void EffectStackView::dropEvent(QDropEvent *event)
             setDropTargetEffect(m_model->getIndexFromItem(eff), false);
         }
     }
-    dragRow = -1;
+    m_dragRow = -1;
     event->acceptProposedAction();
 }
 
 void EffectStackView::paintEvent(QPaintEvent *event)
 {
-    if (dragRow == m_model->rowCount()) {
+    if (m_model && m_dragRow >= 0 && m_dragRow == m_model->rowCount()) {
         QWidget::paintEvent(event);
         QPainter p(this);
         QPen pen(palette().highlight().color());
@@ -295,14 +315,11 @@ void EffectStackView::setModel(std::shared_ptr<EffectStackModel> model, const QS
             m_builtStack->setVisible(false);
         }
     }
-    if (m_flipH) {
-        // Adjust flip state
-        if (m_model->hasBuiltInEffect(QStringLiteral("avfilter.hflip"))) {
-            m_flipH->setChecked(true);
-        }
-        if (m_model->hasBuiltInEffect(QStringLiteral("avfilter.vflip"))) {
-            m_flipV->setChecked(true);
-        }
+    if (m_model && m_flipH && m_flipV) {
+        // Adjust flip state (also clear a stale check from the previous clip
+        // when the builtin widget was not rebuilt)
+        m_flipH->setChecked(m_model->hasBuiltInEffect(QStringLiteral("avfilter.hflip")));
+        m_flipV->setChecked(m_model->hasBuiltInEffect(QStringLiteral("avfilter.vflip")));
     }
     m_sourceFrameSize = frameSize;
     m_filter.reset(new EffectStackFilter(this));
@@ -314,10 +331,18 @@ void EffectStackView::setModel(std::shared_ptr<EffectStackModel> model, const QS
     m_effectsTree->setDragEnabled(true);
     m_effectsTree->setUniformRowHeights(false);
     m_mutex.unlock();
+    if (!m_model) {
+        // No stack to show: connecting to a null sender / loading effects
+        // would only warn (and flip handling above already guarded).
+        m_effectsTree->setModel(nullptr);
+        m_filter.reset();
+        m_builtStack->setVisible(false);
+        return;
+    }
     loadEffects();
-    connect(m_model.get(), &QAbstractItemModel::rowsInserted, this, &EffectStackView::loadEffects, Qt::QueuedConnection);
-    connect(m_model.get(), &QAbstractItemModel::rowsRemoved, this, &EffectStackView::loadEffects, Qt::QueuedConnection);
-    connect(m_model.get(), &QAbstractItemModel::rowsMoved, this, &EffectStackView::loadEffects, Qt::QueuedConnection);
+    connect(m_model.get(), &QAbstractItemModel::rowsInserted, this, &EffectStackView::scheduleLoadEffects, Qt::QueuedConnection);
+    connect(m_model.get(), &QAbstractItemModel::rowsRemoved, this, &EffectStackView::scheduleLoadEffects, Qt::QueuedConnection);
+    connect(m_model.get(), &QAbstractItemModel::rowsMoved, this, &EffectStackView::scheduleLoadEffects, Qt::QueuedConnection);
     connect(m_model.get(), &EffectStackModel::dataChanged, this, &EffectStackView::refresh);
     connect(m_model.get(), &EffectStackModel::customDataChanged, this, &EffectStackView::refresh);
     connect(m_model.get(), &EffectStackModel::enabledStateChanged, this, &EffectStackView::changeEnabledState);
@@ -327,8 +352,26 @@ void EffectStackView::setModel(std::shared_ptr<EffectStackModel> model, const QS
     // m_builtStack->setModel(model, stackOwner());
 }
 
+void EffectStackView::scheduleLoadEffects()
+{
+    if (m_loadEffectsQueued) {
+        return;
+    }
+    m_loadEffectsQueued = true;
+    QTimer::singleShot(0, this, [this]() {
+        if (!m_loadEffectsQueued) {
+            return; // cancelled by unsetModel()/setModel()
+        }
+        m_loadEffectsQueued = false;
+        loadEffects();
+    });
+}
+
 void EffectStackView::launchObjectMask()
 {
+    if (!m_removeBg) {
+        return;
+    }
     if (pCore->getMonitor(Kdenlive::ClipMonitor)->maskMode() != MaskModeType::MaskNone) {
         // Abort
         m_removeBg->setText(i18n("Remove Background"));
@@ -346,9 +389,12 @@ void EffectStackView::launchObjectMask()
 
 void EffectStackView::activateEffect(const QModelIndex &ix, bool active)
 {
+    if (!m_filter) {
+        return;
+    }
     const QModelIndex mapped = m_filter->mapFromSource(ix);
     m_effectsTree->setCurrentIndex(mapped);
-    auto *w = static_cast<CollapsibleEffectView *>(m_effectsTree->indexWidget(mapped));
+    auto *w = qobject_cast<CollapsibleEffectView *>(m_effectsTree->indexWidget(mapped));
     if (w) {
         w->slotActivateEffect(active);
     }
@@ -356,9 +402,11 @@ void EffectStackView::activateEffect(const QModelIndex &ix, bool active)
 
 void EffectStackView::setDropTargetEffect(const QModelIndex &ix, bool active)
 {
+    if (!m_filter) {
+        return;
+    }
     const QModelIndex mapped = m_filter->mapFromSource(ix);
-    m_effectsTree->setCurrentIndex(mapped);
-    auto *w = static_cast<CollapsibleEffectView *>(m_effectsTree->indexWidget(mapped));
+    auto *w = qobject_cast<CollapsibleEffectView *>(m_effectsTree->indexWidget(mapped));
     if (w) {
         w->slotSetTargetEffect(active);
     }
@@ -366,12 +414,15 @@ void EffectStackView::setDropTargetEffect(const QModelIndex &ix, bool active)
 
 void EffectStackView::changeEnabledState()
 {
+    if (!m_model || !m_filter) {
+        return;
+    }
     int max = m_model->rowCount();
     int currentActive = m_model->getActiveEffect();
     if (currentActive < max && currentActive > -1) {
         auto item = m_model->getEffectStackRow(currentActive);
         QModelIndex ix = m_filter->mapFromSource(m_model->getIndexFromItem(item));
-        auto *w = static_cast<CollapsibleEffectView *>(m_effectsTree->indexWidget(ix));
+        auto *w = qobject_cast<CollapsibleEffectView *>(m_effectsTree->indexWidget(ix));
         if (w) {
             w->updateScene();
         }
@@ -436,14 +487,24 @@ void EffectStackView::loadEffects()
         connect(view, &CollapsibleEffectView::reloadEffect, this, &EffectStackView::reloadEffect);
         connect(view, &CollapsibleEffectView::switchHeight, this, &EffectStackView::slotAdjustDelegate, Qt::DirectConnection);
         connect(view, &CollapsibleEffectView::collapseAllEffects, this, &EffectStackView::slotCollapseAllEffects);
-        connect(view, &CollapsibleEffectView::activateEffect, this, [this](int row) { m_model->setActiveEffect(row); });
-        connect(view, &CollapsibleEffectView::effectNamesUpdated, this,
-                [this]() { Q_EMIT m_model->customDataChanged(QModelIndex(), QModelIndex(), {TimelineModel::EffectNamesRole}); });
+        connect(view, &CollapsibleEffectView::activateEffect, this, [this](int row) {
+            if (m_model) {
+                m_model->setActiveEffect(row);
+            }
+        });
+        connect(view, &CollapsibleEffectView::effectNamesUpdated, this, [this]() {
+            if (m_model) {
+                Q_EMIT m_model->customDataChanged(QModelIndex(), QModelIndex(), {TimelineModel::EffectNamesRole});
+            }
+        });
         connect(view, &CollapsibleEffectView::createGroup, m_model.get(), &EffectStackModel::slotCreateGroup);
         connect(view, &CollapsibleEffectView::showEffectZone, pCore.get(), &Core::showEffectZone);
         connect(this, &EffectStackView::blockWheelEvent, view, &CollapsibleEffectView::blockWheelEvent);
         connect(this, &EffectStackView::updateEffectsGroupesInstances, view, &CollapsibleEffectView::updateGroupedInstances);
         connect(view, &CollapsibleEffectView::seekToPos, this, [this](int pos) {
+            if (!m_model) {
+                return;
+            }
             // at this point, the effects returns a pos relative to the clip. We need to convert it to a global time
             int clipIn = pCore->getItemPosition(m_model->getOwnerId());
             Q_EMIT seekToPos(pos + clipIn);
@@ -471,17 +532,20 @@ void EffectStackView::loadEffects()
     lock.unlock();
     if (activeIndex.isValid()) {
         m_effectsTree->setCurrentIndex(activeIndex);
-        auto *w = static_cast<CollapsibleEffectView *>(m_effectsTree->indexWidget(activeIndex));
+        auto *w = qobject_cast<CollapsibleEffectView *>(m_effectsTree->indexWidget(activeIndex));
         if (w) {
             w->slotActivateEffect(true);
         }
     }
+    m_timerHeight.start();
     Q_EMIT effectsCountChanged();
-    qDebug() << "MUTEX UNLOCK!!!!!!!!!!!! loadEffects";
 }
 
 void EffectStackView::slotDeleteEffect(const std::shared_ptr<EffectItemModel> &effect)
 {
+    if (!m_model || !effect) {
+        return;
+    }
     auto type = m_model->getOwnerId().type;
     if ((type == KdenliveObjectType::TimelineClip || type == KdenliveObjectType::BinClip) && KdenliveSettings::applyEffectParamsToGroup()) {
         pCore->removeGroupEffect(m_model->getOwnerId(), effect->getAssetId(), effect->getId());
@@ -497,10 +561,15 @@ void EffectStackView::updateTreeHeight()
     if (!m_model) {
         return;
     }
-    qDebug() << ":::: UPDATING TREE HEIGHT....";
+    if (!m_filter) {
+        return;
+    }
     int totalHeight = 0;
     for (int j = 0; j < m_model->rowCount(); j++) {
         std::shared_ptr<AbstractEffectItem> item2 = m_model->getEffectStackRow(j);
+        if (!item2 || item2->childCount() > 0) {
+            continue; // group row, not an EffectItemModel
+        }
         std::shared_ptr<EffectItemModel> eff = std::static_pointer_cast<EffectItemModel>(item2);
         QModelIndex idx = m_filter->mapFromSource(m_model->getIndexFromItem(eff));
         auto w = m_effectsTree->indexWidget(idx);
@@ -508,7 +577,6 @@ void EffectStackView::updateTreeHeight()
             totalHeight += w->minimumHeight();
         }
     }
-    qDebug() << ":::: UPDATING TREE HEIGHT, TOTAL: " << totalHeight << ", CURRENTR: " << m_effectsTree->height();
     if (totalHeight != m_effectsTree->height()) {
         m_effectsTree->setFixedHeight(totalHeight);
         m_scrollTimer.start();
@@ -579,6 +647,9 @@ void EffectStackView::slotSwitchCollapseAll()
 
 void EffectStackView::slotCollapseAllEffects(bool collapse)
 {
+    if (!m_model || !m_filter) {
+        return;
+    }
     for (int i = 0; i < m_model->rowCount(); ++i) {
         QModelIndex ix = m_filter->mapFromSource(m_model->index(i, 0, QModelIndex()));
         CollapsibleEffectView *w = qobject_cast<CollapsibleEffectView *>(m_effectsTree->indexWidget(ix));
@@ -613,9 +684,15 @@ void EffectStackView::resizeEvent(QResizeEvent *event)
 
 void EffectStackView::refresh(const QModelIndex &topL, const QModelIndex &bottomR, const QVector<int> &roles)
 {
-    const QVector<int> doNothingRole = {TimelineModel::EffectNamesRole};
-    if (roles == doNothingRole) {
-        // We just refreshed effect names, eg when an effect is dis/enabled, nothing else to do
+    // Roles that describe the stack/timeline, not parameter values: refreshing
+    // every parameter widget (list rebuilds, filesystem scans) for them is
+    // pure waste. Empty roles still means "everything changed".
+    static const QVector<int> doNothingRoles = {TimelineModel::EffectNamesRole, TimelineModel::EffectCountRole, TimelineModel::EffectsEnabledRole,
+                                                TimelineModel::EffectZonesRole, TimelineModel::KeyframesListRole};
+    if (!roles.isEmpty() && std::all_of(roles.cbegin(), roles.cend(), [](int role) { return doNothingRoles.contains(role); })) {
+        return;
+    }
+    if (!m_filter) {
         return;
     }
     const QModelIndex topLeft = m_filter->mapFromSource(topL);
@@ -625,7 +702,7 @@ void EffectStackView::refresh(const QModelIndex &topL, const QModelIndex &bottom
     }
     for (int i = topLeft.row(); i <= bottomRight.row(); ++i) {
         for (int j = topLeft.column(); j <= bottomRight.column(); ++j) {
-            CollapsibleEffectView *w = static_cast<CollapsibleEffectView *>(m_effectsTree->indexWidget(m_filter->index(i, j, topLeft.parent())));
+            CollapsibleEffectView *w = qobject_cast<CollapsibleEffectView *>(m_effectsTree->indexWidget(m_filter->index(i, j, topLeft.parent())));
             if (w) {
                 Q_EMIT w->refresh();
             }
@@ -635,15 +712,21 @@ void EffectStackView::refresh(const QModelIndex &topL, const QModelIndex &bottom
 
 void EffectStackView::unsetModel(bool reset)
 {
+    m_loadEffectsQueued = false;
+    m_dragRow = -1;
+    dragPos = QPoint();
+    if (auto *del = qobject_cast<WidgetDelegate *>(m_effectsTree->itemDelegateForColumn(0))) {
+        del->clearHeights();
+    }
     // Release ownership of smart pointer
     Kdenlive::MonitorId id = Kdenlive::NoMonitor;
     if (m_model) {
         ObjectId item = m_model->getOwnerId();
         pCore->showEffectZone(item, {0, 0}, false);
         id = item.type == KdenliveObjectType::BinClip ? Kdenlive::ClipMonitor : Kdenlive::ProjectMonitor;
-        disconnect(m_model.get(), &QAbstractItemModel::rowsInserted, this, &EffectStackView::loadEffects);
-        disconnect(m_model.get(), &QAbstractItemModel::rowsRemoved, this, &EffectStackView::loadEffects);
-        disconnect(m_model.get(), &QAbstractItemModel::rowsMoved, this, &EffectStackView::loadEffects);
+        disconnect(m_model.get(), &QAbstractItemModel::rowsInserted, this, &EffectStackView::scheduleLoadEffects);
+        disconnect(m_model.get(), &QAbstractItemModel::rowsRemoved, this, &EffectStackView::scheduleLoadEffects);
+        disconnect(m_model.get(), &QAbstractItemModel::rowsMoved, this, &EffectStackView::scheduleLoadEffects);
         disconnect(m_model.get(), &EffectStackModel::dataChanged, this, &EffectStackView::refresh);
         disconnect(m_model.get(), &EffectStackModel::customDataChanged, this, &EffectStackView::refresh);
         disconnect(m_model.get(), &EffectStackModel::enabledStateChanged, this, &EffectStackView::changeEnabledState);
@@ -710,7 +793,7 @@ bool EffectStackView::isStackEnabled() const
 
 void EffectStackView::switchCollapsed()
 {
-    if (m_model) {
+    if (m_model && m_model->rowCount() > 0) {
         int max = m_model->rowCount();
         int active = qBound(0, m_model->getActiveEffect(), max - 1);
         Q_EMIT switchCollapsedView(active);
@@ -724,10 +807,17 @@ void EffectStackView::slotFocusEffect()
 
 void EffectStackView::slotSaveStack()
 {
+    if (!m_model || !m_filter) {
+        return;
+    }
     // Check how many effects are enabled
     QList<int> rowsToSave;
     for (int i = 0; i < m_model->rowCount(); ++i) {
-        auto item = std::static_pointer_cast<EffectItemModel>(m_model->getEffectStackRow(i));
+        auto row = m_model->getEffectStackRow(i);
+        if (!row || row->childCount() > 0) {
+            continue; // group row, not an EffectItemModel
+        }
+        auto item = std::static_pointer_cast<EffectItemModel>(row);
         if (item->isBuiltIn() && !item->isAssetEnabled()) {
             // Don't save disabled built-in
             continue;
@@ -806,6 +896,7 @@ void EffectStackView::slotSaveStack()
         effect.setAttribute(QStringLiteral("description"), description);
         effect.setAttribute(QStringLiteral("parentIn"), pCore->getItemIn(m_model->getOwnerId()));
         doc.appendChild(effect);
+        int savedEffects = 0;
         for (int i : rowsToSave) {
             auto item = std::static_pointer_cast<EffectItemModel>(m_model->getEffectStackRow(i));
             if (i == rowsToSave.first() && item->isAudio()) {
@@ -816,27 +907,42 @@ void EffectStackView::slotSaveStack()
                 continue;
             }
             effect.appendChild(doc.importNode(item->toXml().documentElement(), true));
+            ++savedEffects;
+        }
+        if (savedEffects == 0) {
+            KMessageBox::error(this, i18n("No effect to save in this stack."));
+            return;
         }
         QFile file(dir.absoluteFilePath(effectfilename));
+        bool written = false;
         if (file.open(QFile::WriteOnly | QFile::Truncate)) {
             QTextStream out(&file);
             out << doc.toString();
-        } else {
-            KMessageBox::error(QApplication::activeWindow(), i18n("Cannot write to file %1", file.fileName()));
+            written = out.status() == QTextStream::Ok;
         }
         file.close();
+        if (!written) {
+            KMessageBox::error(QApplication::activeWindow(), i18n("Cannot write to file %1", file.fileName()));
+            return;
+        }
         Q_EMIT reloadEffect(dir.absoluteFilePath(effectfilename));
     }
 }
 
 void EffectStackView::slotGoToKeyframe(bool next)
 {
+    if (!m_model || !m_filter) {
+        return;
+    }
     int max = m_model->rowCount();
     int currentActive = m_model->getActiveEffect();
     if (currentActive < max && currentActive > -1) {
         auto item = m_model->getEffectStackRow(currentActive);
         QModelIndex ix = m_filter->mapFromSource(m_model->getIndexFromItem(item));
-        auto *w = static_cast<CollapsibleEffectView *>(m_effectsTree->indexWidget(ix));
+        auto *w = qobject_cast<CollapsibleEffectView *>(m_effectsTree->indexWidget(ix));
+        if (!w) {
+            return;
+        }
         if (next) {
             w->slotNextKeyframe();
         } else {
@@ -847,25 +953,35 @@ void EffectStackView::slotGoToKeyframe(bool next)
 
 void EffectStackView::addRemoveKeyframe()
 {
+    if (!m_model || !m_filter) {
+        return;
+    }
     int max = m_model->rowCount();
     int currentActive = m_model->getActiveEffect();
     if (currentActive < max && currentActive > -1) {
         auto item = m_model->getEffectStackRow(currentActive);
         QModelIndex ix = m_filter->mapFromSource(m_model->getIndexFromItem(item));
-        auto *w = static_cast<CollapsibleEffectView *>(m_effectsTree->indexWidget(ix));
-        w->addRemoveKeyframe();
+        auto *w = qobject_cast<CollapsibleEffectView *>(m_effectsTree->indexWidget(ix));
+        if (w) {
+            w->addRemoveKeyframe();
+        }
     }
 }
 
 void EffectStackView::sendStandardCommand(int command)
 {
+    if (!m_model || !m_filter) {
+        return;
+    }
     int max = m_model->rowCount();
     int currentActive = m_model->getActiveEffect();
     if (currentActive < max && currentActive > -1) {
         auto item = m_model->getEffectStackRow(currentActive);
         QModelIndex ix = m_filter->mapFromSource(m_model->getIndexFromItem(item));
-        auto *w = static_cast<CollapsibleEffectView *>(m_effectsTree->indexWidget(ix));
-        w->sendStandardCommand(command);
+        auto *w = qobject_cast<CollapsibleEffectView *>(m_effectsTree->indexWidget(ix));
+        if (w) {
+            w->sendStandardCommand(command);
+        }
     }
 }
 
@@ -876,9 +992,8 @@ bool EffectStackView::eventFilter(QObject *o, QEvent *e)
         auto me = static_cast<QMouseEvent *>(e);
         m_dragStart = me->globalPosition().toPoint();
         m_dragging = false;
-        if (o) {
-            auto coll = static_cast<CollapsibleEffectView *>(o);
-            if (coll && !coll->isActive()) {
+        if (auto *coll = qobject_cast<CollapsibleEffectView *>(o)) {
+            if (m_model && !coll->isActive()) {
                 m_model->setActiveEffect(coll->getEffectRow());
             }
         }
@@ -889,8 +1004,8 @@ bool EffectStackView::eventFilter(QObject *o, QEvent *e)
         auto me = static_cast<QMouseEvent *>(e);
         if (!m_dragging && (me->globalPosition().toPoint() - m_dragStart).manhattanLength() > QApplication::startDragDistance()) {
             m_dragging = true;
-            if (o) {
-                auto coll = static_cast<CollapsibleEffectView *>(o);
+            if (m_model) {
+                auto *coll = qobject_cast<CollapsibleEffectView *>(o);
                 if (coll && !coll->isBuiltIn()) {
                     ObjectId item = m_model->getOwnerId();
                     startDrag(coll->getDragPixmap(), coll->getAssetId(), item, coll->getEffectRow(), me->modifiers());
@@ -901,7 +1016,7 @@ bool EffectStackView::eventFilter(QObject *o, QEvent *e)
         return true;
     }
     default:
-        if ((qobject_cast<CollapsibleEffectView *>(o)) && e->type() == QEvent::KeyPress) {
+        if (m_model && m_model->rowCount() > 0 && (qobject_cast<CollapsibleEffectView *>(o)) && e->type() == QEvent::KeyPress) {
             switch (static_cast<QKeyEvent *>(e)->key()) {
             case Qt::Key_Down: {
                 int row = m_model->getActiveEffect() + 1;
@@ -932,6 +1047,10 @@ bool EffectStackView::eventFilter(QObject *o, QEvent *e)
 
 void EffectStackView::keyPressEvent(QKeyEvent *event)
 {
+    if (!m_model || m_model->rowCount() == 0) {
+        QWidget::keyPressEvent(event);
+        return;
+    }
     switch (event->key()) {
     case Qt::Key_Down: {
         int row = m_model->getActiveEffect() + 1;
@@ -957,6 +1076,9 @@ void EffectStackView::keyPressEvent(QKeyEvent *event)
 
 void EffectStackView::activateAndScroll(int row)
 {
+    if (!m_model) {
+        return;
+    }
     m_model->setActiveEffect(row);
     slotFocusEffect();
 }
@@ -988,11 +1110,13 @@ void EffectStackView::updateSamProgress(int progress, bool exportStep)
 
 void EffectStackView::transcodeProgress(ObjectId owner, int progress)
 {
-    if (owner == m_model->getOwnerId()) {
+    if (m_model && owner == m_model->getOwnerId()) {
         updateSamProgress(progress, true);
         if (progress == 100) {
             disconnect(pCore.get(), &Core::transcodeProgress, this, &EffectStackView::transcodeProgress);
-            m_removeBg->setText(i18n("Abort Mask Creation"));
+            if (m_removeBg) {
+                m_removeBg->setText(i18n("Abort Mask Creation"));
+            }
         }
     }
 }
@@ -1037,6 +1161,9 @@ void EffectStackView::destroyBuildinWidget()
 
 void EffectStackView::constructBuildinWidget()
 {
+    if (m_builtStack->layout()) {
+        destroyBuildinWidget(); // never stack a second layout / leak the first set
+    }
     // Add Flip widget
     m_flipH = new QPushButton(this);
     m_flipH->setToolTip(i18n("Horizontal Flip"));
@@ -1074,6 +1201,9 @@ void EffectStackView::constructBuildinWidget()
     layout->addRow(m_flipLabel, lay);
 
     auto flipToggled = [this](bool checked, const QString &effectName) {
+        if (!m_model) {
+            return;
+        }
         if (checked) {
             QMap<QString, QString> params;
             params.insert(QStringLiteral("kdenlive:builtin"), QStringLiteral("1"));

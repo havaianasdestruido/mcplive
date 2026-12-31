@@ -48,6 +48,13 @@ MltDeviceCapture::MltDeviceCapture(const QString &profile, /*VideoSurface *surfa
 
 MltDeviceCapture::~MltDeviceCapture()
 {
+    // Unlisten and stop before deleting: the consumer thread calls
+    // consumer_gl_frame_show(this) and would use this object after free.
+    delete m_showFrameEvent;
+    m_showFrameEvent = nullptr;
+    if (m_mltConsumer) {
+        m_mltConsumer->stop();
+    }
     delete m_mltConsumer;
     delete m_mltProducer;
     delete m_mltProfile;
@@ -59,6 +66,10 @@ bool MltDeviceCapture::buildConsumer(const QString &profileName)
         m_activeProfile = profileName;
     }
 
+    delete m_showFrameEvent;
+    m_showFrameEvent = nullptr;
+    delete m_mltConsumer;
+    m_mltConsumer = nullptr;
     delete m_mltProfile;
 
     char *tmp = qstrdup(m_activeProfile.toUtf8().constData());
@@ -148,6 +159,17 @@ void MltDeviceCapture::stop()
             Mlt::Field *field = tractor.field();
             mlt_service nextservice = mlt_service_get_producer(service.get_service());
             mlt_service nextservicetodisconnect;
+            if (nextservice == nullptr) {
+                delete field;
+                mlt_service_unlock(service.get_service());
+                delete m_mltProducer;
+                m_mltProducer = nullptr;
+                if (!isPlaylist && (m_mltConsumer != nullptr)) {
+                    delete m_mltConsumer;
+                }
+                m_mltConsumer = nullptr;
+                return;
+            }
             mlt_properties properties = MLT_SERVICE_PROPERTIES(nextservice);
             QString mlt_type = mlt_properties_get(properties, "mlt_type");
             QString resource = mlt_properties_get(properties, "mlt_service");
@@ -195,9 +217,17 @@ void MltDeviceCapture::emitFrameUpdated(Mlt::Frame &frame)
     int width = 0;
     int height = 0;
     const uchar *image = frame.get_image(format, width, height);
+    if (image == nullptr || width <= 0 || height <= 0) {
+        return;
+    }
     QImage qimage(width, height, QImage::Format_RGB888);
-    // QImage qimage(width, height, QImage::Format_ARGB32_Premultiplied);
-    memcpy(qimage.bits(), image, size_t(width * height * 3));
+    if (qimage.isNull()) {
+        return;
+    }
+    // Copy row by row: QImage scanlines are padded, MLT rows are packed.
+    for (int y = 0; y < height; ++y) {
+        memcpy(qimage.scanLine(y), image + size_t(y) * size_t(width) * 3, size_t(width) * 3);
+    }
     Q_EMIT frameUpdated(qimage);
 }
 
@@ -207,8 +237,16 @@ void MltDeviceCapture::showFrame(Mlt::Frame &frame)
     int width = 0;
     int height = 0;
     const uchar *image = frame.get_image(format, width, height);
+    if (image == nullptr || width <= 0 || height <= 0) {
+        return;
+    }
     QImage qimage(width, height, QImage::Format_RGB888);
-    memcpy(qimage.scanLine(0), image, static_cast<size_t>(width * height * 3));
+    if (qimage.isNull()) {
+        return;
+    }
+    for (int y = 0; y < height; ++y) {
+        memcpy(qimage.scanLine(y), image + size_t(y) * size_t(width) * 3, size_t(width) * 3);
+    }
     Q_EMIT showImageSignal(qimage);
 
     if (sendFrameForAnalysis && (frame.get_frame()->convert_image != nullptr)) {
@@ -227,7 +265,7 @@ void MltDeviceCapture::showAudio(Mlt::Frame &frame)
     int samples = 0;
     auto *data = static_cast<qint16 *>(frame.get_audio(audio_format, freq, num_channels, samples));
 
-    if (!data) {
+    if (!data || samples <= 0 || num_channels <= 0) {
         return;
     }
 
@@ -247,6 +285,9 @@ bool MltDeviceCapture::slotStartPreview(const QString &producer, bool xmlFormat)
             return false;
         }
     }
+    // Starting a preview twice leaked the previous producer.
+    delete m_mltProducer;
+    m_mltProducer = nullptr;
     char *tmp = qstrdup(producer.toUtf8().constData());
 
     QReadLocker lock(&pCore->xmlMutex);
@@ -292,8 +333,16 @@ void MltDeviceCapture::saveFrame(Mlt::Frame &frame)
     int width = 0;
     int height = 0;
     const uchar *image = frame.get_image(format, width, height);
+    if (image == nullptr || width <= 0 || height <= 0 || m_mltProducer == nullptr) {
+        return;
+    }
     QImage qimage(width, height, QImage::Format_RGB888);
-    memcpy(qimage.bits(), image, static_cast<size_t>(width * height * 3));
+    if (qimage.isNull()) {
+        return;
+    }
+    for (int y = 0; y < height; ++y) {
+        memcpy(qimage.scanLine(y), image + size_t(y) * size_t(width) * 3, size_t(width) * 3);
+    }
 
     // Re-enable overlay
     Mlt::Service service(m_mltProducer->parent().get_service());
@@ -308,7 +357,7 @@ void MltDeviceCapture::saveFrame(Mlt::Frame &frame)
 
 void MltDeviceCapture::captureFrame(const QString &path)
 {
-    if (m_mltProducer == nullptr || !m_mltProducer->is_valid()) {
+    if (m_mltProducer == nullptr || !m_mltProducer->is_valid() || m_mltConsumer == nullptr) {
         return;
     }
 

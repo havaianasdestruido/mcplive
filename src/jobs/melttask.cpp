@@ -45,14 +45,16 @@ void MeltTask::run()
     // TODO: check that playlist exists
     m_jobProcess = new QProcess();
     QObject::connect(this, &AbstractTask::jobCanceled, m_jobProcess, &QProcess::kill, Qt::DirectConnection);
-    QObject::connect(m_jobProcess, &QProcess::readyReadStandardError, this, &MeltTask::processLogInfo);
+    QObject::connect(m_jobProcess, &QProcess::readyReadStandardError, this, &MeltTask::processLogInfo, Qt::DirectConnection);
     m_jobArgs.prepend(QStringLiteral("error"));
     m_jobArgs.prepend(QStringLiteral("-loglevel"));
     qDebug() << "::: // STARTING MELT JOB: " << m_jobArgs << "\nFOR FILE: " << m_playlistName;
     m_jobProcess->start(KdenliveSettings::meltpath(), m_jobArgs);
     m_jobProcess->waitForFinished(-1);
     bool result = m_jobProcess->exitStatus() == QProcess::NormalExit;
-    m_jobProcess->deleteLater();
+    QObject::disconnect(m_jobProcess, nullptr, this, nullptr);
+    delete m_jobProcess;
+    m_jobProcess = nullptr;
     m_progress = 100;
     QMetaObject::invokeMethod(m_object, "updateJobProgress", Q_ARG(ObjectId, m_owner), Q_ARG(int, m_progress));
     if (m_isCanceled || !result) {

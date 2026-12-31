@@ -86,7 +86,6 @@ Window {
             }
         }
         Keys.onEscapePressed: {
-            console.log('ESC PRESSED!!!')
             if (splash.wasUpgraded) {
                 notesStartButton.animateClick()
             } else if (splash.crashRecovery) {
@@ -214,7 +213,6 @@ Window {
                     loadingLabel.text = KI18n.i18n("Starting…")
                     resetBox.visible = false
                     loadingBox.visible = true
-                    console.log('--------resetting config--.------')
                     splash.resetConfig()
                 }
                 Keys.onPressed: (event)=> {
@@ -239,7 +237,6 @@ Window {
                 icon.name: "go-next"
                 focus: true
                 onClicked: {
-                    console.log('--------normal start--.------')
                     resetBox.visible = false
                     loadingBox.visible = true
                     loadingLabel.text = KI18n.i18n("Starting…")

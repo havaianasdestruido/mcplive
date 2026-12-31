@@ -194,6 +194,11 @@ public:
     virtual void setRating(uint rating);
     const QString &tags() const;
     void setTags(const QString &tags);
+    // Direct field access for the bin filter/sort proxy: going through
+    // ProjectItemModel::data() per column takes the model lock and boxes a
+    // QVariant for every row of a 20k-item bin on every keystroke.
+    const QString &usageText() const { return m_usageText; }
+    const QDateTime &date() const { return m_date; }
 
 public Q_SLOTS:
     virtual void setClipStatus(FileStatus::ClipStatus status);

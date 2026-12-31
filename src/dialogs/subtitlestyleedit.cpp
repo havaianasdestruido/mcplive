@@ -141,7 +141,7 @@ SubtitleStyleEdit::SubtitleStyleEdit(QWidget *parent)
     horizontalSpacer->changeSize(0, 0, QSizePolicy::Fixed, QSizePolicy::Fixed);
     preview->setFixedHeight(height() * 0.6);
     const QSize frameSize = pCore->getCurrentFrameDisplaySize();
-    preview->setFixedWidth(preview->height() * frameSize.width() / frameSize.height());
+    preview->setFixedWidth(frameSize.height() > 0 ? preview->height() * frameSize.width() / frameSize.height() : preview->height());
     preview->setScaledContents(true);
     m_lastSize = minimumSize();
     resize(m_lastSize);
@@ -175,8 +175,10 @@ const SubtitleStyle SubtitleStyleEdit::getStyle(QWidget *parent, const SubtitleS
     for (auto &style : model->getAllSubtitleStyles(global)) {
         existingStyleNames.append(style.first);
     }
-    const int previewWidth = model->scriptInfo().at("PlayResX").toInt();
-    const int previewHeight = model->scriptInfo().at("PlayResY").toInt();
+    const QSize frameSize = pCore->getCurrentFrameDisplaySize();
+    const auto scriptInfo = model->scriptInfo();
+    const int previewWidth = qMax(1, scriptInfo.count("PlayResX") ? scriptInfo.at("PlayResX").toInt() : frameSize.width());
+    const int previewHeight = qMax(1, scriptInfo.count("PlayResY") ? scriptInfo.at("PlayResY").toInt() : frameSize.height());
     const QString previewPath = model->previewSubtitlePath();
     dialog->setProperties(style, styleName, previewWidth, previewHeight, previewPath, ok);
     if (!global && styleName == "Default") {
@@ -299,8 +301,8 @@ void SubtitleStyleEdit::setProperties(const SubtitleStyle &style, const QString 
         // create a temp producer for preview
         // apply a higher resolution to avoid blurry text
         m_previewProfile = std::make_unique<Mlt::Profile>();
-        m_previewProfile->set_height(m_width);
-        m_previewProfile->set_width(m_height);
+        m_previewProfile->set_width(m_width);
+        m_previewProfile->set_height(m_height);
         m_previewProducer = std::make_unique<Mlt::Producer>(*m_previewProfile.get(), "");
         m_previewProducer->set("width", m_width);
         m_previewProducer->set("height", m_height);
@@ -343,8 +345,15 @@ void SubtitleStyleEdit::updateProperties()
     m_style.setOutline(spinOutline->value());
     m_style.setShadow(spinShadow->value());
 
-    m_style.setBorderStyle(comboBorderStyle->currentData().toInt());
-    m_style.setAlignment(comboAlignment->currentData().toInt());
+    if (comboBorderStyle->currentIndex() >= 0) {
+        m_style.setBorderStyle(comboBorderStyle->currentData().toInt());
+    }
+    if (comboAlignment->currentIndex() >= 0) {
+        m_style.setAlignment(comboAlignment->currentData().toInt());
+    }
+    if (!m_previewFilter || !m_previewProducer) {
+        return;
+    }
 
     m_previewFile.setFileName(m_previewPath);
     if (!m_previewFile.open(QIODevice::WriteOnly)) {

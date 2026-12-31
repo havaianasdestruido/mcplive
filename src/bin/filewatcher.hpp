@@ -58,6 +58,8 @@ private:
 
     /// When loading a project or adding many clips, adding many files to the watcher causes a freeze, so queue them
     std::unordered_map<QString, QString> m_pendingUrls;
+    /// Paths in m_pendingUrls, for O(1) contains() during bulk import
+    std::unordered_map<QString, int> m_pendingPaths;
 
     QTimer m_modifiedTimer;
     QTimer m_queueTimer;

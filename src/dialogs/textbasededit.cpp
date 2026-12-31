@@ -1036,9 +1036,15 @@ void TextBasedEdit::buildWhisperModelsList(const QStringList whisperModels)
 
 TextBasedEdit::~TextBasedEdit()
 {
-    if (m_speechJob && m_speechJob->state() == QProcess::Running) {
-        m_speechJob->kill();
-        m_speechJob->waitForFinished();
+    // Kill both jobs (the timecode job was left running against a dying
+    // dialog) and bound the reap: an unbounded waitForFinished() here can
+    // hang shutdown if the child ignores SIGKILL delivery / is stuck in
+    // uninterruptible I/O.
+    for (const auto &job : {&m_speechJob, &m_tCodeJob}) {
+        if (*job && (*job)->state() != QProcess::NotRunning) {
+            (*job)->kill();
+            (*job)->waitForFinished(3000);
+        }
     }
 }
 
@@ -1330,7 +1336,9 @@ void TextBasedEdit::slotProcessSpeechStatus(int, QProcess::ExitStatus status)
         // Store speech analysis in clip properties
         std::shared_ptr<AbstractProjectItem> clip = pCore->projectItemModel()->getItemByBinId(m_binId);
         if (clip) {
-            std::shared_ptr<ProjectClip> clipItem = std::static_pointer_cast<ProjectClip>(clip);
+            // m_binId can name a subclip/folder; static_pointer_cast to
+            // ProjectClip on those is UB when methods are called.
+            std::shared_ptr<ProjectClip> clipItem = std::dynamic_pointer_cast<ProjectClip>(clip);
             QString oldSpeech;
             if (clipItem) {
                 oldSpeech = clipItem->getProducerProperty(QStringLiteral("kdenlive:speech"));
@@ -1396,8 +1404,16 @@ void TextBasedEdit::slotProcessWhisperSpeech()
                                                              GenTime(sentenceStart.frames(pCore->getCurrentFps()) - 1, pCore->getCurrentFps()).seconds());
     }
     for (auto &s : sentences) {
-        wordZone.first = s.section(QLatin1Char('['), 1).section(QLatin1Char('>'), 0, 0).toDouble() + m_clipOffset;
-        wordZone.second = s.section(QLatin1Char('>'), 1).section(QLatin1Char(']'), 0, 0).toDouble() + m_clipOffset;
+        // [start>end]word per line: parse numbers from views instead
+        // of four allocating section() calls per word.
+        const QStringView view(s);
+        const int gt = s.indexOf(QLatin1Char('>'));
+        const int close = s.indexOf(QLatin1Char(']'));
+        if (gt < 0 || close < gt) {
+            continue;
+        }
+        wordZone.first = view.mid(1, gt - 1).toDouble() + m_clipOffset;
+        wordZone.second = view.mid(gt + 1, close - gt - 1).toDouble() + m_clipOffset;
         const QString text = s.section(QLatin1Char(']'), 1);
         if (text.isEmpty()) {
             // new section, insert
@@ -1433,16 +1449,13 @@ void TextBasedEdit::slotProcessWhisperSpeech()
     if (sentenceZone.second < m_clipOffset + m_clipDuration) {
     }
     m_visualEditor->repaintLines();
-    qDebug() << ":::  " << saveData;
 }
 
 void TextBasedEdit::slotProcessSpeech()
 {
-    QString saveData = QString::fromUtf8(m_speechJob->readAllStandardOutput());
-    qDebug() << "=== GOT DATA:\n" << saveData;
-    QJsonParseError error;
-    auto loadDoc = QJsonDocument::fromJson(saveData.toUtf8(), &error);
-    qDebug() << "===JSON ERROR: " << error.errorString();
+    // Bytes go straight to the JSON parser: the old path decoded to
+    // UTF-16, qDebug-printed the whole chunk, then re-encoded UTF-8.
+    auto loadDoc = QJsonDocument::fromJson(m_speechJob->readAllStandardOutput());
     QTextCursor cursor = m_visualEditor->textCursor();
     QTextCharFormat fmt = cursor.charFormat();
     // fmt.setForeground(palette().text().color());
@@ -1457,8 +1470,8 @@ void TextBasedEdit::slotProcessSpeech()
 
                 // Get start time for first word
                 QJsonValue val = obj2.first();
-                if (val.isObject() && val.toObject().keys().contains("start")) {
-                    double ms = val.toObject().value("start").toDouble() + m_clipOffset;
+                if (val.isObject() && val.toObject().contains(QStringLiteral("start"))) {
+                    double ms = val.toObject().value(QStringLiteral("start")).toDouble() + m_clipOffset;
                     GenTime startPos(ms);
                     sentenceZone.first = ms;
                     if (startPos.frames(pCore->getCurrentFps()) > m_lastPosition + 1) {
@@ -1476,8 +1489,8 @@ void TextBasedEdit::slotProcessSpeech()
                             silenceStart.seconds(), GenTime(startPos.frames(pCore->getCurrentFps()) - 1, pCore->getCurrentFps()).seconds());
                     }
                     val = obj2.last();
-                    if (val.isObject() && val.toObject().keys().contains("end")) {
-                        ms = val.toObject().value("end").toDouble() + m_clipOffset;
+                    if (val.isObject() && val.toObject().contains(QStringLiteral("end"))) {
+                        ms = val.toObject().value(QStringLiteral("end")).toDouble() + m_clipOffset;
                         sentenceZone.second = ms;
                         m_lastPosition = GenTime(ms).frames(pCore->getCurrentFps());
                         if (m_clipDuration > 0.) {
@@ -1488,12 +1501,13 @@ void TextBasedEdit::slotProcessSpeech()
                 // Store words with their start/end time
                 for (const QJsonValue &v : obj2) {
                     textFound = true;
+                    const QJsonObject word = v.toObject();
                     fmt.setAnchor(true);
                     fmt.setAnchorHref(QStringLiteral("%1#%2:%3")
                                           .arg(m_binId)
-                                          .arg(v.toObject().value("start").toDouble() + m_clipOffset)
-                                          .arg(v.toObject().value("end").toDouble() + m_clipOffset));
-                    cursor.insertText(v.toObject().value("word").toString(), fmt);
+                                          .arg(word.value(QStringLiteral("start")).toDouble() + m_clipOffset)
+                                          .arg(word.value(QStringLiteral("end")).toDouble() + m_clipOffset));
+                    cursor.insertText(word.value(QStringLiteral("word")).toString(), fmt);
                     fmt.setAnchor(false);
                     cursor.insertText(QStringLiteral(" "), fmt);
                 }
@@ -1507,8 +1521,6 @@ void TextBasedEdit::slotProcessSpeech()
                 m_visualEditor->speechZones << sentenceZone;
             }
         }
-    } else if (loadDoc.isEmpty()) {
-        qDebug() << "==== EMPTY OBJECT DOC";
     }
     qDebug() << "==== GOT BLOCKS: " << m_document.blockCount();
     qDebug() << "=== LINES: " << m_document.firstBlock().lineCount();
@@ -1606,7 +1618,11 @@ void TextBasedEdit::previewPlaylist(bool createNew)
         return;
     }
     std::shared_ptr<AbstractProjectItem> clip = pCore->projectItemModel()->getItemByBinId(m_binId);
-    std::shared_ptr<ProjectClip> clipItem = std::static_pointer_cast<ProjectClip>(clip);
+    std::shared_ptr<ProjectClip> clipItem = std::dynamic_pointer_cast<ProjectClip>(clip);
+    if (!clipItem) {
+        // Clip was deleted (or is not a plain clip) while this widget stayed open.
+        return;
+    }
     QString sourcePath = clipItem->url();
     QMap<QString, QString> properties;
     properties.insert(QStringLiteral("kdenlive:baseid"), m_binId);
@@ -1666,7 +1682,10 @@ void TextBasedEdit::createSequence()
     Fun redo = []() { return true; };
     // Create new timeline sequence
     std::shared_ptr<AbstractProjectItem> clip = pCore->projectItemModel()->getItemByBinId(m_binId);
-    std::shared_ptr<ProjectClip> clipItem = std::static_pointer_cast<ProjectClip>(clip);
+    std::shared_ptr<ProjectClip> clipItem = std::dynamic_pointer_cast<ProjectClip>(clip);
+    if (!clipItem) {
+        return;
+    }
     const QString sequenceId = pCore->activeBin()->buildSequenceClipWithUndo(undo, redo, -1, -1, clipItem->clipName());
     if (sequenceId == QLatin1String("-1")) {
         // Aborting

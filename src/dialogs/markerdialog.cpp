@@ -175,6 +175,10 @@ void MarkerDialog::updateDurationDisplay()
 
 MarkerDialog::~MarkerDialog()
 {
+    // fetchPixmap runs on the raw m_clip pointer; cancel() does not stop a
+    // running task. Without waiting, closing the dialog and then deleting
+    // the clip / closing the project freed the clip under the worker.
+    m_future.waitForFinished();
     delete m_previewTimer;
 }
 

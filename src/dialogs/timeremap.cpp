@@ -26,6 +26,8 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include <QWheelEvent>
 #include <QtMath>
 
+#include <iterator>
+
 #include "klocalizedstring.h"
 #include <KColorScheme>
 
@@ -146,34 +148,24 @@ void RemapView::updateOutPos(int pos)
 
 int RemapView::remapDuration() const
 {
-    int maxDuration = 0;
     if (m_keyframes.isEmpty()) {
         return 0;
     }
-    QMapIterator<int, int> i(m_keyframes);
-    while (i.hasNext()) {
-        i.next();
-        if (i.key() > maxDuration) {
-            maxDuration = i.key();
-        }
-    }
-    return maxDuration - m_inFrame + 1;
+    // QMap is ordered by output position: the last key is the maximum
+    return qMax(0, m_keyframes.lastKey()) - m_inFrame + 1;
 }
 
 int RemapView::remapMax() const
 {
-    int maxDuration = 0;
     if (m_keyframes.isEmpty()) {
         return 0;
     }
-    QMapIterator<int, int> i(m_keyframes);
-    while (i.hasNext()) {
-        i.next();
-        if (i.value() > maxDuration) {
-            maxDuration = i.value();
-        }
-        if (i.key() > maxDuration) {
-            maxDuration = i.key();
+    // Keys are ordered (lastKey is the maximum output position); source
+    // values are not (reverse segments), so only they still need a scan
+    int maxDuration = qMax(0, m_keyframes.lastKey());
+    for (auto it = m_keyframes.constBegin(); it != m_keyframes.constEnd(); ++it) {
+        if (it.value() > maxDuration) {
+            maxDuration = it.value();
         }
     }
     return maxDuration - m_inFrame + 1;
@@ -268,16 +260,20 @@ void RemapView::setDuration(std::shared_ptr<Mlt::Producer> service, int duration
             Q_EMIT updateKeyframesWithUndo(m_keyframes, m_keyframesOrigin);
         }
     }
+    int currentRemapMax;
     if (service == nullptr) {
         // We are updating an existing remap effect due to duration change
-        m_duration = qMax(duration, remapMax());
+        currentRemapMax = remapMax();
+        m_duration = qMax(duration, currentRemapMax);
     } else {
         m_duration = duration;
         m_inFrame = m_service->get_in();
         m_originalRange = {m_inFrame, duration + m_inFrame};
+        // remapMax depends on m_inFrame, so compute it after updating it
+        currentRemapMax = remapMax();
     }
     int maxWidth = width() - (2 * m_offset);
-    m_scale = maxWidth / double(qMax(1, remapMax() - 1));
+    m_scale = maxWidth / double(qMax(1, currentRemapMax - 1));
     m_zoomStart = m_zoomHandle.x() * maxWidth;
     m_zoomFactor = maxWidth / (m_zoomHandle.y() * maxWidth - m_zoomStart);
     if (!m_keyframes.contains(m_currentKeyframe.first)) {
@@ -314,18 +310,20 @@ void RemapView::loadKeyframes(const QString &mapData)
         (void)props.anim_get_double("key", 0);
         std::shared_ptr<Mlt::Animation> anim(props.get_anim("key"));
         int kfrCount = anim->key_count();
+        const double fps = pCore->getCurrentFps();
         for (int ix = 0; ix < kfrCount; ix++) {
             int pos = 0;
             mlt_keyframe_type type = mlt_keyframe_linear;
             anim->key_get(ix, pos, type);
-            int val = GenTime(props.anim_get_double("key", pos)).frames(pCore->getCurrentFps());
+            int val = GenTime(props.anim_get_double("key", pos)).frames(fps);
             // HACK: we always set last keyframe 1 frame after in MLT to ensure we have a correct last frame
             if (ix == kfrCount - 1) {
                 pos--;
             }
-            m_keyframes.insert(pos, val);
+            // MLT animation keys come in ascending position order
+            m_keyframes.insert(m_keyframes.constEnd(), pos, val);
             if (type != mlt_keyframe_linear) {
-                m_keyframeTypes.insert(pos, type);
+                m_keyframeTypes.insert(m_keyframeTypes.constEnd(), pos, type);
             }
             m_duration = qMax(m_duration, pos - m_inFrame);
             m_duration = qMax(m_duration, val - m_inFrame);
@@ -501,8 +499,8 @@ void RemapView::mouseMoveEvent(QMouseEvent *event)
                     m_selectedKeyframes = updated;
                     Q_EMIT seekToPos(-1, pos);
                     Q_EMIT updateKeyframes(false);
-                    if (remapMax() > m_lastMaxDuration) {
-                        m_lastMaxDuration = remapMax();
+                    if (const int currentRemapMax = remapMax(); currentRemapMax > m_lastMaxDuration) {
+                        m_lastMaxDuration = currentRemapMax;
                         int maxWidth = width() - (2 * m_offset);
                         m_scale = maxWidth / double(qMax(1, m_lastMaxDuration));
                         m_zoomStart = m_zoomHandle.x() * maxWidth;
@@ -564,8 +562,8 @@ void RemapView::mouseMoveEvent(QMouseEvent *event)
                 slotSetPosition(pos + m_inFrame);
                 Q_EMIT seekToPos(pos + m_inFrame, -1);
                 Q_EMIT updateKeyframes(false);
-                if (remapMax() > m_lastMaxDuration) {
-                    m_lastMaxDuration = remapMax();
+                if (const int currentRemapMax = remapMax(); currentRemapMax > m_lastMaxDuration) {
+                    m_lastMaxDuration = currentRemapMax;
                     int maxWidth = width() - (2 * m_offset);
                     m_scale = maxWidth / double(qMax(1, m_lastMaxDuration));
                     m_zoomStart = m_zoomHandle.x() * maxWidth;
@@ -583,12 +581,8 @@ void RemapView::mouseMoveEvent(QMouseEvent *event)
             min = qMax(1, min);
             m_selectedKeyframes.clear();
             m_currentKeyframeOriginal = m_currentKeyframe = {-1, -1};
-            QMapIterator<int, int> i(m_keyframes);
-            while (i.hasNext()) {
-                i.next();
-                if (i.key() > min && i.key() <= max) {
-                    m_selectedKeyframes.insert(i.key(), i.value());
-                }
+            for (auto i = m_keyframes.upperBound(min); i != m_keyframes.constEnd() && i.key() <= max; ++i) {
+                m_selectedKeyframes.insert(m_selectedKeyframes.constEnd(), i.key(), i.value());
             }
             if (!m_selectedKeyframes.isEmpty()) {
                 m_currentKeyframe = {m_selectedKeyframes.firstKey(), m_selectedKeyframes.value(m_selectedKeyframes.firstKey())};
@@ -773,29 +767,45 @@ void RemapView::moveKeyframeType(int oldPos, int newPos)
 void RemapView::shiftKeyframeTypes(int fromPos, int offset)
 {
     QMap<int, int> shifted;
-    QMutableMapIterator<int, int> i(m_keyframeTypes);
-    while (i.hasNext()) {
-        i.next();
-        if (i.key() >= fromPos) {
-            shifted.insert(i.key() + offset, i.value());
-            i.remove();
-        }
+    auto i = m_keyframeTypes.lowerBound(fromPos);
+    while (i != m_keyframeTypes.end()) {
+        shifted.insert(shifted.constEnd(), i.key() + offset, i.value());
+        i = m_keyframeTypes.erase(i);
     }
     m_keyframeTypes.insert(shifted);
 }
 
 std::pair<int, int> RemapView::getClosestKeyframe(int pos, bool bottomKeyframe) const
 {
+    if (bottomKeyframe) {
+        // Output positions are the ordered map keys: only the neighbours of
+        // pos can be closest. A tie keeps the smaller key, matching the old
+        // ascending scan with a strict < comparison
+        if (m_keyframes.isEmpty()) {
+            return {-1, -1};
+        }
+        auto succ = m_keyframes.lowerBound(pos);
+        if (succ == m_keyframes.constBegin()) {
+            return {succ.key(), succ.value()};
+        }
+        auto pred = std::prev(succ);
+        if (succ == m_keyframes.constEnd() || pos - pred.key() <= succ.key() - pos) {
+            return {pred.key(), pred.value()};
+        }
+        return {succ.key(), succ.value()};
+    }
+    // Source positions are values and are not ordered (reverse segments),
+    // so the top ruler still scans, but an exact match cannot be beaten
     int deltaMin = -1;
     std::pair<int, int> result = {-1, -1};
-    QMapIterator<int, int> i(m_keyframes);
-    while (i.hasNext()) {
-        i.next();
-        int val = bottomKeyframe ? i.key() : i.value();
-        int delta = qAbs(val - pos);
+    for (auto i = m_keyframes.constBegin(); i != m_keyframes.constEnd(); ++i) {
+        int delta = qAbs(i.value() - pos);
         if (deltaMin == -1 || delta < deltaMin) {
             deltaMin = delta;
             result = {i.key(), i.value()};
+            if (deltaMin == 0) {
+                break;
+            }
         }
     }
     return result;
@@ -865,12 +875,8 @@ void RemapView::mousePressEvent(QMouseEvent *event)
                         m_moveKeyframeMode = TopMove;
                         m_previousSelection = m_selectedKeyframes;
                         if (m_moveNext) {
-                            QMapIterator<int, int> i(m_keyframes);
-                            while (i.hasNext()) {
-                                i.next();
-                                if (i.key() > m_currentKeyframeOriginal.first) {
-                                    m_selectedKeyframes.insert(i.key(), i.value());
-                                }
+                            for (auto i = m_keyframes.upperBound(m_currentKeyframeOriginal.first); i != m_keyframes.constEnd(); ++i) {
+                                m_selectedKeyframes.insert(m_selectedKeyframes.constEnd(), i.key(), i.value());
                             }
                         }
                         if (KdenliveSettings::keyframeseek()) {
@@ -932,12 +938,8 @@ void RemapView::mousePressEvent(QMouseEvent *event)
                         m_moveKeyframeMode = BottomMove;
                         m_previousSelection = m_selectedKeyframes;
                         if (m_moveNext) {
-                            QMapIterator<int, int> i(m_keyframes);
-                            while (i.hasNext()) {
-                                i.next();
-                                if (i.key() > m_currentKeyframeOriginal.first) {
-                                    m_selectedKeyframes.insert(i.key(), i.value());
-                                }
+                            for (auto i = m_keyframes.upperBound(m_currentKeyframeOriginal.first); i != m_keyframes.constEnd(); ++i) {
+                                m_selectedKeyframes.insert(m_selectedKeyframes.constEnd(), i.key(), i.value());
                             }
                         }
                         if (KdenliveSettings::keyframeseek()) {
@@ -1114,10 +1116,9 @@ void RemapView::slotSetBottomPosition(int pos)
 void RemapView::goNext()
 {
     // Seek to next keyframe
-    QMapIterator<int, int> i(m_keyframes);
-    while (i.hasNext()) {
-        i.next();
-        if (i.key() > m_bottomPosition + m_inFrame) {
+    {
+        auto i = m_keyframes.upperBound(m_bottomPosition + m_inFrame);
+        if (i != m_keyframes.constEnd()) {
             m_currentKeyframe = {i.key(), i.value()};
             m_selectedKeyframes = {m_currentKeyframe};
             slotSetPosition(i.key());
@@ -1128,7 +1129,6 @@ void RemapView::goNext()
             Q_EMIT selectedKf(m_currentKeyframe, speeds, atEnd);
             bool isLast = m_currentKeyframe.first == m_keyframes.firstKey() || m_currentKeyframe.first == m_keyframes.lastKey();
             Q_EMIT atKeyframe(true, isLast);
-            break;
         }
     }
 }
@@ -1137,10 +1137,7 @@ void RemapView::goPrev()
 {
     // insert keyframe at interpolated position
     bool previousFound = false;
-    QMap<int, int>::iterator it = m_keyframes.begin();
-    while (it.key() < m_bottomPosition + m_inFrame && it != m_keyframes.end()) {
-        it++;
-    }
+    auto it = m_keyframes.lowerBound(m_bottomPosition + m_inFrame);
     if (it != m_keyframes.end()) {
         if (it != m_keyframes.begin()) {
             it--;
@@ -1284,16 +1281,18 @@ const QString RemapView::getKeyframesData(QMap<int, int> keyframes, QMap<int, in
     }
     Mlt::Properties props;
     props.set("_profile", pCore->getProjectProfile().get_profile(), 0);
+    const int lastKey = keyframes.lastKey();
+    const double fps = pCore->getCurrentFps();
     QMapIterator<int, int> i(keyframes);
     int offset = 0;
     while (i.hasNext()) {
         i.next();
-        if (i.key() == keyframes.lastKey()) {
+        if (i.key() == lastKey) {
             // HACK: we always set last keyframe 1 frame after in MLT to ensure we have a correct last frame
             offset = 1;
         }
         mlt_keyframe_type type = mlt_keyframe_type(keyframeTypes.value(i.key(), KeyframeType::Linear));
-        props.anim_set("key", GenTime(i.value(), pCore->getCurrentFps()).seconds(), i.key() + offset, 0, type);
+        props.anim_set("key", GenTime(i.value(), fps).seconds(), i.key() + offset, 0, type);
     }
     std::shared_ptr<Mlt::Animation> anim(props.get_anim("key"));
     char *data = anim->serialize_cut(mlt_time_clock);
@@ -1393,28 +1392,21 @@ void RemapView::addKeyframe()
         update();
         return;
     }
-    QMapIterator<int, int> i(m_keyframes);
     std::pair<int, int> newKeyframe = {-1, -1};
-    std::pair<int, int> previous = {-1, -1};
     newKeyframe.first = m_bottomPosition + m_inFrame;
-    while (i.hasNext()) {
-        i.next();
-        if (i.key() > m_bottomPosition + m_inFrame) {
-            if (i.key() == m_keyframes.firstKey()) {
-                // This is the first keyframe
-                double ratio = (double)(m_bottomPosition + m_inFrame) / i.key();
-                newKeyframe.second = i.value() * ratio;
-                break;
-            } else if (previous.first > -1) {
-                std::pair<int, int> current = {i.key(), i.value()};
-                double ratio = (double)(m_bottomPosition + m_inFrame - previous.first) / (current.first - previous.first);
-                qDebug() << "=== RATIO: " << ratio;
-                // The source position can decrease between keyframes when playing backwards
-                newKeyframe.second = previous.second + (current.second - previous.second) * ratio;
-                break;
-            }
+    auto i = m_keyframes.upperBound(newKeyframe.first);
+    if (i != m_keyframes.constEnd()) {
+        if (i == m_keyframes.constBegin()) {
+            // This is the first keyframe
+            double ratio = (double)newKeyframe.first / i.key();
+            newKeyframe.second = i.value() * ratio;
+        } else {
+            auto previous = std::prev(i);
+            double ratio = (double)(newKeyframe.first - previous.key()) / (i.key() - previous.key());
+            qDebug() << "=== RATIO: " << ratio;
+            // The source position can decrease between keyframes when playing backwards
+            newKeyframe.second = previous.value() + (i.value() - previous.value()) * ratio;
         }
-        previous = {i.key(), i.value()};
     }
     if (newKeyframe.second == -1) {
         // We are after the last keyframe
@@ -1447,9 +1439,10 @@ void RemapView::toggleMoveNext(bool moveNext)
 void RemapView::refreshOnDurationChanged(int remapDuration)
 {
     if (remapDuration != m_duration) {
-        m_duration = qMax(remapDuration, remapMax());
+        const int currentRemapMax = remapMax();
+        m_duration = qMax(remapDuration, currentRemapMax);
         int maxWidth = width() - (2 * m_offset);
-        m_scale = maxWidth / double(qMax(1, remapMax()));
+        m_scale = maxWidth / double(qMax(1, currentRemapMax));
         m_zoomStart = m_zoomHandle.x() * maxWidth;
         m_zoomFactor = maxWidth / (m_zoomHandle.y() * maxWidth - m_zoomStart);
     }
@@ -1571,7 +1564,7 @@ void RemapView::paintEvent(QPaintEvent *event)
      * animation, so the curve shape matches what MLT will play back
      */
     if (!m_keyframes.isEmpty() && m_remapProps.is_valid() && m_remapProps.property_exists("time_map")) {
-        int maxSource = remapMax();
+        int maxSource = maxLength;
         if (maxSource > 0) {
             double curveTop = m_lineHeight * 1.75;
             double curveBottom = m_bottomView - m_lineHeight * 1.75;
@@ -1580,11 +1573,19 @@ void RemapView::paintEvent(QPaintEvent *event)
             p.setPen(curveColor);
             p.setRenderHint(QPainter::Antialiasing);
             QPolygonF curvePoints;
+            curvePoints.reserve(maxWidth + 1);
+            // Consecutive pixels often map to the same frame (zoomed in or
+            // short clip): evaluate the MLT animation once per distinct frame
+            int lastFramePos = INT_MIN;
+            double lastRatio = 0;
             for (int px = 0; px <= maxWidth; px++) {
                 int framePos = int((px / m_zoomFactor + m_zoomStart) / m_scale);
-                double sourcePos = m_remapProps.anim_get_double("time_map", framePos + m_inFrame) * fps - m_inFrame;
-                double ratio = qBound(0., sourcePos / maxSource, 1.);
-                curvePoints << QPointF(px + m_offset, curveBottom - ratio * (curveBottom - curveTop));
+                if (framePos != lastFramePos) {
+                    lastFramePos = framePos;
+                    double sourcePos = m_remapProps.anim_get_double("time_map", framePos + m_inFrame) * fps - m_inFrame;
+                    lastRatio = qBound(0., sourcePos / maxSource, 1.);
+                }
+                curvePoints << QPointF(px + m_offset, curveBottom - lastRatio * (curveBottom - curveTop));
             }
             p.drawPolyline(curvePoints);
             p.setRenderHint(QPainter::Antialiasing, false);

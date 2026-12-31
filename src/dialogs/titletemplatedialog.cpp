@@ -13,6 +13,7 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include <KComboBox>
 #include <QDir>
 #include <QStandardPaths>
+#include <QTextStream>
 
 TitleTemplateDialog::TitleTemplateDialog(const QString &folder, QWidget *parent)
     : QDialog(parent)
@@ -99,17 +100,23 @@ void TitleTemplateDialog::updatePreview()
             m_view.errorMessage->animatedShow();
             return;
         }
+        // Stream the check so large templates are validated too instead
+        // of silently keeping whatever error state was shown before.
+        bool containsKeyword = false;
+        QString tail;
         QTextStream in(&f);
-        if (f.size() < qint64(120000)) {
-            const QString titleData = in.readAll();
-            if (titleData.contains(QStringLiteral("%s"))) {
-                validatedUrls << textTemplate;
-                m_view.errorMessage->hide();
-            } else {
-                brokenUrls << textTemplate;
-                m_view.errorMessage->setText(i18n("Template %1 does not contain the <b>%s</b> keyword required to replace the text.", titleUrl.fileName()));
-                m_view.errorMessage->animatedShow();
-            }
+        while (!in.atEnd() && !containsKeyword) {
+            const QString chunk = tail + in.read(65536);
+            containsKeyword = chunk.contains(QStringLiteral("%s"));
+            tail = chunk.right(1);
+        }
+        if (containsKeyword) {
+            validatedUrls << textTemplate;
+            m_view.errorMessage->hide();
+        } else {
+            brokenUrls << textTemplate;
+            m_view.errorMessage->setText(i18n("Template %1 does not contain the <b>%s</b> keyword required to replace the text.", titleUrl.fileName()));
+            m_view.errorMessage->animatedShow();
         }
     }
 }

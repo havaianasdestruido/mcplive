@@ -184,25 +184,25 @@ QList<int> ProjectItemModel::mapDataToColumn(AbstractProjectItem::DataType type)
 
 QVariant ProjectItemModel::data(const QModelIndex &index, int role) const
 {
+    if (!index.isValid() || (role == Qt::DecorationRole && index.column() != 0)) {
+        return QVariant();
+    }
+    // Single lock acquisition: getBinItemByIndex() would take READ_LOCK a
+    // second time (nested), and data() is called for every visible cell,
+    // every filter row and every sort comparison.
     READ_LOCK();
-    if (!index.isValid()) {
+    std::shared_ptr<AbstractProjectItem> item = std::static_pointer_cast<AbstractProjectItem>(getItemById(int(index.internalId())));
+    if (!item) {
         return QVariant();
     }
     if (role == Qt::DisplayRole || role == Qt::EditRole) {
-        std::shared_ptr<AbstractProjectItem> item = getBinItemByIndex(index);
         auto type = static_cast<AbstractProjectItem::DataType>(mapToColumn(index.column()));
-        QVariant ret = item->getData(type);
-        return ret;
+        return item->getData(type);
     }
     if (role == Qt::DecorationRole) {
-        if (index.column() != 0) {
-            return QVariant();
-        }
         // Data has to be returned as icon to allow the view to scale it
-        std::shared_ptr<AbstractProjectItem> item = getBinItemByIndex(index);
         return item->icon();
     }
-    std::shared_ptr<AbstractProjectItem> item = getBinItemByIndex(index);
     return item->getData(static_cast<AbstractProjectItem::DataType>(role));
 }
 
@@ -210,7 +210,7 @@ bool ProjectItemModel::setData(const QModelIndex &index, const QVariant &value, 
 {
     QWriteLocker locker(&m_lock);
     std::shared_ptr<AbstractProjectItem> item = getBinItemByIndex(index);
-    if (item->rename(value.toString(), index.column())) {
+    if (item && item->rename(value.toString(), index.column())) {
         Q_EMIT dataChanged(index, index, {role});
         return true;
     }
@@ -221,11 +221,14 @@ bool ProjectItemModel::setData(const QModelIndex &index, const QVariant &value, 
 Qt::ItemFlags ProjectItemModel::flags(const QModelIndex &index) const
 {
     /*return Qt::ItemIsEnabled | Qt::ItemIsSelectable | Qt::ItemIsDragEnabled | Qt::ItemIsDropEnabled | Qt::ItemIsEditable;*/
-    READ_LOCK();
     if (!index.isValid()) {
         return Qt::ItemIsDropEnabled;
     }
-    std::shared_ptr<AbstractProjectItem> item = getBinItemByIndex(index);
+    READ_LOCK();
+    std::shared_ptr<AbstractProjectItem> item = std::static_pointer_cast<AbstractProjectItem>(getItemById(int(index.internalId())));
+    if (!item) {
+        return Qt::ItemIsDropEnabled;
+    }
     AbstractProjectItem::PROJECTITEMTYPE type = item->itemType();
     switch (type) {
     case AbstractProjectItem::FolderItem:
@@ -276,6 +279,11 @@ bool ProjectItemModel::dropMimeData(const QMimeData *data, Qt::DropAction action
                     bid.remove(0, 1);
                 }
                 std::shared_ptr<ProjectClip> masterClip = getClipByBinID(bid);
+                if (!masterClip) {
+                    // Zone dropped for a clip that no longer exists (deleted
+                    // clip or drag from another project): reject the drop.
+                    return false;
+                }
                 std::shared_ptr<ProjectSubClip> sub = masterClip->getSubClip(clipData.at(1).toInt(), clipData.at(2).toInt());
                 if (sub != nullptr) {
                     // This zone already exists
@@ -307,6 +315,9 @@ bool ProjectItemModel::dropMimeData(const QMimeData *data, Qt::DropAction action
 
     if (data->hasFormat(QStringLiteral("kdenlive/clip"))) {
         const QStringList list = QString(data->data(QStringLiteral("kdenlive/clip"))).split(QLatin1Char(';'));
+        if (list.size() < 3) {
+            return false;
+        }
         QString id;
         return requestAddBinSubClip(id, list.at(1).toInt(), list.at(2).toInt(), {}, list.at(0));
     }
@@ -368,9 +379,10 @@ QVariant ProjectItemModel::headerData(int section, Qt::Orientation orientation, 
 
 int ProjectItemModel::columnCount(const QModelIndex &parent) const
 {
-    READ_LOCK();
     if (parent.isValid()) {
-        return getBinItemByIndex(parent)->supportedDataCount();
+        READ_LOCK();
+        std::shared_ptr<AbstractProjectItem> item = std::static_pointer_cast<AbstractProjectItem>(getItemById(int(parent.internalId())));
+        return item ? item->supportedDataCount() : 0;
     }
     return std::static_pointer_cast<ProjectFolder>(rootItem)->supportedDataCount();
 }
@@ -404,7 +416,7 @@ QMimeData *ProjectItemModel::mimeData(const QModelIndexList &indices) const
             continue;
         }
         std::shared_ptr<AbstractProjectItem> item = getBinItemByIndex(ix);
-        if (!item->statusReady()) {
+        if (!item || !item->statusReady()) {
             continue;
         }
         if (parentId.isEmpty()) {
@@ -499,7 +511,9 @@ void ProjectItemModel::onItemUpdated(const std::shared_ptr<AbstractProjectItem> 
 
 void ProjectItemModel::onItemUpdated(const QString &binId, int role)
 {
-    QWriteLocker locker(&m_lock);
+    // Called on every job-progress tick: resolve through the clip map
+    // (getItemByBinId falls back to a linear scan) and do not hold the
+    // write lock while the overload below takes it again.
     std::shared_ptr<AbstractProjectItem> item = getItemByBinId(binId);
     if (item) {
         onItemUpdated(item, {role});
@@ -594,7 +608,10 @@ int16_t ProjectItemModel::getAudioMaxLevel(const QString &binId, int stream)
     READ_LOCK();
     auto search = m_allClipItems.find(binId.toInt());
     if (search != m_allClipItems.end()) {
-        return search->second->getAudioMax(stream) / KdenliveSettings::waveformScaler();
+        // waveformScaler comes from the config file: 0 or negative there
+        // was an integer division by zero. Silence/quiet clips can still
+        // yield 0 here; TimelineWaveform guards that case.
+        return search->second->getAudioMax(stream) / qMax(1, KdenliveSettings::waveformScaler());
     }
     return std::numeric_limits<int16_t>::max();
 }
@@ -608,9 +625,22 @@ bool ProjectItemModel::hasClip(const QString &binId)
 std::shared_ptr<ProjectFolder> ProjectItemModel::getFolderByBinId(const QString &binId)
 {
     READ_LOCK();
+    std::shared_ptr<AbstractProjectItem> item = getItemByBinId(binId);
+    if (!item) {
+        return nullptr;
+    }
+    if (item->itemType() == AbstractProjectItem::FolderItem) {
+        return std::static_pointer_cast<ProjectFolder>(item);
+    }
+    // The id belongs to a non-folder. Only a duplicate-id invariant violation
+    // could still leave a folder with this id; keep the old scan for that case
+    // so behaviour is unchanged, skip it otherwise (O(N) per call).
+    if (!m_hasDuplicateBinIds) {
+        return nullptr;
+    }
     for (const auto &clip : m_allItems) {
         auto c = std::static_pointer_cast<AbstractProjectItem>(clip.second.lock());
-        if (c->itemType() == AbstractProjectItem::FolderItem && c->clipId() == binId) {
+        if (c && c->itemType() == AbstractProjectItem::FolderItem && c->clipId() == binId) {
             return std::static_pointer_cast<ProjectFolder>(c);
         }
     }
@@ -623,7 +653,7 @@ QList<std::shared_ptr<ProjectFolder>> ProjectItemModel::getFolders()
     QList<std::shared_ptr<ProjectFolder>> folders;
     for (const auto &clip : m_allItems) {
         auto c = std::static_pointer_cast<AbstractProjectItem>(clip.second.lock());
-        if (c->itemType() == AbstractProjectItem::FolderItem) {
+        if (c && c->itemType() == AbstractProjectItem::FolderItem) {
             folders << std::static_pointer_cast<ProjectFolder>(c);
         }
     }
@@ -635,7 +665,7 @@ const QString ProjectItemModel::getFolderIdByName(const QString &folderName)
     READ_LOCK();
     for (const auto &clip : m_allItems) {
         auto c = std::static_pointer_cast<AbstractProjectItem>(clip.second.lock());
-        if (c->itemType() == AbstractProjectItem::FolderItem && c->name() == folderName) {
+        if (c && c->itemType() == AbstractProjectItem::FolderItem && c->name() == folderName) {
             return c->clipId();
         }
     }
@@ -645,9 +675,41 @@ const QString ProjectItemModel::getFolderIdByName(const QString &folderName)
 std::shared_ptr<AbstractProjectItem> ProjectItemModel::getItemByBinId(const QString &binId)
 {
     READ_LOCK();
+    bool ok = false;
+    const int key = binId.toInt(&ok);
+    if (ok) {
+        if (key == -1) {
+            // Root folder: never entered in m_itemsByBinId, but the old scan
+            // over m_allItems found it, and callers pass "-1" as parent id.
+            auto root = std::static_pointer_cast<AbstractProjectItem>(rootItem);
+            if (root && root->clipId() == binId) {
+                return root;
+            }
+        } else {
+            auto it = m_itemsByBinId.find(key);
+            if (it != m_itemsByBinId.end()) {
+                auto c = it->second.lock();
+                // Verify the exact string so non-canonical ids ("007", "+7")
+                // keep the old no-match behaviour.
+                if (c && c->clipId() == binId) {
+                    return c;
+                }
+            }
+        }
+    }
+    // A canonical numeric id that is not in the index does not exist --
+    // unless a duplicate id was ever registered, in which case the scan
+    // below is the only way to find the shadowed item. Unknown/deleted-id
+    // lookups (job callbacks, MCP tools, undo of removed clips) used to
+    // scan all 20k items, locking every weak_ptr, per call.
+    if (ok && key != -1 && !m_hasDuplicateBinIds && QString::number(key) == binId) {
+        return nullptr;
+    }
+    // Fallback: exact scan, as before, for non-canonical ids ("007", "+7",
+    // non-numeric) and the duplicate-id case.
     for (const auto &clip : m_allItems) {
         auto c = std::static_pointer_cast<AbstractProjectItem>(clip.second.lock());
-        if (c->clipId() == binId) {
+        if (c && c->clipId() == binId) {
             return c;
         }
     }
@@ -671,6 +733,9 @@ QStringList ProjectItemModel::getEnclosingFolderInfo(const QModelIndex &index) c
     }
 
     std::shared_ptr<AbstractProjectItem> currentItem = getBinItemByIndex(index);
+    if (!currentItem) {
+        return noInfo;
+    }
     auto folder = currentItem->getEnclosingFolder(true);
     if ((folder == nullptr) || folder == rootItem) {
         return noInfo;
@@ -820,6 +885,11 @@ void ProjectItemModel::loadSubSequences(const QString &id, const sequenceMap &da
 
 std::shared_ptr<AbstractProjectItem> ProjectItemModel::getBinItemByIndex(const QModelIndex &index) const
 {
+    if (!index.isValid()) {
+        // Callers pass mapToSource() of a possibly stale/filtered-out GUI
+        // selection; getItemById(0) would throw std::out_of_range (.at()).
+        return nullptr;
+    }
     READ_LOCK();
     return std::static_pointer_cast<AbstractProjectItem>(getItemById(int(index.internalId())));
 }
@@ -891,7 +961,12 @@ void ProjectItemModel::registerItem(const std::shared_ptr<TreeItem> &item)
     }
     Q_ASSERT(m_binPlaylist != nullptr);
     m_binPlaylist->manageBinItemInsertion(clip);
-    m_allIds.append(clip->clipId().toInt());
+    // emplace keeps the first registration if a duplicate id ever slips past
+    // the isIdFree asserts; remember that it happened so getItemByBinId
+    // keeps its fallback scan (without duplicates an index miss is final).
+    if (!m_itemsByBinId.emplace(clip->clipId().toInt(), clip).second) {
+        m_hasDuplicateBinIds = true;
+    }
     if (clip->itemType() == AbstractProjectItem::ClipItem) {
         auto clipItem = std::static_pointer_cast<ProjectClip>(clip);
         m_allClipItems[clip->clipId().toInt()] = clipItem;
@@ -909,7 +984,14 @@ void ProjectItemModel::deregisterItem(int id, TreeItem *item)
 {
     QWriteLocker locker(&m_lock);
     auto clip = static_cast<AbstractProjectItem *>(item);
-    m_allIds.removeAll(clip->clipId().toInt());
+    auto indexIt = m_itemsByBinId.find(clip->clipId().toInt());
+    if (indexIt != m_itemsByBinId.end()) {
+        auto indexed = indexIt->second.lock();
+        // Only erase our own entry (a duplicate id may be indexed instead).
+        if (!indexed || indexed.get() == clip) {
+            m_itemsByBinId.erase(indexIt);
+        }
+    }
     m_allClipItems.erase(clip->clipId().toInt());
     m_binPlaylist->manageBinItemDeletion(clip);
     // TODO : here, we should suspend jobs belonging to the item we delete. They can be restarted if the item is reinserted by undo
@@ -1113,7 +1195,9 @@ bool ProjectItemModel::requestAddBinSubClip(QString &id, int in, int out, const 
         subId.remove(0, 1);
     }
     auto clip = getClipByBinID(subId);
-    Q_ASSERT(clip->itemType() == AbstractProjectItem::ClipItem);
+    if (!clip || clip->itemType() != AbstractProjectItem::ClipItem || in < 0 || out < in) {
+        return false;
+    }
     const QString tc = pCore->currentDoc()->timecode().getDisplayTimecodeFromFrames(in, KdenliveSettings::frametimecode());
     std::shared_ptr<ProjectSubClip> new_clip =
         ProjectSubClip::construct(id, clip, std::static_pointer_cast<ProjectItemModel>(shared_from_this()), in, out, tc, zoneProperties);
@@ -1134,6 +1218,9 @@ bool ProjectItemModel::requestAddBinSubPlaylistClip(QString &id, int duration, c
         subId.remove(0, 1);
     }
     auto clip = getClipByBinID(subId);
+    if (!clip) {
+        return false;
+    }
     Q_ASSERT(clip->itemType() == AbstractProjectItem::ClipItem);
     const QString tc = pCore->currentDoc()->timecode().getDisplayTimecodeFromFrames(duration, KdenliveSettings::frametimecode());
 
@@ -1416,10 +1503,12 @@ bool ProjectItemModel::loadFolders(Mlt::Properties &folders, std::unordered_map<
 bool ProjectItemModel::isIdFree(const QString &id) const
 {
     READ_LOCK();
-    if (id.isEmpty()) {
+    bool ok = false;
+    const int numericId = id.toInt(&ok);
+    if (!ok || numericId <= 0) {
         return false;
     }
-    return !m_allIds.contains(id.toInt());
+    return m_itemsByBinId.find(numericId) == m_itemsByBinId.end();
 }
 
 QMap<QUuid, QString> ProjectItemModel::loadBinPlaylist(Mlt::Service *documentTractor, std::unordered_map<QString, QString> &binIdCorresp,
@@ -1605,7 +1694,7 @@ QMap<QUuid, QString> ProjectItemModel::loadBinPlaylist(Mlt::Service *documentTra
                 int bid = binIds.takeFirst();
                 std::shared_ptr<Mlt::Producer> prod = binProducers.take(bid);
                 QString newId = QString::number(getFreeClipId());
-                QString parentId = qstrdup(prod->get("kdenlive:folderid"));
+                QString parentId = QString(prod->get("kdenlive:folderid"));
                 if (parentId.isEmpty()) {
                     parentId = QStringLiteral("-1");
                 } else {
@@ -1724,7 +1813,7 @@ void ProjectItemModel::loadTractorPlaylist(Mlt::Tractor documentTractor, std::un
         int bid = binIds.takeFirst();
         std::shared_ptr<Mlt::Producer> prod = binProducers.take(bid);
         QString newId = QString::number(getFreeClipId());
-        QString parentId = qstrdup(prod->get("kdenlive:folderid"));
+        QString parentId = QString(prod->get("kdenlive:folderid"));
         if (parentId.isEmpty()) {
             parentId = QStringLiteral("-1");
         } else {
@@ -2089,25 +2178,46 @@ bool ProjectItemModel::urlExists(const QString &path) const
 bool ProjectItemModel::canBeEmbeded(const QUuid destUuid, const QUuid srcUuid)
 {
     const QString srcId = getSequenceId(destUuid);
-    QList<QUuid> checkedUuids;
     std::shared_ptr<ProjectClip> clip = getClipByBinID(srcId);
-    if (clip) {
-        // Get a list of all dependencies
-        QList<QUuid> updatedUUids = clip->registeredUuids();
-        while (!updatedUUids.isEmpty()) {
-            QUuid uuid = updatedUUids.takeFirst();
-            if (!checkedUuids.contains(uuid)) {
-                checkedUuids.append(uuid);
-                const QString secId = getSequenceId(uuid);
-                std::shared_ptr<ProjectClip> subclip = getClipByBinID(secId);
-                updatedUUids.append(subclip->registeredUuids());
+    if (!clip) {
+        qDebug() << "::: CLIP NOT FOUND FOR : " << srcId;
+        return true;
+    }
+    // Walk the transitive closure of timelines embedding destUuid
+    // (nested/multicam reuse makes this a diamond graph): embedding
+    // srcUuid cycles iff srcUuid is in that closure. Mark on enqueue
+    // so each sequence is queued once, and stop as soon as srcUuid
+    // is seen instead of materialising the whole closure (a22).
+    QSet<QUuid> checkedUuids;
+    QList<QUuid> pending;
+    const auto enqueueRegistered = [&](const ProjectClip &from) {
+        for (auto it = from.registeredClipsByUuid().constBegin(); it != from.registeredClipsByUuid().constEnd(); ++it) {
+            if (it.key() == srcUuid) {
+                return false;
+            }
+            if (!checkedUuids.contains(it.key())) {
+                checkedUuids.insert(it.key());
+                pending.append(it.key());
             }
         }
-        if (checkedUuids.contains(srcUuid)) {
+        return true;
+    };
+    if (!enqueueRegistered(*clip)) {
+        return false;
+    }
+    for (qsizetype head = 0; head < pending.size(); ++head) {
+        const QUuid uuid = pending.at(head);
+        const QString secId = getSequenceId(uuid);
+        std::shared_ptr<ProjectClip> subclip = getClipByBinID(secId);
+        if (!subclip) {
+            // Broken reference: skip instead of crashing; the cycle
+            // check still covers every reachable sequence.
+            qWarning() << "canBeEmbeded: no bin clip for sequence" << uuid << ", skipping broken reference";
+            continue;
+        }
+        if (!enqueueRegistered(*subclip)) {
             return false;
         }
-    } else {
-        qDebug() << "::: CLIP NOT FOUND FOR : " << srcId;
     }
     return true;
 }

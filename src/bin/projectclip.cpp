@@ -48,6 +48,7 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include <QPainter>
 #include <QProcess>
 #include <QtMath>
+#include <cmath>
 #include <timeline2/view/qml/timelinewaveform.h>
 
 #ifdef CRASH_AUTO_TEST
@@ -99,7 +100,7 @@ ProjectClip::ProjectClip(const QString &id, const QIcon &thumb, const std::share
     m_duration = getStringDuration();
     m_inPoint = 0;
     m_outPoint = 0;
-    m_date = date;
+    m_date = ClipController::date;
     updateDescription();
     if (m_clipType == ClipType::Audio) {
         m_thumbnail = QIcon::fromTheme(QStringLiteral("audio-x-generic"));
@@ -240,6 +241,15 @@ void ProjectClip::connectEffectStack()
 
 void ProjectClip::refreshIconOverlay()
 {
+    // Connected to every effect-stack data change (e.g. each tick of an
+    // effect parameter slider), but the overlay only depends on clip
+    // status / VFR / has-effects: emit only when it actually changes.
+    const QString overlay = getData(AbstractProjectItem::IconOverlay).toString();
+    if (m_iconOverlayValid && overlay == m_lastIconOverlay) {
+        return;
+    }
+    m_lastIconOverlay = overlay;
+    m_iconOverlayValid = true;
     if (auto ptr = m_model.lock()) {
         std::static_pointer_cast<ProjectItemModel>(ptr)->onItemUpdated(std::static_pointer_cast<ProjectClip>(shared_from_this()),
                                                                        {AbstractProjectItem::IconOverlay});
@@ -281,9 +291,8 @@ void ProjectClip::updateAudioThumbnail(bool cachedThumb)
             QImage img(width, height, QImage::Format_ARGB32);
             int i = 0;
             const QMap<int, QString> streams = audioInfo()->streams();
+            const auto streamHeight = streams.isEmpty() ? height : height / streams.size();
             for (auto streamIdx = streams.cbegin(), end = streams.cend(); streamIdx != end; ++streamIdx) {
-                // for (const auto &streamIdx : audioInfo()->streams()) {
-                const auto streamHeight = height / audioInfo()->streams().size();
                 QPainter painter(&img);
                 painter.translate(0, i * streamHeight);
 
@@ -534,15 +543,13 @@ void ProjectClip::setThumbnail(const QImage &img, int in, int out, bool inCache)
     }
     QPixmap thumb = roundedPixmap(QPixmap::fromImage(img));
     m_thumbnail = QIcon(thumb);
+    m_lastPreviewThumbFrame = -2;
     if (auto ptr = m_model.lock()) {
         std::static_pointer_cast<ProjectItemModel>(ptr)->onItemUpdated(std::static_pointer_cast<ProjectClip>(shared_from_this()),
                                                                        {AbstractProjectItem::DataThumbnail});
     }
-    if (!inCache) {
-        // Title clips always use the same thumb as bin, refresh
-        updateTimelineClips({TimelineModel::ClipThumbRole});
-    }
-    if (m_clipType == ClipType::AV || m_clipType == ClipType::Video) {
+    const bool isVideo = m_clipType == ClipType::AV || m_clipType == ClipType::Video;
+    if (isVideo) {
         // Also update zone thumbs
         int zonesCount = childCount();
         if (zonesCount > 0) {
@@ -554,6 +561,10 @@ void ProjectClip::setThumbnail(const QImage &img, int in, int out, bool inCache)
                 }
             }
         }
+    }
+    if (!inCache || isVideo) {
+        // Title clips always use the same thumb as bin, refresh.
+        // (This used to fire twice for AV/Video clips not in cache.)
         updateTimelineClips({TimelineModel::ClipThumbRole});
     }
 }
@@ -615,8 +626,8 @@ bool ProjectClip::setProducer(std::shared_ptr<Mlt::Producer> producer, bool gene
         m_name = clipName();
     }
     QVector<int> updateRoles;
-    if (m_date != date) {
-        m_date = date;
+    if (m_date != ClipController::date) {
+        m_date = ClipController::date;
         updateRoles << AbstractProjectItem::DataDate;
     }
     updateDescription();
@@ -936,7 +947,7 @@ int ProjectClip::getStartTCFromProperties(int streamIndex)
         const QString sampleRateKey = QStringLiteral("meta.media.%1.codec.sample_rate").arg(sIndex);
         int64_t sample_rate = m_masterProducer->get_int64(sampleRateKey.toUtf8().constData());
 
-        if (audio_samples > 0) {
+        if (sample_rate > 0) {
             return (audio_samples * 1000) / sample_rate;
         }
     }
@@ -970,6 +981,12 @@ std::shared_ptr<Mlt::Producer> ProjectClip::getTimelineProducer(int trackId, int
 {
     if (!m_masterProducer) {
         return nullptr;
+    }
+    // warp_speed=0/non-finite can arrive from a crafted/legacy project XML
+    // (MLT itself treats timewarp:0 as 1x); dividing length/ttl by it below
+    // would be qRound(inf) UB. Sanitize to normal speed.
+    if (qFuzzyIsNull(speed) || !std::isfinite(speed)) {
+        speed = 1.0;
     }
     if (qFuzzyCompare(speed, 1.0) && !timeremapInfo.enableRemap) {
         // we are requesting a normal speed producer
@@ -1153,7 +1170,7 @@ std::shared_ptr<Mlt::Producer> ProjectClip::getTimelineProducer(int trackId, int
             }
             warpProducer.reset(new Mlt::Producer(pCore->getProjectProfile(), url.toUtf8().constData()));
             int original_length = originalProducer()->get_length();
-            int updated_length = qRound(original_length / std::abs(speed));
+            int updated_length = std::max(1, qRound(original_length / std::abs(speed)));
             warpProducer->set("length", updated_length);
             if (!original_resource.isEmpty()) {
                 // Don't lose original resource for placeholder clips
@@ -1707,6 +1724,11 @@ const QString ProjectClip::getFileHash()
 
 const QPair<QByteArray, qint64> ProjectClip::calculateHash(const QString &path)
 {
+    // Only regular files can be hashed: opening a FIFO/device here
+    // blocks forever (project open hangs on such a resource).
+    if (!QFileInfo(path).isFile()) {
+        return {QByteArray(), 0};
+    }
     QFile file(path);
     QByteArray fileHash;
     qint64 fSize = 0;
@@ -2386,7 +2408,11 @@ void ProjectClip::refreshBounds()
 
 void ProjectClip::deregisterTimelineClip(int clipId, bool audioClip, ClipModel::TimelineClipInfo info, const QUuid &uuid)
 {
-    if (m_hasAudio && audioClip) {
+    // Only pair the audio decrement with a clip that is still registered:
+    // a double deregister (see comment below) used to wrap m_AudioUsage
+    // to UINT_MAX, leaving AudioUsed stuck on forever.
+    const bool wasRegistered = m_registeredClipsByUuid.value(uuid).contains(clipId);
+    if (wasRegistered && m_hasAudio && audioClip && m_AudioUsage > 0) {
         m_AudioUsage--;
     }
     if (info.speed != 1. && m_timewarpProducers.count(clipId) > 0) {
@@ -2475,7 +2501,7 @@ void ProjectClip::purgeReferences(const QUuid &activeUuid, bool deleteClip)
         auto timeline = pCore->currentDoc()->getTimeline(activeUuid);
         while (!toDelete.isEmpty()) {
             int id = toDelete.takeFirst();
-            if (m_hasAudio) {
+            if (timeline && m_hasAudio && m_AudioUsage > 0) {
                 if (timeline->getClipState(id).first == PlaylistState::AudioOnly) {
                     m_AudioUsage--;
                 }
@@ -2799,12 +2825,18 @@ void ProjectClip::setThumbFrame(int frame)
 int ProjectClip::getThumbFromPercent(int percent, bool storeFrame)
 {
     // extract a maximum of 30 frames for bin preview
+    // Hover scrubbing calls this on every mouse-move event, usually with
+    // the same quantized frame: ignore repeats instead of re-decoding /
+    // re-rounding the thumbnail and emitting dataChanged + timeline
+    // updates each time. setThumbnail() invalidates m_lastPreviewThumbFrame,
+    // so a thumbnail replaced by a load task is shown again on next hover.
     if (percent < 0) {
         int framePos = getThumbFrame();
-        if (framePos > 0) {
+        if (framePos > 0 && framePos != m_lastPreviewThumbFrame) {
             QImage thumb = ThumbnailCache::get()->getThumbnail(hashForThumbs(), m_binId, framePos);
             if (!thumb.isNull()) {
                 setThumbnail(thumb, -1, -1);
+                m_lastPreviewThumbFrame = framePos;
             }
         }
         return framePos;
@@ -2813,9 +2845,18 @@ int ProjectClip::getThumbFromPercent(int percent, bool storeFrame)
     int steps = qCeil(qMax(pCore->getCurrentFps(), double(duration) / 30));
     int framePos = duration * percent / 100;
     framePos -= framePos % steps;
+    if (duration > 0 && framePos >= duration) {
+        framePos = duration - 1;
+    }
+    if (framePos == m_lastPreviewThumbFrame && !storeFrame) {
+        return framePos;
+    }
     QImage thumb = ThumbnailCache::get()->getThumbnail(hashForThumbs(), m_binId, framePos);
     if (!thumb.isNull()) {
-        setThumbnail(thumb, -1, -1);
+        if (framePos != m_lastPreviewThumbFrame) {
+            setThumbnail(thumb, -1, -1);
+            m_lastPreviewThumbFrame = framePos;
+        }
     } else {
         // Generate percent thumbs
         ObjectId oid(KdenliveObjectType::BinClip, m_binId.toInt(), QUuid());
@@ -3145,9 +3186,9 @@ bool ProjectClip::canBeDropped(const QUuid &) const
     return true;
 }
 
-const QList<QUuid> ProjectClip::registeredUuids() const
+const QMap<QUuid, QList<int>> &ProjectClip::registeredClipsByUuid() const
 {
-    return m_registeredClipsByUuid.keys();
+    return m_registeredClipsByUuid;
 }
 
 const QUuid ProjectClip::getSequenceUuid() const
@@ -3256,7 +3297,8 @@ bool ProjectClip::hasAlpha() const
     if (m_clipType == ClipType::Audio || m_clipType == ClipType::Color || m_clipType == ClipType::Timeline) {
         return false;
     }
-    if (m_clipType == ClipType::Text || m_clipType == ClipType::TextTemplate || m_clipType == ClipType::Image || m_clipType == ClipType::Animation) {
+    if (m_clipType == ClipType::Text || m_clipType == ClipType::TextTemplate || m_clipType == ClipType::Image || m_clipType == ClipType::SlideShow ||
+        m_clipType == ClipType::Animation) {
         return true;
     }
     if (m_clipType == ClipType::AV || m_clipType == ClipType::Video) {

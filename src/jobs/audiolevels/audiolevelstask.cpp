@@ -17,9 +17,11 @@
 #include <KMessageWidget>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QFileInfo>
 #include <QList>
 #include <QMutex>
 #include <QRgb>
+#include <QSaveFile>
 #include <QString>
 #include <QVariantList>
 #include <functional>
@@ -58,6 +60,9 @@ void AudioLevelsTask::storeLevels(const std::shared_ptr<ProjectClip> &binClip, c
 
 void AudioLevelsTask::storeMax(const std::shared_ptr<ProjectClip> &binClip, const int stream, const QVector<int16_t> &levels)
 {
+    if (levels.isEmpty()) {
+        return;
+    }
     const auto max = *std::max_element(levels.constBegin(), levels.constEnd());
 
     const auto producer = binClip->originalProducer();
@@ -71,10 +76,23 @@ QVector<int16_t> AudioLevelsTask::getLevelsFromCache(const QString &cachePath)
     qDebug() << "Loading audio levels from cache" << cachePath;
     QFile file(cachePath);
     QVector<int16_t> levels;
-    if (file.open(QIODevice::ReadOnly)) {
-        QDataStream in(&file);
-        in >> levels;
-        file.close();
+    if (!file.open(QIODevice::ReadOnly)) {
+        return levels;
+    }
+    QDataStream in(&file);
+    in >> levels;
+    file.close();
+    // Validate instead of trusting the file: a truncated or corrupt cache
+    // (crash or full disk during a previous save) must not be accepted as
+    // waveform data, and must not block re-saving either -- the caller
+    // treats an existing file as "already cached". Removing it here makes
+    // the caller regenerate and save fresh levels. The size cross-check
+    // catches files whose header parses but whose payload is short/long.
+    const qint64 expectedSize = 4 + qint64(levels.size()) * 2;
+    if (in.status() != QDataStream::Ok || levels.isEmpty() || QFileInfo(cachePath).size() != expectedSize) {
+        qWarning() << "Discarding corrupt audio levels cache:" << cachePath;
+        QFile::remove(cachePath);
+        return {};
     }
     return levels;
 }
@@ -82,13 +100,19 @@ QVector<int16_t> AudioLevelsTask::getLevelsFromCache(const QString &cachePath)
 void AudioLevelsTask::saveLevelsToCache(const QString &cachePath, const QVector<int16_t> &levels)
 {
     qDebug() << "Saving audio levels to cache" << cachePath;
-    QFile file(cachePath);
-    if (file.open(QIODevice::WriteOnly)) {
-        QDataStream out(&file);
-        out << levels;
-        file.close();
-    } else {
-        qWarning() << "Could not write to audiothumb file: " << cachePath;
+    // QSaveFile writes to a temporary file and renames on commit(), so a
+    // full disk or crash cannot truncate a previously good cache file into
+    // a corrupt one. The old QFile::WriteOnly truncated first and never
+    // checked whether the write actually succeeded.
+    QSaveFile file(cachePath);
+    if (!file.open(QIODevice::WriteOnly)) {
+        qWarning() << "Could not write to audiothumb file:" << cachePath << file.errorString();
+        return;
+    }
+    QDataStream out(&file);
+    out << levels;
+    if (out.status() != QDataStream::Ok || !file.commit()) {
+        qWarning() << "Could not write to audiothumb file:" << cachePath << file.errorString();
     }
 }
 
@@ -171,9 +195,11 @@ void AudioLevelsTask::run()
         QVector<int16_t> levels;
         bool skipSaving = cachePath.isEmpty();
         if (!m_isCanceled && !m_isForce && !cachePath.isEmpty() && QFile::exists(cachePath)) {
-            // load from cache
+            // Load from cache. getLevelsFromCache() deletes a corrupt
+            // file, in which case the regenerated levels must be saved
+            // again instead of being recomputed on every project open.
             levels = getLevelsFromCache(cachePath);
-            skipSaving = true;
+            skipSaving = !levels.isEmpty();
         }
 
         if (!m_isCanceled && levels.empty() && service == QStringLiteral("avformat")) {

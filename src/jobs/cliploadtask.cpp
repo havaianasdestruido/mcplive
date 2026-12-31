@@ -117,6 +117,23 @@ std::shared_ptr<Mlt::Producer> ClipLoadTask::loadResource(QString resource, cons
 
 std::shared_ptr<Mlt::Producer> ClipLoadTask::loadPlaylist(QString &resource)
 {
+    // A playlist clip pointing at the project file itself would make MLT's xml
+    // producer load the project inside itself, recursing without bound. Clip
+    // creation already refuses this (ClipCreator::getXmlFromUrl), but that check
+    // is bypassed when the reference arrives from disk: a hand-edited project, a
+    // Save As over the referenced file, or a symlink/hardlink to the project.
+    // Returning nullptr makes the caller mark the clip invalid instead of loading it.
+    const QString docPath = pCore->currentDoc()->url().toLocalFile();
+    if (!docPath.isEmpty()) {
+        const QString canonicalResource = QFileInfo(resource).canonicalFilePath();
+        const QString canonicalDoc = QFileInfo(docPath).canonicalFilePath();
+        const bool sameFile = (!canonicalResource.isEmpty() && canonicalResource == canonicalDoc) ||
+                              QDir::cleanPath(QFileInfo(resource).absoluteFilePath()) == QDir::cleanPath(QFileInfo(docPath).absoluteFilePath());
+        if (sameFile) {
+            qWarning() << "Refusing to load playlist clip that references the project itself:" << resource;
+            return nullptr;
+        }
+    }
     // since MLT 7.14.0, playlists with different fps can be used in a project without corrupting the profile
     return std::make_shared<Mlt::Producer>(pCore->getProjectProfile(), nullptr, resource.toUtf8().constData());
 }

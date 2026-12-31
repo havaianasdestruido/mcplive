@@ -128,3 +128,111 @@ void AbstractTask::setPreferredPriority(qint64 pid)
 AbstractTaskDone::~AbstractTaskDone() {
     pCore->taskManager.taskDone(m_cid, m_task);
 }
+
+void AbstractTask::appendJobLogTail(QString &log, const QString &chunk)
+{
+    constexpr int maxLogChars = 32768;
+    constexpr int keptLogChars = 16384;
+    log.append(chunk);
+    if (log.size() > maxLogChars) {
+        log.remove(0, log.size() - keptLogChars);
+    }
+}
+
+namespace {
+// Parse "HH:MM:SS.cc" (or a bare number of seconds) starting at @p pos
+// in @p text, stopping at the first character that is not part of the
+// timestamp. Returns seconds, or -1 when there is no digit at all.
+int parseTimestampSeconds(const QString &text, int pos)
+{
+    int hours = 0;
+    int minutes = 0;
+    int part = 0;
+    double current = 0;
+    double fractionDivisor = 10;
+    bool inFraction = false;
+    bool anyDigit = false;
+    while (pos < text.size() && text.at(pos) == QLatin1Char(' ')) {
+        ++pos;
+    }
+    for (int i = pos; i < text.size(); ++i) {
+        const QChar c = text.at(i);
+        if (c.isDigit()) {
+            anyDigit = true;
+            const int digit = c.unicode() - '0';
+            if (inFraction) {
+                current += digit / fractionDivisor;
+                fractionDivisor *= 10;
+            } else {
+                current = current * 10 + digit;
+            }
+        } else if (c == QLatin1Char(':') && part < 2 && !inFraction) {
+            if (part == 0) {
+                hours = int(current);
+            } else {
+                minutes = int(current);
+            }
+            ++part;
+            current = 0;
+        } else if (c == QLatin1Char('.') && !inFraction) {
+            inFraction = true;
+        } else {
+            break;
+        }
+    }
+    if (!anyDigit) {
+        return -1;
+    }
+    if (part < 2) {
+        // Bare seconds (or MM:SS, which FFmpeg does not emit here):
+        // keep the old behaviour of taking the leading number.
+        return part == 0 ? int(current) : hours * 60 + qRound(current);
+    }
+    return hours * 3600 + minutes * 60 + qRound(current);
+}
+} // namespace
+
+int AbstractTask::ffmpegProgressPercent(const QString &chunk, int &durationSeconds)
+{
+    if (durationSeconds == 0) {
+        const int at = chunk.indexOf(QLatin1String("Duration:"));
+        if (at >= 0) {
+            const int seconds = parseTimestampSeconds(chunk, at + 9);
+            if (seconds > 0) {
+                durationSeconds = seconds;
+            }
+        }
+        return -1;
+    }
+    if (durationSeconds < 0) {
+        return -1;
+    }
+    const int at = chunk.lastIndexOf(QLatin1String("time="));
+    if (at < 0) {
+        return -1;
+    }
+    const int progressSeconds = parseTimestampSeconds(chunk, at + 5);
+    if (progressSeconds <= 0) {
+        return -1;
+    }
+    return 100 * progressSeconds / durationSeconds;
+}
+
+int AbstractTask::mltProgressPercent(const QString &chunk)
+{
+    const int at = chunk.lastIndexOf(QLatin1String("percentage:"));
+    if (at < 0) {
+        return -1;
+    }
+    int pos = at + 11;
+    while (pos < chunk.size() && chunk.at(pos) == QLatin1Char(' ')) {
+        ++pos;
+    }
+    int value = 0;
+    bool anyDigit = false;
+    for (; pos < chunk.size() && chunk.at(pos).isDigit(); ++pos) {
+        anyDigit = true;
+        value = value * 10 + (chunk.at(pos).unicode() - '0');
+    }
+    return anyDigit ? value : -1;
+}

@@ -33,7 +33,7 @@ ProjectSubClip::ProjectSubClip(const QString &id, const std::shared_ptr<ProjectC
     m_duration = timecode;
     m_parentDuration = int(m_masterClip->frameDuration());
     m_parentClipId = m_masterClip->clipId();
-    m_date = parent->date.addSecs(in);
+    m_date = parent->ClipController::date.addSecs(in);
     QPixmap pix(64, 36);
     pix.fill(Qt::lightGray);
     m_thumbnail = QIcon(pix);
@@ -150,6 +150,7 @@ void ProjectSubClip::setThumbnail(const QImage &img)
     painter.fillRect(zoneRect, Qt::green);
     painter.end();
     m_thumbnail = QIcon(thumb);
+    m_lastPreviewThumbFrame = -2;
     if (auto ptr = m_model.lock())
         std::static_pointer_cast<ProjectItemModel>(ptr)->onItemUpdated(std::static_pointer_cast<ProjectSubClip>(shared_from_this()),
                                                                        {AbstractProjectItem::DataThumbnail});
@@ -191,18 +192,31 @@ bool ProjectSubClip::hasAudioAndVideo() const
 void ProjectSubClip::getThumbFromPercent(int percent)
 {
     // extract a maximum of 30 frames for bin preview
+    // Called on every hover mouse-move: ignore repeats of the frame
+    // already shown (setThumbnail() invalidates the cached frame).
     if (percent < 0) {
-        setThumbnail(ThumbnailCache::get()->getThumbnail(m_binId, m_inPoint));
+        if (m_lastPreviewThumbFrame != m_inPoint) {
+            QImage thumb = ThumbnailCache::get()->getThumbnail(m_binId, m_inPoint);
+            if (!thumb.isNull()) {
+                setThumbnail(thumb);
+                m_lastPreviewThumbFrame = m_inPoint;
+            }
+        }
         return;
     }
     int duration = m_outPoint - m_inPoint;
     int steps = qCeil(qMax(pCore->getCurrentFps(), double(duration) / 30));
     int framePos = duration * percent / 100;
     framePos -= framePos % steps;
-    if (ThumbnailCache::get()->hasThumbnail(m_parentClipId, m_inPoint + framePos)) {
-        setThumbnail(ThumbnailCache::get()->getThumbnail(m_parentClipId, m_inPoint + framePos));
-    } else {
-        // Generate percent thumbs
+    const int thumbPos = m_inPoint + framePos;
+    if (thumbPos == m_lastPreviewThumbFrame) {
+        return;
+    }
+    if (ThumbnailCache::get()->hasThumbnail(m_parentClipId, thumbPos)) {
+        setThumbnail(ThumbnailCache::get()->getThumbnail(m_parentClipId, thumbPos));
+        m_lastPreviewThumbFrame = thumbPos;
+    } else if (!pCore->taskManager.hasPendingJob(ObjectId(KdenliveObjectType::BinClip, m_parentClipId.toInt(), QUuid()), AbstractTask::CACHEJOB)) {
+        // Generate percent thumbs (once, not on every mouse-move)
         CacheTask::start(ObjectId(KdenliveObjectType::BinClip, m_parentClipId.toInt(), QUuid()), 30, m_inPoint, m_outPoint, this);
     }
 }

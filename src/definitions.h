@@ -213,21 +213,47 @@ namespace KeyframeType {
 Q_NAMESPACE
 QML_ELEMENT
 
+// Every MLT keyframe type must be representable here: convertToMltType() is an
+// identity cast, so a type missing from this enum is silently rewritten to
+// Linear when a project is loaded and saved again. The UI menus only offer
+// the subset named in KeyframeModel::initKeyframeTypes().
 enum KeyframeEnum {
     Linear = mlt_keyframe_linear,
     Discrete = mlt_keyframe_discrete,
     Curve = mlt_keyframe_smooth,
+    CurveLoose = mlt_keyframe_smooth_loose,
     CurveSmooth = mlt_keyframe_smooth_natural,
-    BounceIn = mlt_keyframe_bounce_in,
-    BounceOut = mlt_keyframe_bounce_out,
+    CurveTight = mlt_keyframe_smooth_tight,
+    SinusoidalIn = mlt_keyframe_sinusoidal_in,
+    SinusoidalOut = mlt_keyframe_sinusoidal_out,
+    SinusoidalInOut = mlt_keyframe_sinusoidal_in_out,
+    QuadraticIn = mlt_keyframe_quadratic_in,
+    QuadraticOut = mlt_keyframe_quadratic_out,
+    QuadraticInOut = mlt_keyframe_quadratic_in_out,
     CubicIn = mlt_keyframe_cubic_in,
     CubicOut = mlt_keyframe_cubic_out,
+    CubicInOut = mlt_keyframe_cubic_in_out,
+    QuarticIn = mlt_keyframe_quartic_in,
+    QuarticOut = mlt_keyframe_quartic_out,
+    QuarticInOut = mlt_keyframe_quartic_in_out,
+    QuinticIn = mlt_keyframe_quintic_in,
+    QuinticOut = mlt_keyframe_quintic_out,
+    QuinticInOut = mlt_keyframe_quintic_in_out,
     ExponentialIn = mlt_keyframe_exponential_in,
     ExponentialOut = mlt_keyframe_exponential_out,
+    ExponentialInOut = mlt_keyframe_exponential_in_out,
     CircularIn = mlt_keyframe_circular_in,
     CircularOut = mlt_keyframe_circular_out,
+    CircularInOut = mlt_keyframe_circular_in_out,
+    BackIn = mlt_keyframe_back_in,
+    BackOut = mlt_keyframe_back_out,
+    BackInOut = mlt_keyframe_back_in_out,
     ElasticIn = mlt_keyframe_elastic_in,
-    ElasticOut = mlt_keyframe_elastic_out
+    ElasticOut = mlt_keyframe_elastic_out,
+    ElasticInOut = mlt_keyframe_elastic_in_out,
+    BounceIn = mlt_keyframe_bounce_in,
+    BounceOut = mlt_keyframe_bounce_out,
+    BounceInOut = mlt_keyframe_bounce_in_out
 };
 Q_ENUM_NS(KeyframeEnum)
 } // namespace KeyframeType
@@ -488,9 +514,9 @@ private:
     GenTime m_endTime = GenTime();
     QString m_styleName;
     QString m_name;
-    int m_marginL;
-    int m_marginR;
-    int m_marginV;
+    int m_marginL = 0;
+    int m_marginR = 0;
+    int m_marginV = 0;
     QString m_effect;
     QString m_text;
 };
@@ -553,7 +579,14 @@ public:
     int marginV() const { return m_marginV; }
     int encoding() const { return m_encoding; }
 
-    void setFontName(QString fontName) { m_fontName = fontName; }
+    void setFontName(QString fontName)
+    {
+        // Keep the ASS style line parseable: no field/line separators.
+        fontName.remove(QLatin1Char(','));
+        fontName.remove(QLatin1Char('\n'));
+        fontName.remove(QLatin1Char('\r'));
+        m_fontName = fontName.trimmed().isEmpty() ? QStringLiteral("Arial") : fontName.trimmed();
+    }
     void setFontSize(double fontSize) { m_fontSize = fontSize; }
     void setPrimaryColour(QColor primaryColour) { m_primaryColour = primaryColour; }
     void setSecondaryColour(QColor secondaryColour) { m_secondaryColour = secondaryColour; }

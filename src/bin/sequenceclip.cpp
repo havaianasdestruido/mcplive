@@ -335,7 +335,9 @@ bool SequenceClip::canBeDropped(const QUuid &uuid) const
     } else {
         qDebug() << "..... ERROR CANNOT LOCK MODEL";
     }
-    return true;
+    // Fail closed: without the model we cannot prove this insert does not
+    // create a nesting cycle, so refuse it instead of allowing it blindly.
+    return false;
 }
 
 const QUuid SequenceClip::getSequenceUuid() const

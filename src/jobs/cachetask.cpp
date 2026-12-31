@@ -20,6 +20,7 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include <QImage>
 #include <QString>
 #include <QtMath>
+#include <climits>
 #include <set>
 
 CacheTask::CacheTask(const ObjectId &owner, std::set<int> frames, int thumbsCount, int in, int out, QObject *object)
@@ -67,11 +68,17 @@ void CacheTask::generateThumbnail(std::shared_ptr<ProjectClip> binClip)
         std::unique_ptr<Mlt::Producer> thumbProd(nullptr);
         if (m_frames.size() == 0) {
             int duration = m_out > 0 ? m_out - m_in : binClip->getFramePlaytime();
-            int steps = qCeil(qMax(pCore->getCurrentFps(), double(duration) / m_thumbsCount));
+            // m_thumbsCount==0 (frames overload with an empty set) made
+            // duration/0.0 = inf and qCeil(inf) UB; duration<=0 likewise.
+            if (m_thumbsCount <= 0 || duration <= 0) {
+                return;
+            }
+            const qint64 steps = qMax<qint64>(1, qCeil(qMax(pCore->getCurrentFps(), double(duration) / m_thumbsCount)));
+            const int lastPos = m_out > 0 ? m_in + duration : m_in + duration - 1;
             int pos = m_in;
-            for (int i = 1; i <= m_thumbsCount && pos <= m_in + duration; ++i) {
+            for (int i = 1; i <= m_thumbsCount && pos <= lastPos; ++i) {
                 m_frames.insert(pos);
-                pos = m_in + (steps * i);
+                pos = int(qMin<qint64>(m_in + steps * i, INT_MAX)); // steps*i overflow
             }
         }
         int size = int(m_frames.size());

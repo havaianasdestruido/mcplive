@@ -22,6 +22,9 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include <QTimer>
 #include <QUuid>
 
+#include <memory>
+#include <unordered_map>
+
 class BinPlaylist;
 class FileWatcher;
 class MarkerListModel;
@@ -114,6 +117,9 @@ public:
 
     /** @brief Convenience method to retrieve a pointer to an element given its index */
     std::shared_ptr<AbstractProjectItem> getBinItemByIndex(const QModelIndex &index) const;
+    /** @brief Data type served for a bin column (used by the sort proxy to
+     * read the sort value directly from the item instead of data()). */
+    int mapToColumn(int column) const;
 
     /** @brief Load the folders given the property containing them */
     bool loadFolders(Mlt::Properties &folders, std::unordered_map<QString, QString> &binIdCorresp);
@@ -332,8 +338,6 @@ private Q_SLOTS:
     void slotUpdateInvalidCount();
 
 private:
-    /** @brief Return reference to column specific data */
-    int mapToColumn(int column) const;
     /** @brief Return column number(s) responsible for a specific data type*/
     QList<int> mapDataToColumn(AbstractProjectItem::DataType type) const;
 
@@ -346,7 +350,18 @@ private:
     std::unordered_map<QString, std::shared_ptr<Mlt::Tractor>> m_extraPlaylists;
     std::shared_ptr<Mlt::Tractor> m_projectTractor;
     std::map<int, std::shared_ptr<ProjectClip>> m_allClipItems;
-    QList<int> m_allIds;
+    // Index of every registered non-root item by numeric bin id, maintained in
+    // registerItem/deregisterItem alongside m_allClipItems. Replaces the former
+    // QList<int> of ids (linear contains/removeAll) and the full m_allItems scan
+    // in getItemByBinId/getFolderByBinId, both O(N) per call on hot paths
+    // (addItem parent lookup, onItemUpdated, bulk import/delete).
+    std::unordered_map<int, std::weak_ptr<AbstractProjectItem>> m_itemsByBinId;
+    // Set if a duplicate bin id is ever registered (invariant violation the
+    // isIdFree asserts are meant to prevent). While false, a canonical-id
+    // miss in m_itemsByBinId proves the item does not exist, so
+    // getItemByBinId/getFolderByBinId skip their O(N) fallback scan over
+    // m_allItems -- the common case for unknown/deleted ids in a 20k bin.
+    bool m_hasDuplicateBinIds{false};
 
     int m_nextId;
     QIcon m_blankThumb;

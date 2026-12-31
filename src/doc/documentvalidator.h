@@ -57,4 +57,8 @@ private:
     void fixTitleProducerLocale(QDomElement &producer);
     void convertKeyframeEffect_093(const QDomElement &effect, const QStringList &params, QMap<int, double> &values, int offset);
     void convertSubtitles();
+    /** @brief Clamp forged/extreme in/out/length frame ranges before MLT sees them. */
+    void sanitizeFrameRanges();
+    /** @brief MCPLive (Fase 24b): warn when the project uses fork-only effects; false = user cancelled. */
+    bool checkMcpliveEffects(const QDomElement &mainPlaylist);
 };

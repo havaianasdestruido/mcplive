@@ -61,6 +61,7 @@ static void initFilterDb() {
             qsl("image/gif"),
             qsl("image/jpeg"),
             qsl("image/png"),
+            qsl("image/apng"),
             qsl("image/x-tga"),
             qsl("image/x-bmp"),
             qsl("image/tiff"),

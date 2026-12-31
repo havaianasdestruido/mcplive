@@ -84,6 +84,11 @@ private:
     std::unordered_map<int, std::vector<AbstractTask*> > m_taskList;
     mutable QReadWriteLock m_tasksListLock;
     bool m_blockUpdates;
+    // Last detailedProgress payload, to suppress unchanged emissions
+    int m_lastDetailedClip{-1};
+    QStringList m_lastDetailedNames;
+    QList<int> m_lastDetailedProgress;
+    QStringList m_lastDetailedUuids;
 
 Q_SIGNALS:
     void jobCount(int);

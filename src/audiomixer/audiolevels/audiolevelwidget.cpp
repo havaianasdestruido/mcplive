@@ -13,6 +13,9 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include <QPaintEvent>
 #include <QPainter>
 #include <QToolTip>
+#include <QVarLengthArray>
+
+#include <cmath>
 
 // Drawing constants moved to AudioLevelRenderer
 constexpr int MINIMUM_SECONDARY_AXIS_LENGTH = 3;   // minimum height/width for audio level channels
@@ -65,7 +68,7 @@ AudioLevelWidget::AudioLevelWidget(QWidget *parent, Qt::Orientation orientation,
 
     connect(pCore.get(), &Core::audioLevelsConfigChanged, this, [this]() {
         updateContextMenu();
-        update();
+        scheduleBackgroundRedraw();
     });
 }
 AudioLevelWidget::~AudioLevelWidget() = default;
@@ -75,8 +78,13 @@ void AudioLevelWidget::enterEvent(QEnterEvent *event)
     QWidget::enterEvent(event);
     m_displayToolTip = true;
     m_isHovered = true;
-    updateLayoutAndSizing();
-    drawBackground();
+    // Hover only changes the layout in HideIfSpaceIsLimited mode; in the other
+    // modes rebuilding the background pixmaps here was pure waste.
+    if (m_tickLabelsMode == AudioLevel::TickLabelsMode::HideIfSpaceIsLimited) {
+        m_layoutStateDirty = true;
+        updateLayoutAndSizing();
+        scheduleBackgroundRedraw();
+    }
     updateToolTip();
 }
 
@@ -85,23 +93,37 @@ void AudioLevelWidget::leaveEvent(QEvent *event)
     QWidget::leaveEvent(event);
     m_displayToolTip = false;
     m_isHovered = false;
-    updateLayoutAndSizing();
-    drawBackground();
+    m_lastToolTip.clear();
+    if (m_tickLabelsMode == AudioLevel::TickLabelsMode::HideIfSpaceIsLimited) {
+        m_layoutStateDirty = true;
+        updateLayoutAndSizing();
+        scheduleBackgroundRedraw();
+    }
 }
 
 void AudioLevelWidget::resizeEvent(QResizeEvent *event)
 {
     QWidget::resizeEvent(event);
     m_axisDimensionsNeedUpdate = true;
+    m_layoutStateDirty = true;
     updateLayoutAndSizing();
+    updateDisplayClipping();
+    updateAxisLengths();
     updatePrimaryAxisPositions();
-    drawBackground();
+    // Defer the pixmap raster to paintEvent: a window drag fires many resize
+    // events per painted frame.
+    scheduleBackgroundRedraw();
 }
 
 void AudioLevelWidget::changeEvent(QEvent *event)
 {
     if (event->type() == QEvent::EnabledChange || event->type() == QEvent::PaletteChange) {
-        drawBackground();
+        scheduleBackgroundRedraw();
+    } else if (event->type() == QEvent::FontChange) {
+        m_layoutStateDirty = true;
+        m_axisDimensionsNeedUpdate = true;
+        updateLayoutAndSizing();
+        scheduleBackgroundRedraw();
     }
     QWidget::changeEvent(event);
 }
@@ -111,18 +133,21 @@ void AudioLevelWidget::paintEvent(QPaintEvent * /*pe*/)
     if (!isVisible()) {
         return;
     }
+    if (m_backgroundDirty) {
+        drawBackground();
+    }
     QPainter p(this);
+    // The backing store already clips to the dirty region, so the pixmap blits
+    // only rasterize the part update() asked for (see levelsDirtyRect()).
     p.drawPixmap(0, 0, m_backgroundCache);
 
     if (m_valueDecibels.isEmpty()) {
         return;
     }
 
-    AudioLevelLayoutState layoutState(createLayoutConfig());
-
-    if (m_orientation == Qt::Horizontal && layoutState.isInHoverLabelMode()) {
+    if (m_orientation == Qt::Horizontal && layoutState().isInHoverLabelMode()) {
         // clip to prevent drawing over labels in hovering mode
-        QRect clipRect(0, 0, width(), height() - layoutState.getEffectiveBorderOffset());
+        QRect clipRect(0, 0, width(), height() - layoutState().getEffectiveBorderOffset());
         p.setClipRect(clipRect);
     }
 
@@ -137,10 +162,8 @@ void AudioLevelWidget::paintEvent(QPaintEvent * /*pe*/)
 
     // Draw cached channel borders on top
     p.drawPixmap(0, 0, m_bordersCache);
-
-    if (m_displayToolTip) {
-        updateToolTip();
-    }
+    // No tooltip work here: it is refreshed from setAudioValues() when the
+    // text actually changes, not rebuilt (with i18n lookups) on every paint.
 }
 
 void AudioLevelWidget::contextMenuEvent(QContextMenuEvent *event)
@@ -198,33 +221,28 @@ void AudioLevelWidget::setupContextMenu()
 
     connect(m_solidStyleAction, &QAction::triggered, this, [this]() {
         AudioLevelConfig::instance().setLevelStyle(AudioLevel::LevelStyle::Solid);
-        drawBackground();
-        update();
+        scheduleBackgroundRedraw();
     });
 
     connect(m_gradientStyleAction, &QAction::triggered, this, [this]() {
         AudioLevelConfig::instance().setLevelStyle(AudioLevel::LevelStyle::Gradient);
         AudioLevelConfig::instance().setDrawBlockLines(false);
-        drawBackground();
-        update();
+        scheduleBackgroundRedraw();
     });
 
     connect(m_blockLinesAction, &QAction::triggered, this, [this](bool checked) {
         AudioLevelConfig::instance().setDrawBlockLines(checked);
-        drawBackground();
-        update();
+        scheduleBackgroundRedraw();
     });
 
     connect(m_colorfulPeakAction, &QAction::triggered, this, [this]() {
         AudioLevelConfig::instance().setPeakIndicatorStyle(AudioLevel::PeakIndicatorStyle::Colorful);
-        drawBackground();
-        update();
+        scheduleBackgroundRedraw();
     });
 
     connect(m_monochromePeakAction, &QAction::triggered, this, [this]() {
         AudioLevelConfig::instance().setPeakIndicatorStyle(AudioLevel::PeakIndicatorStyle::Monochrome);
-        drawBackground();
-        update();
+        scheduleBackgroundRedraw();
     });
 }
 
@@ -241,7 +259,50 @@ void AudioLevelWidget::updateContextMenu()
 
 void AudioLevelWidget::refreshPixmap()
 {
-    drawBackground();
+    scheduleBackgroundRedraw();
+}
+
+void AudioLevelWidget::scheduleBackgroundRedraw()
+{
+    m_backgroundDirty = true;
+    update();
+}
+
+void AudioLevelWidget::updateDisplayClipping()
+{
+    if (m_showClippingIndicator) {
+        if (m_orientation == Qt::Horizontal) {
+            m_displayClipping = width() > 5 * SPACE_FOR_CLIPPING_INDICATOR;
+        } else {
+            m_displayClipping = height() > 5 * SPACE_FOR_CLIPPING_INDICATOR;
+        }
+    }
+}
+
+const AudioLevelLayoutState &AudioLevelWidget::layoutState() const
+{
+    if (m_layoutStateDirty || !m_layoutState.has_value()) {
+        m_layoutState.emplace(createLayoutConfig());
+        m_layoutStateDirty = false;
+    }
+    return *m_layoutState;
+}
+
+QRect AudioLevelWidget::levelsDirtyRect() const
+{
+    // Only the channel area (levels + peak + clipping) changes per frame; the
+    // dB label strip is static background. Fall back to the full widget when
+    // geometry is not settled yet or hover labels overlay the levels.
+    if (m_cachedSecondaryAxisLength <= 0 || m_cachedPrimaryAxisLength <= 0 || audioChannels <= 0 || layoutState().isInHoverLabelMode()) {
+        return rect();
+    }
+    if (m_orientation == Qt::Horizontal) {
+        const int channelsHeight = audioChannels * (m_cachedSecondaryAxisLength + 1) + 1;
+        const int levelsWidth = m_cachedPrimaryAxisLength + 2 + (m_displayClipping ? SPACE_FOR_CLIPPING_INDICATOR : 0);
+        return QRect(0, 0, qMin(levelsWidth, width()), qMin(channelsHeight, height()));
+    }
+    const int x = qBound(0, m_borderOffset, width());
+    return QRect(x, 0, width() - x, height());
 }
 
 void AudioLevelWidget::drawBackground()
@@ -253,16 +314,7 @@ void AudioLevelWidget::drawBackground()
     if (!newSize.isValid()) {
         return;
     }
-    if (m_showClippingIndicator) {
-        switch (m_orientation) {
-        case Qt::Horizontal:
-            m_displayClipping = newSize.width() > 5 * SPACE_FOR_CLIPPING_INDICATOR;
-            break;
-        default:
-            m_displayClipping = newSize.height() > 5 * SPACE_FOR_CLIPPING_INDICATOR;
-            break;
-        }
-    }
+    updateDisplayClipping();
 
     qreal scalingFactor = devicePixelRatioF();
     m_backgroundCache = QPixmap(newSize * scalingFactor);
@@ -287,18 +339,39 @@ void AudioLevelWidget::drawBackground()
         m_renderer->drawChannelBordersToPixmap(m_bordersCache, renderData);
     }
 
-    update();
+    m_backgroundDirty = false;
 }
 
 // cppcheck-suppress unusedFunction
 void AudioLevelWidget::setAudioValues(const QVector<double> &values)
 {
+    // Snapshot what is currently on screen so we can skip the repaint entirely
+    // when the new levels land on the same pixels (silence, paused playback,
+    // peak decay between pixel steps). Stack arrays: no allocation per frame.
+    QVarLengthArray<int, 8> oldValuePositions(m_valuePrimaryAxisPositions.size());
+    QVarLengthArray<int, 8> oldPeakPositions(m_peakPrimaryAxisPositions.size());
+    QVarLengthArray<double, 8> oldValues(m_valueDecibels.size());
+    QVarLengthArray<double, 8> oldPeaks(m_peakDecibels.size());
+    for (int i = 0; i < oldValuePositions.size(); i++) {
+        oldValuePositions[i] = m_valuePrimaryAxisPositions.at(i);
+    }
+    for (int i = 0; i < oldPeakPositions.size(); i++) {
+        oldPeakPositions[i] = m_peakPrimaryAxisPositions.at(i);
+    }
+    for (int i = 0; i < oldValues.size(); i++) {
+        oldValues[i] = m_valueDecibels.at(i);
+    }
+    for (int i = 0; i < oldPeaks.size(); i++) {
+        oldPeaks[i] = m_peakDecibels.at(i);
+    }
+
     // Clamp all incoming audio values to reasonable bounds that we can visualize
-    m_valueDecibels.clear();
-    m_valueDecibels.reserve(values.size());
-    for (double value : values) {
-        double clampedValue = qBound(MIN_DISPLAY_DB, value, CLIPPING_THRESHOLD_DB);
-        m_valueDecibels.append(clampedValue);
+    m_valueDecibels.resize(values.size());
+    for (int i = 0; i < values.size(); i++) {
+        // qBound(min, NaN, max) == max in Qt, so a NaN level used
+        // to pin the meter at clipping. Treat it as silence.
+        const double incoming = values.at(i);
+        m_valueDecibels[i] = std::isfinite(incoming) ? qBound(MIN_DISPLAY_DB, incoming, CLIPPING_THRESHOLD_DB) : MIN_DISPLAY_DB;
     }
 
     bool channelCountChanged = m_valueDecibels.size() != audioChannels;
@@ -307,6 +380,7 @@ void AudioLevelWidget::setAudioValues(const QVector<double> &values)
     if (channelCountChanged) {
         audioChannels = m_valueDecibels.size();
         m_axisDimensionsNeedUpdate = true;
+        m_layoutStateDirty = true;
         updateLayoutAndSizing();
     }
 
@@ -325,7 +399,9 @@ void AudioLevelWidget::setAudioValues(const QVector<double> &values)
     }
 
     if (peaksInitialized || channelCountChanged) {
-        drawBackground();
+        updateDisplayClipping();
+        updateAxisLengths();
+        scheduleBackgroundRedraw();
     } else {
         // Peak decay logic: peaks slowly decay over time to make the peak naturally fade out
         // Each time new values arrive, existing peaks decay by 0.2 dB
@@ -343,12 +419,38 @@ void AudioLevelWidget::setAudioValues(const QVector<double> &values)
         }
     }
 
+    bool clippingChanged = false;
     if (m_displayClipping) {
-        updateClippingStates();
+        clippingChanged = updateClippingStates();
     }
 
     updatePrimaryAxisPositions();
-    update();
+
+    if (m_displayToolTip) {
+        updateToolTip();
+    }
+
+    // A repaint is only needed if a drawn pixel can differ: value/peak pixel
+    // position, color segment bucket (crossing a threshold can add a 1px
+    // segment at the same position), or a clipping indicator flip.
+    bool changed = peaksInitialized || channelCountChanged || clippingChanged || oldValuePositions.size() != m_valuePrimaryAxisPositions.size() ||
+                   oldPeakPositions.size() != m_peakPrimaryAxisPositions.size() || oldValues.size() != m_valueDecibels.size() ||
+                   oldPeaks.size() != m_peakDecibels.size();
+    if (!changed) {
+        auto bucket = [](double db) {
+            if (db > AudioLevelStyleProvider::LevelColors::yellowThreshold) {
+                return 2;
+            }
+            return db >= AudioLevelStyleProvider::LevelColors::greenThreshold ? 1 : 0;
+        };
+        for (int i = 0; i < m_valueDecibels.size() && !changed; i++) {
+            changed = m_valuePrimaryAxisPositions.at(i) != oldValuePositions.at(i) || m_peakPrimaryAxisPositions.at(i) != oldPeakPositions.at(i) ||
+                      bucket(m_valueDecibels.at(i)) != bucket(oldValues.at(i)) || bucket(m_peakDecibels.at(i)) != bucket(oldPeaks.at(i));
+        }
+    }
+    if (changed) {
+        update(levelsDirtyRect());
+    }
 }
 
 void AudioLevelWidget::reset()
@@ -358,13 +460,14 @@ void AudioLevelWidget::reset()
         m_valueDecibels[i] = MIN_DISPLAY_DB;
     }
 
-    // Reset clipping indicators
+    // Reset clipping indicators (states may not be sized yet)
     if (m_showClippingIndicator) {
-        for (int i = 0; i < audioChannels; i++) {
+        for (int i = 0; i < m_clippingStates.size(); i++) {
             m_clippingStates[i] = false;
             m_clippingFrameCounters[i] = 0;
         }
     }
+    m_lastToolTip.clear();
 
     // Reset peaks
     for (int i = 0; i < m_peakDecibels.size(); i++) {
@@ -375,10 +478,10 @@ void AudioLevelWidget::reset()
     update();
 }
 
-void AudioLevelWidget::updateClippingStates()
+bool AudioLevelWidget::updateClippingStates()
 {
     if (!m_showClippingIndicator || !m_displayClipping || m_clippingStates.size() != audioChannels) {
-        return;
+        return false;
     }
 
     // Calculate frame count for 4-second decay based on current project frame rate
@@ -387,11 +490,13 @@ void AudioLevelWidget::updateClippingStates()
 
     // Clipping decay logic: clipping indicators persist for a fixed time period
     // to make brief clipping events visible even if they occur between updates
+    bool changed = false;
     for (int i = 0; i < audioChannels; i++) {
         bool isClipping = m_valueDecibels.at(i) >= CLIPPING_THRESHOLD_DB;
 
         if (isClipping) {
             // Start or restart the frame counter when clipping is detected
+            changed = changed || !m_clippingStates[i];
             m_clippingStates[i] = true;
             m_clippingFrameCounters[i] = 0; // Reset frame counter
         } else if (m_clippingStates[i]) {
@@ -399,9 +504,11 @@ void AudioLevelWidget::updateClippingStates()
             m_clippingFrameCounters[i]++;
             if (m_clippingFrameCounters[i] >= clippingDecayFrames) {
                 m_clippingStates[i] = false;
+                changed = true;
             }
         }
     }
+    return changed;
 }
 
 void AudioLevelWidget::updateToolTip()
@@ -435,6 +542,10 @@ void AudioLevelWidget::updateToolTip()
             tip.append(QStringLiteral("\n"));
         }
     }
+    if (tip == m_lastToolTip) {
+        return;
+    }
+    m_lastToolTip = tip;
     QToolTip::showText(QCursor::pos(), tip, this);
 }
 
@@ -453,7 +564,9 @@ void AudioLevelWidget::setOrientation(Qt::Orientation orientation)
             m_borderOffset = 0;
         }
         m_axisDimensionsNeedUpdate = true;
-        drawBackground();
+        m_layoutStateDirty = true;
+        updateDisplayClipping();
+        scheduleBackgroundRedraw();
     }
 }
 
@@ -476,7 +589,7 @@ void AudioLevelWidget::updatePrimaryAxisPositions()
         }
 
         // Hide peak position if below display threshold
-        if (m_peakDecibels.size() <= channels) {
+        if (m_peakDecibels.size() < channels) {
             continue;
         }
         if (m_peakDecibels.at(i) <= MIN_DISPLAY_DB) {
@@ -500,16 +613,15 @@ QSize AudioLevelWidget::sizeHint() const
 
 void AudioLevelWidget::updateLayoutAndSizing()
 {
-    // Create layout state to calculate offsets
-    AudioLevelLayoutState layoutState(createLayoutConfig());
+    const AudioLevelLayoutState &layout = layoutState();
 
-    int borderOffset = layoutState.getBorderOffset();
-    int borderOffsetWithLabels = layoutState.getBorderOffsetWithLabels();
+    int borderOffset = layout.getBorderOffset();
+    int borderOffsetWithLabels = layout.getBorderOffsetWithLabels();
 
     m_axisDimensionsNeedUpdate = m_axisDimensionsNeedUpdate || m_borderOffset != borderOffset;
     m_borderOffset = borderOffset;
     m_borderOffsetWithLabels = borderOffsetWithLabels;
-    m_drawLabels = layoutState.shouldDrawLabels();
+    m_drawLabels = layout.shouldDrawLabels();
 
     if (m_orientation == Qt::Horizontal) {
         setSizePolicy(QSizePolicy::Expanding, QSizePolicy::MinimumExpanding);
@@ -537,7 +649,8 @@ void AudioLevelWidget::updateLayoutAndSizing()
 
 void AudioLevelWidget::updateAxisLengths()
 {
-    if (!m_axisDimensionsNeedUpdate) {
+    if (!m_axisDimensionsNeedUpdate || width() <= 0 || height() <= 0) {
+        // Keep the flag set until the widget has a real size (first layout).
         return;
     }
 
@@ -555,9 +668,7 @@ void AudioLevelWidget::updateAxisLengths()
 
     m_cachedPrimaryAxisLength = AudioLevelRenderer::calculatePrimaryAxisLength(availableSize, m_orientation, AudioLevelConfig::instance().drawBlockLines());
 
-    // Use layout state to calculate secondary axis length
-    AudioLevelLayoutState layoutState(createLayoutConfig());
-    m_cachedSecondaryAxisLength = layoutState.calculateSecondaryAxisLength();
+    m_cachedSecondaryAxisLength = layoutState().calculateSecondaryAxisLength();
     m_axisDimensionsNeedUpdate = false;
 }
 
@@ -575,22 +686,15 @@ AudioLevelLayoutState::Config AudioLevelWidget::createLayoutConfig() const
 
 AudioLevelRenderer::RenderData AudioLevelWidget::createRenderData() const
 {
-    AudioLevelRenderer::RenderData renderData(createLayoutConfig());
-    renderData.valueDecibels = m_valueDecibels;
-    renderData.peakDecibels = m_peakDecibels;
-    renderData.valuePrimaryAxisPositions = m_valuePrimaryAxisPositions;
-    renderData.peakPrimaryAxisPositions = m_peakPrimaryAxisPositions;
+    AudioLevelRenderer::RenderData renderData(layoutState(), m_valueDecibels, m_peakDecibels, m_valuePrimaryAxisPositions, m_peakPrimaryAxisPositions,
+                                              m_clippingStates, palette(), font(), fontMetrics());
     renderData.audioChannels = audioChannels;
     renderData.orientation = m_orientation;
     renderData.maxDb = m_maxDb;
     renderData.isEnabled = isEnabled();
-    renderData.palette = palette();
-    renderData.font = font();
-    renderData.fontMetrics = fontMetrics();
     renderData.primaryAxisLength = m_cachedPrimaryAxisLength;
     renderData.secondaryAxisLength = m_cachedSecondaryAxisLength;
     renderData.showClippingIndicator = m_showClippingIndicator;
-    renderData.clippingStates = m_clippingStates;
 
     return renderData;
 }

@@ -5,6 +5,7 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 */
 
 #include "kdenlivesettingsdialog.h"
+#include "artcraft/artcraftgui.h"
 #include "core.h"
 #include "dialogs/customcamcorderdialog.h"
 #include "dialogs/wizard.h"
@@ -39,16 +40,20 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include <QAction>
 #include <QAudioDevice>
 #include <QButtonGroup>
+#include <QDateTime>
 #include <QDir>
+#include <QGridLayout>
 #include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QInputDialog>
+#include <QLabel>
 #include <QMediaDevices>
 #include <QRegularExpression>
 #include <QScreen>
 #include <QSize>
 #include <QThread>
 #include <QTimer>
+#include <QVBoxLayout>
 #include <QtConcurrent/QtConcurrentRun>
 
 #include <fcntl.h>
@@ -85,9 +90,15 @@ KdenliveSettingsDialog::KdenliveSettingsDialog(QMap<QString, QString> mappable_a
 
     initColorsPage();
 
-    m_pluginsPage = new PluginsSettings(this);
-    connect(m_pluginsPage, &PluginsSettings::openBrowserUrl, this, &KdenliveSettingsDialog::openBrowserUrl);
-    m_pageSpeech = addPage(m_pluginsPage, i18n("Plugins"), QStringLiteral("plugins"));
+    m_pluginsPlaceholder = new QWidget;
+    auto *pluginsLayout = new QVBoxLayout(m_pluginsPlaceholder);
+    pluginsLayout->setContentsMargins(0, 0, 0, 0);
+    m_pageSpeech = addPage(m_pluginsPlaceholder, i18n("Plugins"), QStringLiteral("plugins"));
+    connect(this, &KPageDialog::currentPageChanged, this, [this](KPageWidgetItem *current, KPageWidgetItem *) {
+        if (current == m_pageSpeech) {
+            ensurePluginsPage();
+        }
+    });
 
     QWidget *p7 = new QWidget;
     m_configSdl.setupUi(p7);
@@ -170,6 +181,36 @@ bool KdenliveSettingsDialog::initAudioRecDevice()
         updateButtons();
     });
     return true;
+}
+
+void KdenliveSettingsDialog::ensurePluginsPage()
+{
+    if (m_pluginsPage) {
+        return;
+    }
+    m_pluginsPage = new PluginsSettings(m_pluginsPlaceholder);
+    m_pluginsPlaceholder->layout()->addWidget(m_pluginsPage);
+    connect(m_pluginsPage, &PluginsSettings::openBrowserUrl, this, &KdenliveSettingsDialog::openBrowserUrl);
+    // The kcfg_* checkboxes on this page were registered with the config
+    // manager when the page was added; widgets created afterwards are not,
+    // so initialize them from settings here. Their values are written back
+    // in updateSettings() (Apply semantics preserved). The two
+    // *_system_python checkboxes already write through their own toggled
+    // handlers in PluginsSettings; they only need the initial state.
+    const auto initCheck = [](QCheckBox *box, bool value) {
+        QSignalBlocker bk(box);
+        box->setChecked(value);
+    };
+    initCheck(m_pluginsPage->kcfg_whisperDisableFP16, KdenliveSettings::whisperDisableFP16());
+    initCheck(m_pluginsPage->kcfg_whisperTranslate, KdenliveSettings::whisperTranslate());
+    initCheck(m_pluginsPage->kcfg_sam_offload_video, KdenliveSettings::sam_offload_video());
+    initCheck(m_pluginsPage->kcfg_speech_system_python, KdenliveSettings::speech_system_python());
+    initCheck(m_pluginsPage->kcfg_sam_system_python, KdenliveSettings::sam_system_python());
+    // Not manager-tracked either: enable Apply when they change.
+    for (QCheckBox *box : {m_pluginsPage->kcfg_whisperDisableFP16, m_pluginsPage->kcfg_whisperTranslate, m_pluginsPage->kcfg_sam_offload_video,
+                           m_pluginsPage->kcfg_speech_system_python, m_pluginsPage->kcfg_sam_system_python}) {
+        connect(box, &QCheckBox::toggled, this, &KdenliveSettingsDialog::slotDialogModified);
+    }
 }
 
 void KdenliveSettingsDialog::initMiscPage()
@@ -457,6 +498,17 @@ void KdenliveSettingsDialog::initEnviromentPage()
     connect(m_configEnv.kp_audio, &QAbstractButton::clicked, this, &KdenliveSettingsDialog::slotEditAudioApplication);
     connect(m_configEnv.kp_anim, &QAbstractButton::clicked, this, &KdenliveSettingsDialog::slotEditGlaxnimateApplication);
     connect(m_configEnv.kp_video, &QAbstractButton::clicked, this, &KdenliveSettingsDialog::slotEditVideoApplication);
+
+    // ArtCraft suite discovery (A18): read-only status next to the other
+    // external applications. No path setting is invented here; lookup
+    // stays $ART_CRAFT_CLI/PATH in artcraftdiscovery.h, and a missing app
+    // reads "not installed" instead of pretending to be configured.
+    auto *artCraftLabel = new QLabel(i18n("ArtCraft suite: %1", artCraftInstallSummary().join(QStringLiteral(" · "))), p2);
+    artCraftLabel->setWordWrap(true);
+    artCraftLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    if (auto *grid = qobject_cast<QGridLayout *>(p2->layout())) {
+        grid->addWidget(artCraftLabel, grid->rowCount(), 0);
+    }
 
     m_pageEnv = addPage(p2, i18n("Environment"), QStringLiteral("application-x-executable-script"));
 #if defined Q_OS_MAC
@@ -865,6 +917,24 @@ void KdenliveSettingsDialog::slotEnableVideoFolder(int ix)
     m_configEnv.videofolderurl->setEnabled(ix == KdenliveDoc::SaveToCustomFolder);
 }
 
+namespace {
+// ALSA playback devices from `aplay -l` (or /proc/asound/pcm). The dialog
+// is deleted on close, so without this cache every settings opening paid
+// a blocking subprocess (execute(5000)) just to refill the Playback page
+// combo. Cached for 60s so a newly plugged USB device still appears on a
+// later opening without restarting.
+QList<QPair<QString, QString>> &alsaDeviceCache()
+{
+    static QList<QPair<QString, QString>> cache;
+    return cache;
+}
+qint64 &alsaDeviceCacheTime()
+{
+    static qint64 time = 0;
+    return time;
+}
+} // namespace
+
 void KdenliveSettingsDialog::initDevices()
 {
     // Fill audio drivers
@@ -894,13 +964,21 @@ void KdenliveSettingsDialog::initDevices()
 
     // Fill the list of audio playback / recording devices
     m_configSdl.kcfg_audio_device->addItem(i18n("Default"), QString());
-    if (!QStandardPaths::findExecutable(QStringLiteral("aplay")).isEmpty()) {
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    if (alsaDeviceCacheTime() != 0 && now - alsaDeviceCacheTime() < 60000) {
+        for (const auto &device : std::as_const(alsaDeviceCache())) {
+            m_configSdl.kcfg_audio_device->addItem(device.first, device.second);
+        }
+    } else if (!QStandardPaths::findExecutable(QStringLiteral("aplay")).isEmpty()) {
+        alsaDeviceCache().clear();
+        alsaDeviceCacheTime() = now;
         m_readProcess.setOutputChannelMode(KProcess::OnlyStdoutChannel);
         m_readProcess.setProgram(QStringLiteral("aplay"), QStringList() << QStringLiteral("-l"));
         connect(&m_readProcess, &KProcess::readyReadStandardOutput, this, &KdenliveSettingsDialog::slotReadAudioDevices);
         m_readProcess.execute(5000);
     } else {
         // If aplay is not installed on the system, parse the /proc/asound/pcm file
+        alsaDeviceCache().clear();
         QFile file(QStringLiteral("/proc/asound/pcm"));
         if (file.open(QIODevice::ReadOnly | QIODevice::Text)) {
             QTextStream stream(&file);
@@ -909,9 +987,12 @@ void KdenliveSettingsDialog::initDevices()
             while (!line.isNull()) {
                 if (line.contains(QStringLiteral("playback"))) {
                     deviceId = line.section(QLatin1Char(':'), 0, 0);
-                    m_configSdl.kcfg_audio_device->addItem(line.section(QLatin1Char(':'), 1, 1), QStringLiteral("plughw:%1,%2")
-                                                                                                     .arg(deviceId.section(QLatin1Char('-'), 0, 0).toInt())
-                                                                                                     .arg(deviceId.section(QLatin1Char('-'), 1, 1).toInt()));
+                    const QString deviceName = line.section(QLatin1Char(':'), 1, 1);
+                    const QString deviceData = QStringLiteral("plughw:%1,%2")
+                                                   .arg(deviceId.section(QLatin1Char('-'), 0, 0).toInt())
+                                                   .arg(deviceId.section(QLatin1Char('-'), 1, 1).toInt());
+                    m_configSdl.kcfg_audio_device->addItem(deviceName, deviceData);
+                    alsaDeviceCache().append({deviceName, deviceData});
                 }
                 line = stream.readLine();
             }
@@ -919,6 +1000,7 @@ void KdenliveSettingsDialog::initDevices()
         } else {
             qCDebug(KDENLIVE_LOG) << " / / / /CANNOT READ PCM";
         }
+        alsaDeviceCacheTime() = now;
     }
 
     if (!KdenliveSettings::audiodevicename().isEmpty()) {
@@ -994,7 +1076,10 @@ void KdenliveSettingsDialog::slotReadAudioDevices()
         if (!devicestr.startsWith(QLatin1Char(' ')) && devicestr.count(QLatin1Char(':')) > 1) {
             QString card = devicestr.section(QLatin1Char(':'), 0, 0).section(QLatin1Char(' '), -1);
             QString device = devicestr.section(QLatin1Char(':'), 1, 1).section(QLatin1Char(' '), -1);
-            m_configSdl.kcfg_audio_device->addItem(devicestr.section(QLatin1Char(':'), -1).simplified(), QStringLiteral("plughw:%1,%2").arg(card, device));
+            const QString deviceName = devicestr.section(QLatin1Char(':'), -1).simplified();
+            const QString deviceData = QStringLiteral("plughw:%1,%2").arg(card, device);
+            m_configSdl.kcfg_audio_device->addItem(deviceName, deviceData);
+            alsaDeviceCache().append({deviceName, deviceData});
         }
     }
 }
@@ -1035,6 +1120,7 @@ void KdenliveSettingsDialog::showPage(Kdenlive::ConfigPage page, int option)
         setCurrentPage(m_pageColors);
         break;
     case Kdenlive::PageSpeech: {
+        ensurePluginsPage();
         if (option == 0) {
             m_pluginsPage->checkSpeechDependencies();
         }
@@ -1043,6 +1129,7 @@ void KdenliveSettingsDialog::showPage(Kdenlive::ConfigPage page, int option)
         break;
     }
     case Kdenlive::PageMask: {
+        ensurePluginsPage();
         setCurrentPage(m_pageSpeech);
         m_pluginsPage->setActiveTab(1);
         break;
@@ -1597,7 +1684,14 @@ void KdenliveSettingsDialog::updateSettings()
         KdenliveSettings::setScrollvertically(m_configTimeline.kcfg_scrollvertically->isChecked());
     }
 
-    m_pluginsPage->applySettings();
+    if (m_pluginsPage) {
+        // See ensurePluginsPage(): these kcfg_* checkboxes are not managed
+        // by KConfigDialogManager (page built after addPage()).
+        KdenliveSettings::setWhisperDisableFP16(m_pluginsPage->kcfg_whisperDisableFP16->isChecked());
+        KdenliveSettings::setWhisperTranslate(m_pluginsPage->kcfg_whisperTranslate->isChecked());
+        KdenliveSettings::setSam_offload_video(m_pluginsPage->kcfg_sam_offload_video->isChecked());
+        m_pluginsPage->applySettings();
+    }
 
     // Mimes
     if (m_configEnv.kcfg_addedExtensions->text() != KdenliveSettings::addedExtensions()) {

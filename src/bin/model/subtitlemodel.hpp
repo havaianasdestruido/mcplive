@@ -15,6 +15,7 @@
 #include <memory>
 #include <mlt++/MltFilter.h>
 #include <unordered_set>
+#include <vector>
 
 class DocUndoStack;
 class SnapInterface;
@@ -69,6 +70,24 @@ public:
 
     /** @brief Returns all subtitles in the model as a list of layer, start position and SubtitleEvent */
     const QList<std::pair<std::pair<int, GenTime>, SubtitleEvent>> getAllSubtitles() const;
+
+    /** @brief The subtitle map itself, ordered by (layer, start). Read-only
+     *  iteration for exporters: getAllSubtitles() copies every event into a
+     *  QList that callers then re-sort into this same order. */
+    const std::map<std::pair<int, GenTime>, SubtitleEvent> &subtitleList() const { return m_subtitleList; }
+
+    /** One cue of a paginated listing, in (layer, start) order. The event
+     *  pointer borrows from the model; valid until the next mutation. */
+    struct SubtitleRef {
+        int id;
+        int layer;
+        GenTime start;
+        const SubtitleEvent *event;
+    };
+    /** @brief Cues [offset, offset+limit) in (layer, start) order. Walks the
+     *  ordered map and resolves ids only for the returned window, instead
+     *  of hashing/sorting every cue to serve one page. */
+    std::vector<SubtitleRef> subtitleWindow(int offset, int limit) const;
 
     /** @brief Get subtitle event at position */
     SubtitleEvent getSubtitle(int layer, GenTime startPos) const;
@@ -241,6 +260,8 @@ public:
     void setSubtitleStyle(const QString &name, const SubtitleStyle &style, bool global = false);
     /** @brief Delete a subtitle style */
     void deleteSubtitleStyle(const QString &name, bool global = false);
+    /** @brief Rename/replace a subtitle style, updating cues and layer defaults */
+    void renameSubtitleStyle(const QString &oldName, const QString &newName, const SubtitleStyle &style, bool global = false);
     /** @brief Get true if a subtitle is dialogue */
     bool getIsDialogue(int id) const;
     /** @brief Set a subtitle as dialogue */
@@ -289,6 +310,9 @@ public Q_SLOTS:
 
     /** @brief Import model to a temporary subtitle file to which the Subtitle effect is applied*/
     void jsontoSubtitle(const QJsonArray &data);
+    /** @brief Write the pending subtitle file now (modelChanged flushes are coalesced).
+        Call before reading the subtitle file from disk (save/export/switch). */
+    void flushSubtitleFile();
     /** @brief Update a subtitle text*/
     bool setText(int id, const QString &text);
 
@@ -303,6 +327,18 @@ private:
     QMap<std::pair<int, QString>, QString> m_subtitlesList;
     /** @brief A list of subtitles as: item id, layer, start time */
     std::map<int, std::pair<int, GenTime>> m_allSubtitles;
+    /** @brief Ids in m_allSubtitles order (ascending), kept in sync by register/deregisterSubtitle.
+        Makes row<->id O(1)/O(log N) instead of O(N) std::advance/distance per data() role call. */
+    std::vector<int> m_sortedIds;
+    /** @brief Reverse index (layer,start) -> id, kept in sync wherever m_allSubtitles values change.
+        Makes getIdForStartPos O(log N) instead of an O(N) find_if scan. */
+    std::map<std::pair<int, GenTime>, int> m_idByStart;
+    /** @brief True while a coalesced modelChanged -> subtitle-file flush is queued. */
+    bool m_flushPending{false};
+    /** @brief >0 while importSubtitle() is adding cues in bulk: per-cue
+     *  duration/invalidate/refresh work is deferred to one pass at the end
+     *  of the import instead of running (twice) for every cue. */
+    int m_bulkImportDepth{0};
     /** @brief The max layer in the subtitle model */
     int m_maxLayer{0};
     /** @brief Default styles for subtitle layers */
@@ -338,6 +374,8 @@ protected:
     /** @brief Connect changes in model with signal */
     void setup();
     void registerSubtitle(int id, std::pair<int, GenTime> startpos, bool temporary = false);
+    /** @brief Queue one coalesced subtitle-file write for the next event-loop turn. */
+    void scheduleSubtitleFlush();
     void deregisterSubtitle(int id, bool temporary = false);
     /** @brief Returns the index for a subtitle's id (it's position in the list
      */

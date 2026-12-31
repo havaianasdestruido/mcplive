@@ -12,16 +12,27 @@
 
 EffectFilter::EffectFilter(QObject *parent)
     : AssetFilter(parent)
+    , m_tenBitFilterActive(KdenliveSettings::effectsFilter() && KdenliveSettings::tenbitpipeline())
 {
-    m_type_enabled = false;
+}
+
+void EffectFilter::refreshTenBitFilter()
+{
+    m_tenBitFilterActive = KdenliveSettings::effectsFilter() && KdenliveSettings::tenbitpipeline();
+    // Filter only: invalidate() also throws away the sort order and
+    // pays a full locale-collation re-sort for a visibility toggle.
+    invalidateFilter();
 }
 
 void EffectFilter::setFilterType(bool enabled, AssetListType::AssetType type)
 {
+    if (enabled == m_type_enabled && type == m_type_value && m_deprecatedResolved) {
+        return;
+    }
     beginFilterChange();
     m_type_enabled = enabled;
     m_type_value = type;
-    if (!m_deprecatedCategory.isValid()) {
+    if (!m_deprecatedResolved) {
         getDeprecatedCategory();
     }
     endFilterChange(QSortFilterProxyModel::Direction::Rows);
@@ -29,15 +40,13 @@ void EffectFilter::setFilterType(bool enabled, AssetListType::AssetType type)
 
 bool EffectFilter::lessThan(const QModelIndex &left, const QModelIndex &right) const
 {
-    QString leftData = sourceModel()->data(left).toString();
-    QString rightData = sourceModel()->data(right).toString();
-
+    // Deprecated category last; check before fetching any strings.
     if (left == m_deprecatedCategory) {
         return false;
     } else if (right == m_deprecatedCategory) {
         return true;
     }
-    return QString::localeAwareCompare(leftData, rightData) < 0;
+    return AssetFilter::lessThan(left, right);
 }
 
 void EffectFilter::reloadFilterOnFavorite()
@@ -80,29 +89,31 @@ bool EffectFilter::filterType(const std::shared_ptr<TreeItem> &item) const
 
 bool EffectFilter::applyAll(std::shared_ptr<TreeItem> item) const
 {
-    if (KdenliveSettings::effectsFilter() && KdenliveSettings::tenbitpipeline() &&
+    // Cheapest checks first; this runs for every effect on every keystroke
+    // (twice, via the category recursion in AssetFilter). Semantics are
+    // unchanged, including the Preferred search path skipping filterType().
+    const bool searching = !m_name_value.isEmpty();
+    if (!(searching && m_type_value == AssetListType::AssetType::Preferred) && !filterType(item)) {
+        return false;
+    }
+    if (m_tenBitFilterActive &&
         item->dataColumn(AssetTreeModel::IdCol).toString() != QLatin1String("root")) {
         if (!item->dataColumn(AssetTreeModel::TenBitCol).toBool()) {
             return false;
         }
     }
-    if (!m_name_value.isEmpty()) {
-        if (m_type_value == AssetListType::AssetType::Preferred) {
-            return filterName(item);
-        }
-        return filterType(item) && filterName(item);
-    } else {
-        return filterType(item);
-    }
+    return !searching || filterName(item);
 }
 
 void EffectFilter::getDeprecatedCategory()
 {
+    m_deprecatedResolved = true;
+    const QString deprecatedName = i18n("Deprecated");
     auto *model = static_cast<AbstractTreeModel *>(sourceModel());
     for (int i = 0; i < sourceModel()->rowCount(); i++) {
         QModelIndex row = sourceModel()->index(i, 0, QModelIndex());
         std::shared_ptr<TreeItem> item = model->getItemById(int(row.internalId()));
-        if (item->dataColumn(AssetTreeModel::NameCol).toString() == i18n("Deprecated")) {
+        if (item->dataColumn(AssetTreeModel::NameCol).toString() == deprecatedName) {
             m_deprecatedCategory = row;
             break;
         }

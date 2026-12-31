@@ -149,8 +149,8 @@ void SceneSplitTask::run()
     m_jobProcess->setProcessChannelMode(QProcess::MergedChannels);
     qDebug() << "=== READY TO START JOB:" << parameters;
     QObject::connect(this, &SceneSplitTask::jobCanceled, m_jobProcess, &QProcess::kill, Qt::DirectConnection);
-    QObject::connect(m_jobProcess, &QProcess::readyReadStandardOutput, this, &SceneSplitTask::processLogInfo);
-    QObject::connect(m_jobProcess, &QProcess::readyReadStandardError, this, &SceneSplitTask::processLogErr);
+    QObject::connect(m_jobProcess, &QProcess::readyReadStandardOutput, this, &SceneSplitTask::processLogInfo, Qt::DirectConnection);
+    QObject::connect(m_jobProcess, &QProcess::readyReadStandardError, this, &SceneSplitTask::processLogErr, Qt::DirectConnection);
     m_jobProcess->start(KdenliveSettings::ffmpegpath(), parameters);
     // m_jobProcess->closeReadChannel(QProcess::StandardError);
     m_jobProcess->waitForStarted();
@@ -161,7 +161,9 @@ void SceneSplitTask::run()
     }*/
     m_jobProcess->waitForFinished(-1);
     result = m_jobProcess->exitStatus() == QProcess::NormalExit;
-    m_jobProcess->deleteLater();
+    QObject::disconnect(m_jobProcess, nullptr, this, nullptr);
+    delete m_jobProcess;
+    m_jobProcess = nullptr;
 
     // remove temporary playlist if it exists
     m_progress = 100;

@@ -231,6 +231,8 @@ public:
     bool updatePreviewSettings(const QString &profile);
     /** @brief Returns the recommended proxy profile parameters */
     QString getAutoProxyProfile();
+    /** @brief Returns the file extension matching the auto proxy profile */
+    QString getAutoProxyExtension();
     QString getAutoProxyAlphaProfile();
     /** @brief Returns the number of clips in this project (useful to show loading progress) */
     int clipsCount() const;
@@ -347,6 +349,9 @@ private:
 
     /** @brief Tells whether the current document has been changed after being saved. */
     bool m_modified;
+    /** @brief Last undo-stack index seen by slotModified(); a push that merges
+        into the previous command re-emits indexChanged with the same index. */
+    int m_lastUndoIndex = 0;
 
     /** @brief The default recommended proxy extension */
     QString m_proxyExtension;
@@ -399,7 +404,9 @@ public Q_SLOTS:
      * Emits docModified connected to MainWindow::slotUpdateDocumentState \n
      *
      * @param mod (optional) true if the document has to be saved */
-    void setModified(bool mod = true);
+    // countForAutosave=false for notifications that are not a new undo entry
+    // (a merged command push): they must not advance the autosave op counter.
+    void setModified(bool mod = true, bool countForAutosave = true);
     QMap<QString, QString> proxyClipsById(const QStringList &ids, bool proxy, const QMap<QString, QString> &proxyPath = QMap<QString, QString>());
     void slotProxyCurrentItem(bool doProxy, QList<std::shared_ptr<ProjectClip>> clipList = QList<std::shared_ptr<ProjectClip>>(), bool force = false,
                               QUndoCommand *masterCommand = nullptr);
@@ -409,8 +416,14 @@ public Q_SLOTS:
     void slotAutoSave(const QString &scene);
     void switchProfile(ProfileParam *pf, const QString &clipName, bool force = false);
 
+private:
+    /** @brief Only keep some backup files, delete some. Static and
+     * value-fed so it can run on a worker thread without touching the
+     * (possibly already deleted) document. */
+    static void cleanupBackupFiles(const QString &backupPrefix);
+
 private Q_SLOTS:
-    void slotModified();
+    void slotModified(int index);
     void slotSwitchProfile(const QString &profile_path, bool reloadThumbs);
     /** @brief Check if we did a new action invalidating more recent undo items. */
     void checkPreviewStack(int ix);
@@ -418,8 +431,6 @@ private Q_SLOTS:
     void slotMoveFinished(KJob *job);
     /** @brief Save the project guide categories in the document properties. */
     void saveGuideCategories();
-    /** @brief Only keep some backup files, delete some */
-    void cleanupBackupFiles();
 
 Q_SIGNALS:
     void resetProjectList();

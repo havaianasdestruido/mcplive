@@ -7,6 +7,7 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 
 #include "projectsortproxymodel.h"
 #include "abstractprojectitem.h"
+#include "projectitemmodel.h"
 
 #include <QItemSelectionModel>
 
@@ -21,57 +22,114 @@ ProjectSortProxyModel::ProjectSortProxyModel(QObject *parent)
     setDynamicSortFilter(true);
 }
 
+void ProjectSortProxyModel::setSourceModel(QAbstractItemModel *sourceModel)
+{
+    if (sourceModel != nullptr && sourceModel != this->sourceModel()) {
+        // Connect the cache invalidation BEFORE the base class connects its
+        // own slots in QSortFilterProxyModel::setSourceModel(): on any
+        // source change our cache is cleared first, then the proxy
+        // re-evaluates rows against fresh data. DirectConnection (same
+        // thread) preserves that order.
+        auto clear = [this]() { clearSubtreeCache(); };
+        connect(sourceModel, &QAbstractItemModel::dataChanged, this, clear, Qt::DirectConnection);
+        connect(sourceModel, &QAbstractItemModel::rowsInserted, this, clear, Qt::DirectConnection);
+        connect(sourceModel, &QAbstractItemModel::rowsRemoved, this, clear, Qt::DirectConnection);
+        connect(sourceModel, &QAbstractItemModel::rowsMoved, this, clear, Qt::DirectConnection);
+        connect(sourceModel, &QAbstractItemModel::layoutChanged, this, clear, Qt::DirectConnection);
+        connect(sourceModel, &QAbstractItemModel::modelReset, this, clear, Qt::DirectConnection);
+    }
+    clearSubtreeCache();
+    QSortFilterProxyModel::setSourceModel(sourceModel);
+}
+
+namespace {
+// The proxy's source is always the ProjectItemModel. Fetching the item once
+// (one model-lock acquisition) and reading its fields directly replaces up
+// to six sourceModel()->data() calls per row, each taking the lock and
+// boxing a QVariant.
+std::shared_ptr<AbstractProjectItem> binItem(const QAbstractItemModel *source, const QModelIndex &index)
+{
+    auto *model = static_cast<const ProjectItemModel *>(source);
+    return model != nullptr ? model->getBinItemByIndex(index) : nullptr;
+}
+} // namespace
+
 // Responsible for item sorting!
 bool ProjectSortProxyModel::filterAcceptsRow(int sourceRow, const QModelIndex &sourceParent) const
 {
-    if (filterAcceptsRowItself(sourceRow, sourceParent)) {
+    // Fast path: with no active filter every row is accepted. This is the
+    // common case (dynamicSortFilter re-evaluates rows on every insert and
+    // data change), so avoid any sourceModel()->data() call here: each one
+    // takes the bin model lock.
+    if (m_searchString.isEmpty() && m_searchTag.isEmpty() && m_searchType.isEmpty() && m_searchRating.isEmpty() && m_usageFilter == UsageFilter::All) {
         return true;
     }
-    // accept if any of the children is accepted on it's own merits
-    return hasAcceptedChildren(sourceRow, sourceParent);
+    // Accept if the item itself or any descendant is accepted on its own
+    // merits (memoized per item, see subtreeAccepted).
+    return subtreeAccepted(sourceModel()->index(sourceRow, 0, sourceParent));
 }
 
-bool ProjectSortProxyModel::filterAcceptsRowItself(int sourceRow, const QModelIndex &sourceParent) const
+bool ProjectSortProxyModel::subtreeAccepted(const QModelIndex &sourceIndex) const
 {
+    if (!sourceIndex.isValid()) {
+        return false;
+    }
+    const quintptr key = sourceIndex.internalId();
+    auto cached = m_subtreeCache.find(key);
+    if (cached != m_subtreeCache.end()) {
+        return cached->second;
+    }
+    bool accepted = filterAcceptsRowItself(binItem(sourceModel(), sourceIndex));
+    if (!accepted) {
+        const int childCount = sourceModel()->rowCount(sourceIndex);
+        for (int i = 0; i < childCount; ++i) {
+            if (subtreeAccepted(sourceModel()->index(i, 0, sourceIndex))) {
+                accepted = true;
+                break;
+            }
+        }
+    }
+    m_subtreeCache.emplace(key, accepted);
+    return accepted;
+}
+
+bool ProjectSortProxyModel::filterAcceptsRowItself(const std::shared_ptr<AbstractProjectItem> &item) const
+{
+    if (!item) {
+        return false;
+    }
+    // All active filters must match (AND). Fields are read directly from
+    // the item; the values are exactly what the corresponding source
+    // columns returned (see ProjectItemModel::mapToColumn / getData):
+    // usage text, rating, clip type, tags, name, description, date.
     if (m_usageFilter != UsageFilter::All) {
-        // Column 8 contains the usage
-        QModelIndex indexTag = sourceModel()->index(sourceRow, 8, sourceParent);
-        int usageCount = sourceModel()->data(indexTag).toInt();
+        // Usage text is "", "3" or "sequence|total".
+        // (toInt() on "3|5" fails and yields 0, which used to make every
+        // partially-used clip look unused.)
+        const QString &usage = item->usageText();
+        const qsizetype separator = usage.indexOf(QLatin1Char('|'));
+        const int usageCount = usage.isEmpty() ? 0 : (separator < 0 ? usage.toInt() : QStringView(usage).left(separator).toInt());
         if ((usageCount > 0 && m_usageFilter == UsageFilter::Unused) || (usageCount == 0 && m_usageFilter == UsageFilter::Used)) {
             return false;
         }
     }
-    bool result = false;
-    if (!m_searchRating.isEmpty()) {
-        // Column 7 contains the rating
-        QModelIndex indexTag = sourceModel()->index(sourceRow, 7, sourceParent);
-        if (!m_searchRating.contains(sourceModel()->data(indexTag).toInt())) {
-            return false;
-        }
-        result = true;
+    if (!m_searchRating.isEmpty() && !m_searchRating.contains(int(item->rating()))) {
+        return false;
     }
-    if (!m_searchType.isEmpty()) {
-        // Column 3 contains the item type (video, image, title, etc)
-        QModelIndex indexTag = sourceModel()->index(sourceRow, 3, sourceParent);
-        if (!m_searchType.contains(sourceModel()->data(indexTag).toInt())) {
-            return false;
-        }
-        result = true;
+    if (!m_searchType.isEmpty() && !m_searchType.contains(int(item->clipType()))) {
+        return false;
     }
     if (!m_searchTag.isEmpty()) {
-        // Column 4 contains the item tag data
-        QModelIndex indexTag = sourceModel()->index(sourceRow, 4, sourceParent);
-        auto tagData = sourceModel()->data(indexTag);
+        const QString &tagData = item->tags();
         bool found = false;
         for (const QString &tag : m_searchTag) {
             if (tag == QLatin1Char('#')) {
                 // a single # means we are looking for clips without tags
-                if (tagData.toString().isEmpty()) {
-                    // a single # means we are looking for clips without tags
+                if (tagData.isEmpty()) {
                     found = true;
                     break;
                 }
-            } else if (tagData.toString().contains(tag, Qt::CaseInsensitive)) {
+            } else if (tagData.contains(tag, Qt::CaseInsensitive)) {
                 found = true;
                 break;
             }
@@ -79,69 +137,60 @@ bool ProjectSortProxyModel::filterAcceptsRowItself(int sourceRow, const QModelIn
         if (!found) {
             return false;
         }
-        result = true;
     }
-
-    if (result && m_searchString.isEmpty()) {
+    if (m_searchString.isEmpty()) {
         return true;
     }
-    for (int i = 0; i < 3; i++) {
-        QModelIndex index0 = sourceModel()->index(sourceRow, i, sourceParent);
-        if (!index0.isValid()) {
+    if (item->name().contains(m_searchString, Qt::CaseInsensitive) || item->description().contains(m_searchString, Qt::CaseInsensitive)) {
+        return true;
+    }
+    // Date: formatting a QDateTime per row per keystroke is the most
+    // expensive check here, and its string form only contains digits and
+    // "-:T.+Z" style separators, so skip it when the search text contains
+    // any other character (the overwhelmingly common case). The string
+    // form matches what the date column's QVariant::toString() produced.
+    for (const QChar c : m_searchString) {
+        if (!c.isDigit() && c != QLatin1Char('-') && c != QLatin1Char(':') && c != QLatin1Char('T') && c != QLatin1Char('t') && c != QLatin1Char('.') &&
+            c != QLatin1Char('+') && c != QLatin1Char('Z') && c != QLatin1Char('z') && c != QLatin1Char(' ')) {
             return false;
         }
-        auto data = sourceModel()->data(index0);
-        if (data.toString().contains(m_searchString, Qt::CaseInsensitive)) {
-            result = true;
-            break;
-        }
     }
-    return result;
-}
-
-bool ProjectSortProxyModel::hasAcceptedChildren(int sourceRow, const QModelIndex &source_parent) const
-{
-    QModelIndex item = sourceModel()->index(sourceRow, 0, source_parent);
-    if (!item.isValid()) {
-        return false;
-    }
-
-    // check if there are children
-    int childCount = item.model()->rowCount(item);
-    if (childCount == 0) {
-        return false;
-    }
-
-    for (int i = 0; i < childCount; ++i) {
-        if (filterAcceptsRowItself(i, item)) {
-            return true;
-        }
-        // recursive call -> NOTICE that this is depth-first searching, you're probably better off with breadth first search...
-        if (hasAcceptedChildren(i, item)) {
-            return true;
-        }
-    }
-    return false;
+    return QVariant(item->date()).toString().contains(m_searchString, Qt::CaseInsensitive);
 }
 
 bool ProjectSortProxyModel::lessThan(const QModelIndex &left, const QModelIndex &right) const
 {
-    // Check item type (folder or clip) as defined in projectitemmodel
-    int leftType = sourceModel()->data(left, AbstractProjectItem::ItemTypeRole).toInt();
-    int rightType = sourceModel()->data(right, AbstractProjectItem::ItemTypeRole).toInt();
+    if (left.internalId() == right.internalId()) {
+        return false;
+    }
+    // Sorting 20k rows runs ~340k comparisons; the old body made 4-6
+    // sourceModel()->data() calls per comparison (lock + QVariant each).
+    // Fetch each item once and read fields directly. The sort column's
+    // value still comes from getData() so every column keeps its exact
+    // QVariant type and ordering (date / int / collator on string).
+    const std::shared_ptr<AbstractProjectItem> leftItem = binItem(sourceModel(), left);
+    const std::shared_ptr<AbstractProjectItem> rightItem = binItem(sourceModel(), right);
+    if (!leftItem || !rightItem) {
+        return QSortFilterProxyModel::lessThan(left, right);
+    }
+    const int leftType = leftItem->itemType();
+    const int rightType = rightItem->itemType();
     if (leftType == rightType) {
         // Special case, sequences folder always at top
         if (leftType == AbstractProjectItem::FolderItem) {
-            if (sourceModel()->data(left, AbstractProjectItem::SequenceFolder).toBool()) {
+            if (leftItem->getData(AbstractProjectItem::SequenceFolder).toBool()) {
                 return true;
             }
-            if (sourceModel()->data(right, AbstractProjectItem::SequenceFolder).toBool()) {
+            if (rightItem->getData(AbstractProjectItem::SequenceFolder).toBool()) {
                 return false;
             }
         }
-        // Let the normal alphabetical sort happen
-        const QVariant leftData = sourceModel()->data(left, Qt::DisplayRole);
-        const QVariant rightData = sourceModel()->data(right, Qt::DisplayRole);
+        // Let the normal alphabetical sort happen. left/right already carry
+        // the sort column; map it to the item data type the model serves.
+        const auto *model = static_cast<const ProjectItemModel *>(sourceModel());
+        const auto dataType = static_cast<AbstractProjectItem::DataType>(model->mapToColumn(left.column()));
+        const QVariant leftData = leftItem->getData(dataType);
+        const QVariant rightData = rightItem->getData(dataType);
         if (leftData.typeId() == QMetaType::QDateTime) {
             return leftData.toDateTime() < rightData.toDateTime();
         }
@@ -163,6 +212,10 @@ QItemSelectionModel *ProjectSortProxyModel::selectionModel()
 
 void ProjectSortProxyModel::slotSetSearchString(const QString &str)
 {
+    if (str == m_searchString) {
+        return;
+    }
+    clearSubtreeCache();
     beginFilterChange();
     m_searchString = str;
     endFilterChange(QSortFilterProxyModel::Direction::Rows);
@@ -170,6 +223,10 @@ void ProjectSortProxyModel::slotSetSearchString(const QString &str)
 
 void ProjectSortProxyModel::slotSetFilters(const QStringList &tagFilters, const QList<int> rateFilters, const QList<int> typeFilters, UsageFilter unusedFilter)
 {
+    if (tagFilters == m_searchTag && rateFilters == m_searchRating && typeFilters == m_searchType && unusedFilter == m_usageFilter) {
+        return;
+    }
+    clearSubtreeCache();
     beginFilterChange();
     m_searchType = typeFilters;
     m_searchRating = rateFilters;
@@ -180,6 +237,10 @@ void ProjectSortProxyModel::slotSetFilters(const QStringList &tagFilters, const 
 
 void ProjectSortProxyModel::slotClearSearchFilters()
 {
+    if (m_searchTag.isEmpty() && m_searchRating.isEmpty() && m_searchType.isEmpty() && m_usageFilter == UsageFilter::All) {
+        return;
+    }
+    clearSubtreeCache();
     beginFilterChange();
     m_searchTag.clear();
     m_searchRating.clear();
@@ -234,6 +295,9 @@ void ProjectSortProxyModel::slotDataChanged(const QModelIndex &ix1, const QModel
 
 void ProjectSortProxyModel::selectAll(const QModelIndex &rootIndex)
 {
+    if (rowCount(rootIndex) == 0 || columnCount(rootIndex) == 0) {
+        return;
+    }
     QModelIndex topLeft = index(0, 0, rootIndex);
     QModelIndex bottomRight = index(rowCount(rootIndex) - 1, columnCount(rootIndex) - 1, rootIndex);
     QItemSelection selection(topLeft, bottomRight);
