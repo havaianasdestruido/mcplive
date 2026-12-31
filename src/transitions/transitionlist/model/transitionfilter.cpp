@@ -10,8 +10,18 @@
 
 TransitionFilter::TransitionFilter(QObject *parent)
     : AssetFilter(parent)
+    , m_tenBitFilterActive(KdenliveSettings::transitionsFilter() && KdenliveSettings::tenbitpipeline())
 {
     m_type_enabled = false;
+}
+
+void TransitionFilter::refreshTenBitFilter()
+{
+    m_tenBitFilterActive = KdenliveSettings::transitionsFilter() && KdenliveSettings::tenbitpipeline();
+    // Filter only: invalidate() also throws away the sort order and pays a
+    // full locale-collation re-sort of every transition for a visibility
+    // toggle (the effect list already avoided this).
+    invalidateFilter();
 }
 
 void TransitionFilter::setFilterType(bool enabled, AssetListType::AssetType type)
@@ -53,7 +63,7 @@ bool TransitionFilter::filterType(const std::shared_ptr<TreeItem> &item) const
 
 bool TransitionFilter::applyAll(std::shared_ptr<TreeItem> item) const
 {
-    if (KdenliveSettings::transitionsFilter() && KdenliveSettings::tenbitpipeline()) {
+    if (m_tenBitFilterActive) {
         if (item->dataColumn(AssetTreeModel::TenBitCol).toBool() == false) {
             return false;
         }

@@ -207,6 +207,8 @@ RenderPresetModel::RenderPresetModel(QDomElement preset, const QString &presetFi
     if (m_defaultSpeedIndex < 0) {
         m_defaultSpeedIndex = (speeds().count() - 1) * 0.75;
     }
+    // An imported preset may carry an out-of-range defaultspeedindex.
+    m_defaultSpeedIndex = speeds().isEmpty() ? 0 : qBound(0, m_defaultSpeedIndex, int(speeds().count()) - 1);
 
     m_vQualities = preset.attribute(QStringLiteral("qualities"));
     m_defaultVQuality = preset.attribute(QStringLiteral("defaultquality"));
@@ -282,7 +284,7 @@ RenderPresetModel::RenderPresetModel(const QString &name, const QString &groupId
         m_groupId = QStringLiteral("custom");
     }
 
-    m_defaultSpeedIndex = (speeds().count() - 1) * 0.75;
+    m_defaultSpeedIndex = speeds().isEmpty() ? 0 : qBound(0, int((speeds().count() - 1) * 0.75), int(speeds().count()) - 1);
     m_manual = manualPreset;
 
     checkPreset();
@@ -353,8 +355,12 @@ void RenderPresetModel::checkPreset()
             return;
         }
         if (presetName.contains(QLatin1String("ten_bit"))) {
-            // Warn that 10 bit won't work with track compositing and most effects except avfilter
-            m_warnings = i18n("10 bit color depth will be converted to 8 bit if you use compositing or effects not provided by avfilter.");
+            // Warn that 10 bit won't work with track compositing. Measured
+            // (a29): qtblend compositing and avfilter.eq truncate to 8 bit
+            // (256/220 of 877 gradient levels), while core brightness/
+            // saturation keep >8 bit (800-877). The old text claimed the
+            // opposite for avfilter effects.
+            m_warnings = i18n("10 bit color depth will be converted to 8 bit if you use compositing or some effects (for example avfilter.eq).");
         }
     }
 
@@ -381,7 +387,7 @@ void RenderPresetModel::checkPreset()
 
     if (hasParam(QStringLiteral("pix_fmt"))) {
         if (getParam(QStringLiteral("pix_fmt")).toLower().contains(QLatin1String("p010le"))) {
-            m_warnings = i18n("10 bit color depth will be converted to 8 bit if you use compositing or effects not provided by avfilter.");
+            m_warnings = i18n("10 bit color depth will be converted to 8 bit if you use compositing or some effects (for example avfilter.eq).");
         }
     }
 
@@ -448,10 +454,15 @@ QDomElement RenderPresetModel::toXml()
 
 void RenderPresetModel::setParams(const QString &params)
 {
-    const QString sanitized = QString(" %1").arg(params).remove(QLatin1Char('\\'));
-    static const QStringList forbiddenArgs = UiUtils::getRenderForbiddenParams();
-    for (auto &f : forbiddenArgs) {
-        if (sanitized.contains(f)) {
+    // Reject the command-executing ante/post consumer properties by parsed
+    // key, not by substring: " ante=" missed tab/newline separators (which
+    // insertFromString splits on) and false-positived on values merely
+    // containing that text.
+    static const QRegularExpression regexp(R"(\s+(?=\S*=))");
+    const QStringList paramList = params.split(regexp, Qt::SkipEmptyParts);
+    for (const QString &param : paramList) {
+        const QString key = param.section(QLatin1Char('='), 0, 0).trimmed().toLower();
+        if (key == QLatin1String("ante") || key == QLatin1String("post")) {
             // Suspicious render parameters
             m_isValid = false;
             return;

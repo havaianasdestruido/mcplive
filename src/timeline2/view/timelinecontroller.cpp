@@ -50,6 +50,7 @@
 #include <KRecentDirs>
 #include <KStandardGuiItem>
 #include <KUrlRequesterDialog>
+#include <QFileInfo>
 #include <QClipboard>
 #include <QFontDatabase>
 #include <QJsonArray>
@@ -106,9 +107,11 @@ void TimelineController::prepareClose()
     disconnect(m_model.get(), &TimelineModel::selectedMixChanged, this, &TimelineController::emitSelectionState);
     m_ready = false;
     m_root = nullptr;
-    //  Delete timeline preview before resetting model so that removing clips from timeline doesn't invalidate
-    m_model->resetPreviewManager();
-    m_model.reset();
+    if (m_model) {
+        //  Delete timeline preview before resetting model so that removing clips from timeline doesn't invalidate
+        m_model->resetPreviewManager();
+        m_model.reset();
+    }
 }
 
 void TimelineController::setModel(std::shared_ptr<TimelineItemModel> model, bool previewEnabled)
@@ -272,7 +275,7 @@ std::shared_ptr<TimelineItemModel> TimelineController::getModel() const
 void TimelineController::setRoot(QQuickItem *root)
 {
     m_root = root;
-    m_ready = true;
+    m_ready = root != nullptr;
 }
 
 Mlt::Tractor *TimelineController::tractor()
@@ -328,7 +331,18 @@ QMap<int, QString> TimelineController::getTrackNames(bool video)
 
 void TimelineController::setScaleFactorOnMouse(double scale, bool zoomOnMouse)
 {
+    if (qFuzzyCompare(m_scale, scale)) {
+        return;
+    }
     if (m_root) {
+        if (scale == m_scale) {
+            // Already at this zoom level (e.g. zooming past the slider limit or
+            // re-applying fit zoom): emitting scaleFactorChanged would invalidate
+            // the geometry of every clip, guide and ruler tick for nothing.
+            // Clear the pending anchor so it cannot leak into the next real zoom.
+            m_root->setProperty("zoomOnMouse", -1);
+            return;
+        }
         m_root->setProperty("zoomOnMouse", zoomOnMouse ? qMax(0, getMousePos()) : -1);
         m_scale = scale;
         Q_EMIT scaleFactorChanged();
@@ -339,6 +353,12 @@ void TimelineController::setScaleFactorOnMouse(double scale, bool zoomOnMouse)
 
 void TimelineController::setScaleFactor(double scale)
 {
+    if (scale == m_scale) {
+        return;
+    }
+    if (qFuzzyCompare(m_scale, scale)) {
+        return;
+    }
     m_scale = scale;
     // Update mainwindow's zoom slider
     Q_EMIT updateZoom(scale);
@@ -964,7 +984,9 @@ int TimelineController::copyItem()
     const QString copyString = TimelineFunctions::copyClips(m_model, selectedIds, getMainSelectedClip());
     QClipboard *clipboard = QApplication::clipboard();
     clipboard->setText(copyString);
-    m_root->setProperty("copiedClip", clipId);
+    if (m_root) {
+        m_root->setProperty("copiedClip", clipId);
+    }
     return clipId;
 }
 
@@ -1529,7 +1551,7 @@ void TimelineController::addMarker(int cid, int position)
 
 int TimelineController::getMainSelectedClip()
 {
-    int clipId = m_root->property("mainItemId").toInt();
+    int clipId = m_root ? m_root->property("mainItemId").toInt() : -1;
     if (clipId == -1 || !isInSelection(clipId)) {
         std::unordered_set<int> sel = m_model->getCurrentSelection();
         for (int i : sel) {
@@ -1986,7 +2008,7 @@ void TimelineController::collapseAllTracks()
         }
     }
     bool collapsed = m_model->getTrackById_const(tid)->getProperty("kdenlive:collapsed").toInt() > 0;
-    int collapsedHeight = m_root->property("collapsedHeight").toInt();
+    int collapsedHeight = m_root ? m_root->property("collapsedHeight").toInt() : 0;
     collapseAllTrackHeight(tid, !collapsed, collapsedHeight);
 }
 
@@ -2239,7 +2261,7 @@ void TimelineController::selectItems(const QVariantList &tracks, int startFrame,
         itemsToSelect = m_model->getCurrentSelection();
     }
     for (int i = 0; i < tracks.count(); i++) {
-        if (m_model->getTrackById_const(tracks.at(i).toInt())->isLocked()) {
+        if (!m_model->isTrack(tracks.at(i).toInt()) || m_model->getTrackById_const(tracks.at(i).toInt())->isLocked()) {
             continue;
         }
         auto currentClips = m_model->getItemsInRange(tracks.at(i).toInt(), startFrame, endFrame, i < tracks.count() - 1 ? true : selectBottomCompositions);
@@ -2497,8 +2519,10 @@ void TimelineController::addEffectToCurrentClip(const QStringList &effectData)
         }
     }
     if (!activeClips.isEmpty()) {
-        if (effectData.count() >= 4) {
-            QString effectString = effectData.at(1) + QStringLiteral("-") + effectData.at(2) + QStringLiteral("-") + effectData.at(3);
+        if (effectData.count() >= 6) {
+            // effectData is [effectId, type, itemId, row, uuid, modifier];
+            // copyClipEffect expects the 5 source fields comma-joined
+            QString effectString = effectData.mid(1, 5).join(QLatin1Char(','));
             m_model->copyClipEffect(activeClips.first(), effectString);
         } else if (!m_model->addClipEffect(activeClips.first(), effectData.constFirst()).isEmpty()) {
             // Effect dropped from the effects list: select the clip and open its effect stack, like a drop on the timeline clip
@@ -3166,7 +3190,7 @@ void TimelineController::getSequenceProperties(QMap<QString, QString> &seqProps)
 
 int TimelineController::getMenuOrTimelinePos() const
 {
-    int frame = m_root->property("clickFrame").toInt();
+    int frame = m_root ? m_root->property("clickFrame").toInt() : -1;
     if (frame == -1) {
         frame = pCore->getMonitorPosition();
     }
@@ -3897,7 +3921,7 @@ int TimelineController::addCompositionToClip(const QString &assetId, int clipId,
         }
     }
     if (offset == -1) {
-        offset = m_root->property("clickFrame").toInt();
+        offset = m_root ? m_root->property("clickFrame").toInt() : 0;
     }
     int track = clipId > -1 ? m_model->getClipTrackId(clipId) : m_activeTrack;
     int compoId = -1;
@@ -4003,7 +4027,7 @@ void TimelineController::setAudioRef(int clipId)
             int pos = m_model->getClipPosition(m_audioRef) + shift - m_model->getClipIn(m_audioRef);
             bool result = m_model->requestClipMove(cid, m_model->getClipTrackId(cid), pos, true, true, true);
             if (!result) {
-                pCore->displayMessage(i18n("Cannot move clip to frame %1.", (pos + shift)), ErrorMessage, 500);
+                pCore->displayMessage(i18n("Cannot move clip to frame %1.", pos), ErrorMessage, 500);
             }
         } else {
             // Clip was deleted, discard audio reference
@@ -4067,14 +4091,14 @@ void TimelineController::alignAudio(int clipId)
         if (otherBinId == masterBinClipId) {
             // easy, same clip.
             int newPos = m_model->getClipPosition(m_audioRef) - m_model->getClipIn(m_audioRef) + m_model->getClipIn(cid);
-            if (newPos) {
-                bool result = m_model->requestClipMove(cid, m_model->getClipTrackId(cid), newPos, true, true, true);
-                processed++;
-                if (!result) {
-                    pCore->displayMessage(i18n("Cannot move clip to frame %1.", newPos), ErrorMessage, 500);
-                }
-                continue;
+            // newPos == 0 is a valid target (clip aligned to timeline
+            // start); the old `if (newPos)` fell through to correlation.
+            bool result = m_model->requestClipMove(cid, m_model->getClipTrackId(cid), newPos, true, true, true);
+            processed++;
+            if (!result) {
+                pCore->displayMessage(i18n("Cannot move clip to frame %1.", newPos), ErrorMessage, 500);
             }
+            continue;
         }
         processed++;
         // Perform audio calculation
@@ -4527,7 +4551,33 @@ void TimelineController::focusTimelineSequence(int id)
 void TimelineController::editTitleClip(int id)
 {
     if (id == -1) {
-        id = m_root->property("mainItemId").toInt();
+        id = m_root ? m_root->property("mainItemId").toInt() : -1;
+        if (id == -1) {
+            std::unordered_set<int> sel = m_model->getCurrentSelection();
+            if (!sel.empty()) {
+                id = *sel.begin();
+            }
+        }
+    }
+    if (id == -1 || !m_model->isClip(id)) {
+        pCore->displayMessage(i18n("No clip selected"), ErrorMessage, 500);
+        return;
+    }
+    std::shared_ptr<ProjectClip> binClip = pCore->projectItemModel()->getClipByBinID(getClipBinId(id));
+    if (!binClip) {
+        return;
+    }
+    if (binClip->clipType() != ClipType::Text && binClip->clipType() != ClipType::TextTemplate) {
+        pCore->displayMessage(i18n("Item is not a title clip"), ErrorMessage, 500);
+        return;
+    }
+    pCore->bin()->showTitleWidget(binClip, id, m_model->uuid());
+}
+
+void TimelineController::editAnimationClip(int id)
+{
+    if (id == -1) {
+        id = m_root ? m_root->property("mainItemId").toInt() : -1;
         if (id == -1) {
             std::unordered_set<int> sel = m_model->getCurrentSelection();
             if (!sel.empty()) {
@@ -4539,15 +4589,13 @@ void TimelineController::editTitleClip(int id)
             }
         }
     }
-    std::shared_ptr<ProjectClip> binClip = pCore->projectItemModel()->getClipByBinID(getClipBinId(id));
-    if (binClip->clipType() != ClipType::Text && binClip->clipType() != ClipType::TextTemplate) {
-        pCore->displayMessage(i18n("Item is not a title clip"), ErrorMessage, 500);
+    if (!m_model->isClip(id)) {
         return;
     }
-    pCore->bin()->showTitleWidget(binClip, id, m_model->uuid());
+    GlaxnimateLauncher::instance().openClip(id);
 }
 
-void TimelineController::editAnimationClip(int id)
+void TimelineController::editArtCraftClip(int id)
 {
     if (id == -1) {
         id = m_root->property("mainItemId").toInt();
@@ -4562,7 +4610,14 @@ void TimelineController::editAnimationClip(int id)
             }
         }
     }
-    GlaxnimateLauncher::instance().openClip(id);
+    std::shared_ptr<ProjectClip> binClip = pCore->projectItemModel()->getClipByBinID(getClipBinId(id));
+    if (!binClip) {
+        pCore->displayMessage(i18n("No clip selected"), ErrorMessage, 500);
+        return;
+    }
+    // Same launch/watch/reload path as the bin action, including its
+    // error dialog when the matching ArtCraft app is not installed.
+    pCore->bin()->openClipInArtCraft(binClip);
 }
 
 std::pair<int, int> TimelineController::selectionInOut() const
@@ -5638,7 +5693,8 @@ void TimelineController::urlDropped(QStringList droppedFile, int frame, int tid)
         return;
     }
     qDebug() << "=== GOT DROPPED FILED: " << droppedFile << "\n======";
-    if (droppedFile.first().endsWith(QLatin1String(".ass")) || droppedFile.first().endsWith(QLatin1String(".srt"))) {
+    if (droppedFile.first().endsWith(QLatin1String(".ass"), Qt::CaseInsensitive) || droppedFile.first().endsWith(QLatin1String(".srt"), Qt::CaseInsensitive) ||
+        droppedFile.first().endsWith(QLatin1String(".vtt"), Qt::CaseInsensitive) || droppedFile.first().endsWith(QLatin1String(".sbv"), Qt::CaseInsensitive)) {
         // Subtitle dropped, import
         pCore->window()->showSubtitleTrack();
         importSubtitle(QUrl(droppedFile.first()).toLocalFile());
@@ -5965,7 +6021,8 @@ void TimelineController::importSubtitle(const QString &path)
             // Activate the newly created subtitle track
             subtitlesMenuActivated(ix - 1);
         }
-        int offset = 0, startFramerate = 30.00, targetFramerate = 30.00;
+        int offset = 0;
+        double startFramerate = 30.00, targetFramerate = 30.00; // not int: 23.976 must not truncate to 23
         if (d->cursor_pos->isChecked()) {
             offset = pCore->getMonitorPosition();
         }
@@ -5985,6 +6042,8 @@ void TimelineController::exportSubtitle()
         pCore->displayMessage(i18n("No subtitles in current project. Export not possible."), ErrorMessage);
         return;
     }
+    // Export the current cues, not whatever the coalesced flush last wrote.
+    m_model->getSubtitleModel()->flushSubtitleFile();
     QString currentSub = m_model->getSubtitleModel()->getUrl();
     if (currentSub.isEmpty()) {
         return;
@@ -5998,14 +6057,14 @@ void TimelineController::exportSubtitle()
         if (url.isEmpty()) {
             return;
         }
-        if (!url.endsWith(QStringLiteral(".ass")) && !url.endsWith(QStringLiteral(".srt"))) {
+        if (!url.endsWith(QStringLiteral(".ass"), Qt::CaseInsensitive) && !url.endsWith(QStringLiteral(".srt"), Qt::CaseInsensitive)) {
             if (selectedFilter.contains(QStringLiteral(".ass"))) {
                 url.append(QStringLiteral(".ass"));
             } else {
                 url.append(QStringLiteral(".srt"));
             }
         }
-        if (url.endsWith(".srt")) {
+        if (url.endsWith(QLatin1String(".srt"), Qt::CaseInsensitive)) {
             if (m_model->getSubtitleModel()->getMaxLayer() > 0) {
                 if (KMessageBox::warningContinueCancel(qApp->activeWindow(),
                                                        i18n("The current subtitle track contains multiple layers, meaning that "
@@ -6022,12 +6081,15 @@ void TimelineController::exportSubtitle()
     }
 
     QFile srcFile(url);
-    if (srcFile.exists()) {
-        srcFile.remove();
+    const bool sameAsSource = QFileInfo(url).absoluteFilePath() == QFileInfo(currentSub).absoluteFilePath();
+    if (srcFile.exists() && !sameAsSource && !srcFile.remove()) {
+        KMessageBox::error(qApp->activeWindow(), i18n("Cannot write to file %1", srcFile.fileName()));
+        return;
     }
-    if (url.endsWith(".ass")) {
+    if (url.endsWith(QLatin1String(".ass"), Qt::CaseInsensitive)) {
         QFile src(currentSub);
-        if (!src.copy(srcFile.fileName())) {
+        // Exporting over the work file itself used to delete it first.
+        if (!sameAsSource && !src.copy(srcFile.fileName())) {
             KMessageBox::error(qApp->activeWindow(), i18n("Cannot write to file %1", srcFile.fileName()));
         }
     } else {
@@ -6166,8 +6228,10 @@ MixAlignment TimelineController::getMixAlign(int cid) const
 void TimelineController::processMultitrackOperation(int tid, int in)
 {
     int out = pCore->getMonitorPosition();
-    if (out == in) {
+    if (out <= in) {
         // Simply change the reference track, nothing to do here
+        // (out < in happens when scrubbing/playing backwards between
+        // switches; a reversed zone would lift the wrong segment)
         return;
     }
     QVector<int> tracks;
@@ -6182,6 +6246,7 @@ void TimelineController::processMultitrackOperation(int tid, int in)
     }
     if (tracks.isEmpty()) {
         pCore->displayMessage(i18n("Please activate a track for this operation by clicking on its label"), ErrorMessage);
+        return; // do not push an empty "Lift zone" undo entry
     }
     TimelineFunctions::extractZone(m_model, tracks, QPoint(in, out), true);
 }
@@ -6318,6 +6383,9 @@ void TimelineController::setActiveSubLayer(int layer)
 void TimelineController::subtitlesMenuActivated(int ix)
 {
     auto subtitleModel = m_model->getSubtitleModel();
+    if (!subtitleModel) {
+        return;
+    }
     QMap<std::pair<int, QString>, QString> currentSubs = subtitleModel->getSubtitlesList();
     if (subtitleModel) {
         if (ix != -1 && ix < currentSubs.size()) {
@@ -6482,12 +6550,21 @@ void TimelineController::showSubtitleManager(int page)
 
 void TimelineController::setTimelineMouseOffset(int offset)
 {
+    if (offset == m_timelineMouseOffset) {
+        // Called on every contentX change and from several drag handlers;
+        // the queued emitMousePos/status-bar update is pure waste when the
+        // (integer) offset did not move, e.g. sub-pixel centered-playhead scroll.
+        return;
+    }
     m_timelineMouseOffset = offset;
     Q_EMIT timelineMouseOffsetChanged(offset);
 }
 
 void TimelineController::setTimecodeOffset(int offset)
 {
+    if (offset == m_timecodeOffset) {
+        return;
+    }
     m_timecodeOffset = offset;
     Q_EMIT timecodeOffsetChanged();
 }

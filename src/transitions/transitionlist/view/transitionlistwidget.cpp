@@ -309,13 +309,13 @@ void TransitionListWidget::previewDone(int exitCode, QProcess::ExitStatus exitSt
 void TransitionListWidget::switchTenBitFilter()
 {
     KdenliveSettings::setTransitionsFilter(m_filterButton->isChecked());
-    m_proxyModel->invalidate();
+    static_cast<TransitionFilter *>(m_proxyModel.get())->refreshTenBitFilter();
 }
 
 void TransitionListWidget::showLumas()
 {
     KdenliveSettings::setTransitionsFilter(m_filterButton->isChecked());
-    m_proxyModel->invalidate();
+    static_cast<TransitionFilter *>(m_proxyModel.get())->refreshTenBitFilter();
 }
 
 void TransitionListWidget::updateTransitionInfo(const QModelIndex &current, const QModelIndex &previous)

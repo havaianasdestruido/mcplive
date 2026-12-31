@@ -6,10 +6,12 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 */
 
 #include "rgbparadegenerator.h"
+#include "colorconstants.h"
 #include "klocalizedstring.h"
 #include <QColor>
 #include <QDebug>
 #include <QPainter>
+#include <cstring>
 
 #define CHOP255(a) ((255) < (a) ? (255) : int(a))
 #define CHOP1255(a) ((a) < (1) ? (1) : ((a) > (255) ? (255) : (a)))
@@ -30,7 +32,10 @@ RGBParadeGenerator::RGBParadeGenerator() = default;
 QImage RGBParadeGenerator::calculateRGBParade(const QSize &paradeSize, qreal scalingFactor, const QImage &image, const RGBParadeGenerator::PaintMode paintMode,
                                               bool drawAxis, bool drawGradientRef, uint accelFactor, const QPalette &palette)
 {
-    Q_ASSERT(accelFactor >= 1);
+    // Q_ASSERT vanishes in release; accelFactor==0 divided/moduloed by zero below.
+    if (accelFactor < 1) {
+        accelFactor = 1;
+    }
 
     const uchar offset = 8;
     // Size of a single parade part; the widget can be resized smaller than the margins
@@ -72,39 +77,51 @@ QImage RGBParadeGenerator::calculateRGBParade(const QSize &paradeSize, qreal sca
 
     const float wPrediv = float(partW - 1) / (iw - 1);
 
-    std::vector<std::vector<StructRGB>> paradeVals(partW, std::vector<StructRGB>(256, {0, 0, 0}));
+    // One flat allocation instead of partW separate vectors per frame.
+    std::vector<StructRGB> paradeVals(size_t(partW) * 256, {0, 0, 0});
 
-    const auto totalPixels = image.width() * image.height();
-    for (int i = 0; i < totalPixels; i += accelFactor) {
-        const auto x = i % image.width();
-        const QRgb pixel = image.pixel(x, i / image.width());
-        auto r = uchar(qRed(pixel));
-        auto g = uchar(qGreen(pixel));
-        auto b = uchar(qBlue(pixel));
+    // Walk row by row instead of a flat index: the sampled pixels are the
+    // same ones (flat indices 0, accelFactor, 2 * accelFactor, ...; the
+    // per-row start offset keeps the sampling phase across rows), but this
+    // avoids a modulo and a division per sampled pixel.
+    const ScopePixelReader reader(image);
+    for (uint y = 0; y < ih; ++y) {
+        const uchar *line = reader.scanLine(int(y));
+        const uint rowStart = y * iw;
+        const uint remainder = rowStart % accelFactor;
+        const uint firstX = remainder == 0 ? 0 : accelFactor - remainder;
+        for (uint x = firstX; x < iw; x += accelFactor) {
+            int red, green, blue;
+            reader.rgb(line, int(x), int(y), red, green, blue);
+            const auto r = uchar(red);
+            const auto g = uchar(green);
+            const auto b = uchar(blue);
 
-        double dx = x * double(wPrediv);
+            const double dx = double(x) * double(wPrediv);
 
-        paradeVals[size_t(dx)][r].r++;
-        paradeVals[size_t(dx)][g].g++;
-        paradeVals[size_t(dx)][b].b++;
+            StructRGB *const column = &paradeVals[size_t(dx) * 256];
+            column[r].r++;
+            column[g].g++;
+            column[b].b++;
 
-        if (r < minR) {
-            minR = r;
-        }
-        if (g < minG) {
-            minG = g;
-        }
-        if (b < minB) {
-            minB = b;
-        }
-        if (r > maxR) {
-            maxR = r;
-        }
-        if (g > maxG) {
-            maxG = g;
-        }
-        if (b > maxB) {
-            maxB = b;
+            if (r < minR) {
+                minR = r;
+            }
+            if (g < minG) {
+                minG = g;
+            }
+            if (b < minB) {
+                minB = b;
+            }
+            if (r > maxR) {
+                maxR = r;
+            }
+            if (g > maxG) {
+                maxG = g;
+            }
+            if (b > maxB) {
+                maxB = b;
+            }
         }
     }
 
@@ -123,22 +140,34 @@ QImage RGBParadeGenerator::calculateRGBParade(const QSize &paradeSize, qreal sca
     davinci.fillRect(QRect(offset1 + distBorder, distBorder, partW, partH), darkParadeBackground);
     davinci.fillRect(QRect(offset2 + distBorder, distBorder, partW, partH), darkParadeBackground);
 
+    // Direct scan-line writes instead of setPixel, already vertically
+    // flipped (row 255 - j): that is exactly what flipped(Qt::Vertical)
+    // produced below, so the extra full-image copy is gone and scaled()
+    // receives a bit-identical input. Column bounds hold by construction
+    // (3 * partW <= ww - 51, so i + offset2 < unscaled.width()).
+    uchar *const bits = unscaled.bits();
+    const qsizetype bytesPerLine = unscaled.bytesPerLine();
+    const auto putPixel = [&](int x, int j, QRgb value) {
+        std::memcpy(bits + (255 - j) * bytesPerLine + 4 * x, &value, sizeof(value));
+    };
     switch (paintMode) {
     case PaintMode_RGB:
         for (int i = 0; i < int(partW); ++i) {
+            const StructRGB *const column = &paradeVals[size_t(i) * 256];
             for (int j = 0; j < 256; ++j) {
-                unscaled.setPixel(i, j, qRgba(255, 10, 10, CHOP255(gain * float(paradeVals[size_t(i)][size_t(j)].r))));
-                unscaled.setPixel(i + offset1, j, qRgba(10, 255, 10, CHOP255(gain * float(paradeVals[size_t(i)][size_t(j)].g))));
-                unscaled.setPixel(i + offset2, j, qRgba(10, 10, 255, CHOP255(gain * float(paradeVals[size_t(i)][size_t(j)].b))));
+                putPixel(i, j, qRgba(255, 10, 10, CHOP255(gain * float(column[j].r))));
+                putPixel(i + offset1, j, qRgba(10, 255, 10, CHOP255(gain * float(column[j].g))));
+                putPixel(i + offset2, j, qRgba(10, 10, 255, CHOP255(gain * float(column[j].b))));
             }
         }
         break;
     default:
         for (int i = 0; i < int(partW); ++i) {
+            const StructRGB *const column = &paradeVals[size_t(i) * 256];
             for (int j = 0; j < 256; ++j) {
-                unscaled.setPixel(i, j, qRgba(255, 255, 255, CHOP255(gain * float(paradeVals[size_t(i)][size_t(j)].r))));
-                unscaled.setPixel(i + offset1, j, qRgba(255, 255, 255, CHOP255(gain * float(paradeVals[size_t(i)][size_t(j)].g))));
-                unscaled.setPixel(i + offset2, j, qRgba(255, 255, 255, CHOP255(gain * float(paradeVals[size_t(i)][size_t(j)].b))));
+                putPixel(i, j, qRgba(255, 255, 255, CHOP255(gain * float(column[j].r))));
+                putPixel(i + offset1, j, qRgba(255, 255, 255, CHOP255(gain * float(column[j].g))));
+                putPixel(i + offset2, j, qRgba(255, 255, 255, CHOP255(gain * float(column[j].b))));
             }
         }
         break;
@@ -147,8 +176,7 @@ QImage RGBParadeGenerator::calculateRGBParade(const QSize &paradeSize, qreal sca
     // Scale the image to the target height. Scaling is not accomplished before because
     // there are only 255 different values which would lead to gaps if the height is not exactly 255.
     // Don't use bilinear transformation because the fast transformation meets the goal better.
-    davinci.drawImage(distBorder, distBorder,
-                      unscaled.flipped(Qt::Vertical).scaled(unscaled.width(), int(partH), Qt::IgnoreAspectRatio, Qt::FastTransformation));
+    davinci.drawImage(distBorder, distBorder, unscaled.scaled(unscaled.width(), int(partH), Qt::IgnoreAspectRatio, Qt::FastTransformation));
 
     if (drawAxis) {
         davinci.setPen(QPen(QColor(150, 255, 200, 32), 1));

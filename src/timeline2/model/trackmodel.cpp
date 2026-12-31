@@ -4,6 +4,7 @@
 */
 
 #include "trackmodel.hpp"
+#include <algorithm>
 #include "clipmodel.hpp"
 #include "compositionmodel.hpp"
 #include "core.h"
@@ -19,6 +20,7 @@
 #include "timelinemodel.hpp"
 #include <QDebug>
 #include <QModelIndex>
+#include <iterator>
 #include <memory>
 #include <mlt++/MltTransition.h>
 
@@ -56,22 +58,20 @@ TrackModel::TrackModel(const std::weak_ptr<TimelineModel> &parent, int id, const
         // When we use the second playlist, register it's stask as child of main playlist effectstack
         // m_subPlaylist = std::make_shared<Mlt::Producer>(&m_playlists[1]);
         // m_effectStack->addService(m_subPlaylist);
-        QObject::connect(m_effectStack.get(), &EffectStackModel::dataChanged, m_effectStack.get(),
-                         [&](const QModelIndex &, const QModelIndex &, const QVector<int> &roles) {
-                             if (auto ptr2 = m_parent.lock()) {
-                                 QModelIndex ix = ptr2->makeTrackIndexFromID(m_id);
-                                 qDebug() << "==== TRACK ZONES CHANGED";
-                                 Q_EMIT ptr2->dataChanged(ix, ix, roles);
-                             }
-                         });
-        QObject::connect(m_effectStack.get(), &EffectStackModel::customDataChanged, m_effectStack.get(),
-                         [&](const QModelIndex &, const QModelIndex &, const QVector<int> &roles) {
-                             if (auto ptr2 = m_parent.lock()) {
-                                 QModelIndex ix = ptr2->makeTrackIndexFromID(m_id);
-                                 qDebug() << "==== TRACK ZONES CHANGED";
-                                 Q_EMIT ptr2->dataChanged(ix, ix, roles);
-                             }
-                         });
+        // Same lifetime rule as ClipModel: the stack can outlive the track,
+        // so capture ids/weak parent by value, never `this` by reference.
+        auto notifyEffectChange = [parent = m_parent, id = m_id](const QModelIndex &, const QModelIndex &, const QVector<int> &roles) {
+            if (auto ptr2 = parent.lock()) {
+                if (ptr2->isTrack(id)) {
+                    QModelIndex ix = ptr2->makeTrackIndexFromID(id);
+                    if (ix.isValid()) {
+                        Q_EMIT ptr2->dataChanged(ix, ix, roles);
+                    }
+                }
+            }
+        };
+        QObject::connect(m_effectStack.get(), &EffectStackModel::dataChanged, m_effectStack.get(), notifyEffectChange);
+        QObject::connect(m_effectStack.get(), &EffectStackModel::customDataChanged, m_effectStack.get(), notifyEffectChange);
     } else {
         qDebug() << "Error : construction of track failed because parent timeline is not available anymore";
         Q_ASSERT(false);
@@ -85,8 +85,15 @@ TrackModel::TrackModel(const std::weak_ptr<TimelineModel> &parent, Mlt::Tractor 
 {
     if (auto ptr = parent.lock()) {
         m_track = std::make_shared<Mlt::Tractor>(mltTrack);
-        m_playlists[0] = *m_track->track(0);
-        m_playlists[1] = *m_track->track(1);
+        // Mlt::Tractor::track() returns a heap wrapper the caller owns.
+        std::unique_ptr<Mlt::Producer> subTrack0(m_track->track(0));
+        std::unique_ptr<Mlt::Producer> subTrack1(m_track->track(1));
+        if (subTrack0) {
+            m_playlists[0] = *subTrack0;
+        }
+        if (subTrack1) {
+            m_playlists[1] = *subTrack1;
+        }
         m_effectStack = EffectStackModel::construct(m_track, ObjectId(KdenliveObjectType::TimelineTrack, m_id, ptr->uuid()), ptr->m_undoStack);
     } else {
         qDebug() << "Error : construction of track failed because parent timeline is not available anymore";
@@ -115,6 +122,8 @@ TrackModel::~TrackModel()
         m_sameCompositions.clear();
         m_allClips.clear();
         m_allCompositions.clear();
+        invalidateClipRowCache();
+        invalidateCompoRowCache();
         m_track->remove_track(1);
         m_track->remove_track(0);
     }
@@ -132,6 +141,12 @@ int TrackModel::construct(const std::weak_ptr<TimelineModel> &parent, int id, in
         Q_ASSERT(false);
     }
     return id;
+}
+
+int TrackModel::getClipsCountFast() const
+{
+    READ_LOCK();
+    return int(m_allClips.size());
 }
 
 int TrackModel::getClipsCount()
@@ -159,6 +174,9 @@ bool TrackModel::switchPlaylist(int clipId, int position, int sourcePlaylist, in
     if (sourcePlaylist == destPlaylist) {
         return true;
     }
+    if ((sourcePlaylist != 0 && sourcePlaylist != 1) || (destPlaylist != 0 && destPlaylist != 1)) {
+        return false; // m_playlists has exactly 2 entries
+    }
     Q_ASSERT(!m_playlists[sourcePlaylist].is_blank_at(position) && m_playlists[destPlaylist].is_blank_at(position));
     int target_clip = m_playlists[sourcePlaylist].get_clip_index_at(position);
     std::unique_ptr<Mlt::Producer> prod(m_playlists[sourcePlaylist].replace_with_blank(target_clip));
@@ -180,9 +198,13 @@ Fun TrackModel::requestClipInsertion_lambda(int clipId, int position, bool updat
     int target_playlist = 0;
     int length = -1;
     if (auto ptr = m_parent.lock()) {
-        Q_ASSERT(ptr->getClipPtr(clipId)->getCurrentTrackId() == -1);
-        target_playlist = ptr->getClipPtr(clipId)->getSubPlaylistIndex();
-        length = ptr->getClipPtr(clipId)->getPlaytime() - 1;
+        const std::shared_ptr<ClipModel> clip = ptr->getClipPtr(clipId);
+        Q_ASSERT(clip && clip->getCurrentTrackId() == -1);
+        if (!clip) {
+            return []() { return false; };
+        }
+        target_playlist = clip->getSubPlaylistIndex() == 1 ? 1 : 0;
+        length = clip->getPlaytime() - 1;
     } else {
         qDebug() << "impossible to get parent timeline";
         Q_ASSERT(false);
@@ -196,6 +218,7 @@ Fun TrackModel::requestClipInsertion_lambda(int clipId, int position, bool updat
         if (auto ptr = m_parent.lock()) {
             std::shared_ptr<ClipModel> clip = ptr->getClipPtr(clipId);
             m_allClips[clip->getId()] = clip; // store clip
+            invalidateClipRowCache();
             // update clip position and track
             clip->setPosition(position);
             if (finalMove) {
@@ -451,6 +474,7 @@ Fun TrackModel::requestClipDeletion_lambda(int clipId, bool updateView, bool fin
             m_allClips[clipId]->setCurrentTrackId(-1);
             // m_allClips[clipId]->setSubPlaylistIndex(-1);
             m_allClips.erase(clipId);
+            invalidateClipRowCache();
             delete prod;
             m_playlists[target_track].unlock();
             field->unblock();
@@ -874,7 +898,7 @@ int TrackModel::getClipByPosition(int position, int playlist)
     if (playlist == -1) {
         if (hasStartMix(cid)) {
             if (position < m_allClips[cid]->getPosition() + m_allClips[cid]->getMixCutPosition()) {
-                return m_mixList.key(cid, -1);
+                return mixFirstClip(cid, -1);
             }
         }
         if (m_mixList.contains(cid)) {
@@ -904,14 +928,27 @@ QSharedPointer<Mlt::Producer> TrackModel::getClipProducer(int clipId)
 int TrackModel::getCompositionByPosition(int position)
 {
     READ_LOCK();
-    for (const auto &comp : m_compoPos) {
-        if (comp.first == position) {
-            return comp.second;
-        } else if (comp.first < position) {
-            if (comp.first + m_allCompositions[comp.second]->getPlaytime() >= position) {
-                return comp.second;
-            }
+    // mcplive perf: m_compoPos is sorted by position and compositions on a
+    // track never collide (see the collision check in this file), so only
+    // the last composition starting at/before position can contain it --
+    // plus its predecessor in the adjacent-boundary case, where the old
+    // linear scan returned the earlier composition (start + playtime ==
+    // position). Checking those two preserves the old result in O(log n)
+    // instead of scanning every composition on the track (this runs on
+    // monitor-position changes via TimelineController).
+    auto it = m_compoPos.upper_bound(position);
+    if (it == m_compoPos.begin()) {
+        return -1;
+    }
+    --it;
+    if (it != m_compoPos.begin()) {
+        auto prev = std::prev(it);
+        if (prev->first + m_allCompositions[prev->second]->getPlaytime() >= position) {
+            return prev->second;
         }
+    }
+    if (it->first == position || it->first + m_allCompositions[it->second]->getPlaytime() >= position) {
+        return it->second;
     }
     return -1;
 }
@@ -919,12 +956,21 @@ int TrackModel::getCompositionByPosition(int position)
 int TrackModel::getClipByRow(int row) const
 {
     READ_LOCK();
-    if (row >= static_cast<int>(m_allClips.size())) {
+    if (row < 0 || row >= static_cast<int>(m_allClips.size())) {
         return -1;
     }
-    auto it = m_allClips.cbegin();
-    std::advance(it, row);
-    return (*it).first;
+    // mcplive perf: O(1) via row cache (was std::advance O(row) over the map,
+    // making delegate creation for a track O(n^2)).
+    std::lock_guard<std::mutex> guard(m_rowCacheMutex);
+    if (m_clipRowCacheDirty) {
+        m_clipRowCache.clear();
+        m_clipRowCache.reserve(m_allClips.size());
+        for (const auto &clip : m_allClips) {
+            m_clipRowCache.push_back(clip.first);
+        }
+        m_clipRowCacheDirty = false;
+    }
+    return m_clipRowCache[size_t(row)];
 }
 
 std::unordered_set<int> TrackModel::getClipsInRange(int position, int end)
@@ -948,24 +994,57 @@ int TrackModel::getRowfromClip(int clipId) const
 {
     READ_LOCK();
     Q_ASSERT(m_allClips.count(clipId) > 0);
-    return int(std::distance(m_allClips.begin(), m_allClips.find(clipId)));
+    // mcplive perf: binary search in the sorted row cache (was std::distance
+    // O(n); called by makeClipIndexFromID() on nearly every dataChanged).
+    std::lock_guard<std::mutex> guard(m_rowCacheMutex);
+    if (m_clipRowCacheDirty) {
+        m_clipRowCache.clear();
+        m_clipRowCache.reserve(m_allClips.size());
+        for (const auto &clip : m_allClips) {
+            m_clipRowCache.push_back(clip.first);
+        }
+        m_clipRowCacheDirty = false;
+    }
+    auto it = std::lower_bound(m_clipRowCache.cbegin(), m_clipRowCache.cend(), clipId);
+    Q_ASSERT(it != m_clipRowCache.cend() && *it == clipId);
+    // Absent clip returned a bogus row (size / next clip's row) in release.
+    return (it == m_clipRowCache.cend() || *it != clipId) ? -1 : int(it - m_clipRowCache.cbegin());
 }
 
 std::unordered_set<int> TrackModel::getCompositionsInRange(int position, int end)
 {
     READ_LOCK();
     // TODO: this function doesn't take into accounts the fact that there are two tracks
+    // mcplive perf: walk m_compoPos (sorted by position) instead of scanning
+    // m_allCompositions (by id) with a getPosition()/getPlaytime() lock pair
+    // per composition. Compositions on a track never collide, so only the
+    // predecessor of position can start before it and still reach into the
+    // range; everything else starts inside [position, end).
     std::unordered_set<int> ids;
-    for (const auto &compo : m_allCompositions) {
-        int pos = compo.second->getPosition();
-        int length = compo.second->getPlaytime();
-        if (end > -1 && pos >= end) {
-            continue;
+    if (end > -1 && end <= position) {
+        // Degenerate range: keep the old full-scan semantics.
+        for (const auto &compo : m_compoPos) {
+            if (compo.first >= end) {
+                continue;
+            }
+            if (compo.first + m_allCompositions[compo.second]->getPlaytime() - 1 >= position) {
+                ids.insert(compo.second);
+            }
         }
-        if (pos >= position || pos + length - 1 >= position) {
-
-            ids.insert(compo.first);
+        return ids;
+    }
+    auto it = m_compoPos.lower_bound(position);
+    if (it != m_compoPos.begin()) {
+        auto prev = std::prev(it);
+        if (prev->first + m_allCompositions[prev->second]->getPlaytime() - 1 >= position) {
+            ids.insert(prev->second);
         }
+    }
+    for (; it != m_compoPos.end(); ++it) {
+        if (end > -1 && it->first >= end) {
+            break;
+        }
+        ids.insert(it->second);
     }
     return ids;
 }
@@ -974,7 +1053,18 @@ int TrackModel::getRowfromComposition(int tid) const
 {
     READ_LOCK();
     Q_ASSERT(m_allCompositions.count(tid) > 0);
-    return int(m_allClips.size()) + int(std::distance(m_allCompositions.begin(), m_allCompositions.find(tid)));
+    std::lock_guard<std::mutex> guard(m_rowCacheMutex);
+    if (m_compoRowCacheDirty) {
+        m_compoRowCache.clear();
+        m_compoRowCache.reserve(m_allCompositions.size());
+        for (const auto &compo : m_allCompositions) {
+            m_compoRowCache.push_back(compo.first);
+        }
+        m_compoRowCacheDirty = false;
+    }
+    auto it = std::lower_bound(m_compoRowCache.cbegin(), m_compoRowCache.cend(), tid);
+    Q_ASSERT(it != m_compoRowCache.cend() && *it == tid);
+    return (it == m_compoRowCache.cend() || *it != tid) ? -1 : int(m_allClips.size()) + int(it - m_compoRowCache.cend());
 }
 
 QVariant TrackModel::getProperty(const QString &name) const
@@ -1210,7 +1300,7 @@ bool TrackModel::checkConsistency()
                 qDebug() << "=== Mix not aligned with its master clip: " << mainId << ", at: " << m_allClips[mainId]->getPosition() << ", MIX at: " << mixIn;
                 return false;
             }
-            int secondClipId = m_mixList.key(mainId);
+            int secondClipId = mixFirstClip(mainId, 0);
             if (t.get_out() != m_allClips[secondClipId]->getPosition() + m_allClips[secondClipId]->getPlaytime()) {
                 qDebug() << "=== Mix not aligned with its second clip: " << secondClipId
                          << ", end at: " << m_allClips[secondClipId]->getPosition() + m_allClips[secondClipId]->getPlaytime() << ", MIX at: " << t.get_out();
@@ -1546,6 +1636,7 @@ Fun TrackModel::requestCompositionDeletion_lambda(int compoId, bool updateView, 
         }
         m_allCompositions[compoId]->setCurrentTrackId(-1);
         m_allCompositions.erase(compoId);
+        invalidateCompoRowCache();
         m_compoPos.erase(old_in);
         ptr->m_snaps->removePoint(old_in);
         ptr->m_snaps->removePoint(old_out);
@@ -1563,9 +1654,20 @@ int TrackModel::getCompositionByRow(int row) const
         return -1;
     }
     Q_ASSERT(row <= int(m_allClips.size() + m_allCompositions.size()));
-    auto it = m_allCompositions.cbegin();
-    std::advance(it, row - int(m_allClips.size()));
-    return (*it).first;
+    const int compoRow = row - int(m_allClips.size());
+    if (compoRow >= int(m_allCompositions.size())) {
+        return -1;
+    }
+    std::lock_guard<std::mutex> guard(m_rowCacheMutex);
+    if (m_compoRowCacheDirty) {
+        m_compoRowCache.clear();
+        m_compoRowCache.reserve(m_allCompositions.size());
+        for (const auto &compo : m_allCompositions) {
+            m_compoRowCache.push_back(compo.first);
+        }
+        m_compoRowCacheDirty = false;
+    }
+    return m_compoRowCache[size_t(compoRow)];
 }
 
 int TrackModel::getCompositionsCount() const
@@ -1589,6 +1691,7 @@ Fun TrackModel::requestCompositionInsertion_lambda(int compoId, int position, bo
             if (auto ptr = m_parent.lock()) {
                 std::shared_ptr<CompositionModel> composition = ptr->getCompositionPtr(compoId);
                 m_allCompositions[composition->getId()] = composition; // store clip
+                invalidateCompoRowCache();
                 // update clip position and track
                 composition->setCurrentTrackId(getId());
                 int new_in = position;
@@ -1851,7 +1954,7 @@ bool TrackModel::requestRemoveMix(std::pair<int, int> clipIds, Fun &undo, Fun &r
             field->disconnect_service(transition);
             field->unblock();
             m_sameCompositions.erase(clipIds.second);
-            m_mixList.remove(clipIds.first);
+            unregisterMix(clipIds.first);
             if (auto ptr = m_parent.lock()) {
                 std::shared_ptr<ClipModel> movedClip(ptr->getClipPtr(clipIds.second));
                 movedClip->setMixDuration(0);
@@ -1902,7 +2005,7 @@ bool TrackModel::requestRemoveMix(std::pair<int, int> clipIds, Fun &undo, Fun &r
                 std::shared_ptr<AssetParameterModel> asset(
                     new AssetParameterModel(std::move(t), xml, assetId, ObjectId(KdenliveObjectType::TimelineMix, clipIds.second, ptr->uuid()), QString()));
                 m_sameCompositions[clipIds.second] = asset;
-                m_mixList.insert(clipIds.first, clipIds.second);
+                registerMix(clipIds.first, clipIds.second);
                 QModelIndex ix = ptr->makeClipIndexFromID(clipIds.second);
                 Q_EMIT ptr->dataChanged(ix, ix, {TimelineModel::MixRole, TimelineModel::MixCutRole});
                 QModelIndex ix2 = ptr->makeClipIndexFromID(clipIds.first);
@@ -2200,7 +2303,7 @@ bool TrackModel::requestClipMix(const QString &mixId, std::pair<int, int> clipId
             std::shared_ptr<AssetParameterModel> asset(
                 new AssetParameterModel(std::move(t), xml, assetName, ObjectId(KdenliveObjectType::TimelineMix, clipIds.second, ptr->uuid()), QString()));
             m_sameCompositions[clipIds.second] = asset;
-            m_mixList.insert(clipIds.first, clipIds.second);
+            registerMix(clipIds.first, clipIds.second);
         }
         return true;
     };
@@ -2210,7 +2313,7 @@ bool TrackModel::requestClipMix(const QString &mixId, std::pair<int, int> clipId
             if (m_sameCompositions.count(clipIds.second) == 0) {
                 // Mix was already deleted
                 if (m_mixList.contains(clipIds.first)) {
-                    m_mixList.remove(clipIds.first);
+                    unregisterMix(clipIds.first);
                 }
                 return true;
             }
@@ -2230,7 +2333,7 @@ bool TrackModel::requestClipMix(const QString &mixId, std::pair<int, int> clipId
             field->disconnect_service(transition);
             field->unblock();
             m_sameCompositions.erase(clipIds.second);
-            m_mixList.remove(clipIds.first);
+            unregisterMix(clipIds.first);
         }
         return true;
     };
@@ -2304,7 +2407,7 @@ std::pair<MixInfo, MixInfo> TrackModel::getMixInfo(int clipId) const
     MixInfo endMix;
     if (m_sameCompositions.count(clipId) > 0) {
         // There is a mix at clip start
-        startMix.firstClipId = m_mixList.key(clipId, -1);
+        startMix.firstClipId = mixFirstClip(clipId, -1);
         startMix.secondClipId = clipId;
         if (auto ptr = m_parent.lock()) {
             if (ptr->isClip(startMix.firstClipId)) {
@@ -2372,9 +2475,9 @@ bool TrackModel::deleteMix(int clipId, bool final, bool notify)
             field->disconnect_service(transition);
             field->unblock();
             m_sameCompositions.erase(clipId);
-            int firstClip = m_mixList.key(clipId, -1);
+            int firstClip = mixFirstClip(clipId, -1);
             if (firstClip > -1) {
-                m_mixList.remove(firstClip);
+                unregisterMix(firstClip);
             }
         }
         return true;
@@ -2423,7 +2526,7 @@ bool TrackModel::createMix(MixInfo info, std::pair<QString, QVector<QPair<QStrin
         std::shared_ptr<AssetParameterModel> asset(
             new AssetParameterModel(std::move(t), xml, assetId, ObjectId(KdenliveObjectType::TimelineMix, info.secondClipId, ptr->uuid()), QString()));
         m_sameCompositions[info.secondClipId] = asset;
-        m_mixList.insert(info.firstClipId, info.secondClipId);
+        registerMix(info.firstClipId, info.secondClipId);
         if (finalMove) {
             QModelIndex ix = ptr->makeClipIndexFromID(info.secondClipId);
             Q_EMIT ptr->dataChanged(ix, ix, {TimelineModel::MixRole, TimelineModel::MixCutRole});
@@ -2482,7 +2585,7 @@ bool TrackModel::createMix(MixInfo info, bool isAudio)
         std::shared_ptr<AssetParameterModel> asset(
             new AssetParameterModel(std::move(t), xml, assetName, ObjectId(KdenliveObjectType::TimelineMix, info.secondClipId, ptr->uuid()), QString()));
         m_sameCompositions[info.secondClipId] = asset;
-        m_mixList.insert(info.firstClipId, info.secondClipId);
+        registerMix(info.firstClipId, info.secondClipId);
         return true;
     }
     return false;
@@ -2535,7 +2638,7 @@ bool TrackModel::createMix(std::pair<int, int> clipIds, std::pair<int, int> mixD
         std::shared_ptr<AssetParameterModel> asset(
             new AssetParameterModel(std::move(t), xml, assetName, ObjectId(KdenliveObjectType::TimelineMix, clipIds.second, ptr->uuid()), QString()));
         m_sameCompositions[clipIds.second] = asset;
-        m_mixList.insert(clipIds.first, clipIds.second);
+        registerMix(clipIds.first, clipIds.second);
         return true;
     }
     return false;
@@ -2598,13 +2701,17 @@ bool TrackModel::requestResizeMix(int secondClipId, std::pair<int, int> mixDurat
 
 void TrackModel::setMixDuration(int cid, int mixDuration, int mixCut)
 {
-    m_allClips[cid]->setMixDuration(mixDuration, mixCut);
-    m_sameCompositions[cid]->getAsset()->set("kdenlive:mixcut", mixCut);
-    int in = m_allClips[cid]->getPosition();
+    // mcplive perf: one lookup per map instead of five (runs per drag step
+    // while resizing a luma/mix transition).
+    const auto &clip = m_allClips[cid];
+    const auto &mix = m_sameCompositions[cid];
+    clip->setMixDuration(mixDuration, mixCut);
+    mix->getAsset()->set("kdenlive:mixcut", mixCut);
+    int in = clip->getPosition();
     int out = in + mixDuration;
-    Mlt::Transition &transition = *static_cast<Mlt::Transition *>(m_sameCompositions[cid]->getAsset());
+    Mlt::Transition &transition = *static_cast<Mlt::Transition *>(mix->getAsset());
     transition.set_in_and_out(in, out);
-    Q_EMIT m_sameCompositions[cid]->dataChanged(QModelIndex(), QModelIndex(), {AssetParameterModel::ParentDurationRole});
+    Q_EMIT mix->dataChanged(QModelIndex(), QModelIndex(), {AssetParameterModel::ParentDurationRole});
 }
 
 int TrackModel::getMixDuration(int cid) const
@@ -2623,7 +2730,7 @@ void TrackModel::removeMix(const MixInfo &info)
     field->disconnect_service(transition);
     field->unblock();
     m_sameCompositions.erase(info.secondClipId);
-    m_mixList.remove(info.firstClipId);
+    unregisterMix(info.firstClipId);
 }
 
 void TrackModel::syncronizeMixes(bool finalMove)
@@ -2631,7 +2738,7 @@ void TrackModel::syncronizeMixes(bool finalMove)
     QList<int> toDelete;
     for (const auto &n : m_sameCompositions) {
         int secondClipId = n.first;
-        int firstClip = m_mixList.key(secondClipId, -1);
+        int firstClip = mixFirstClip(secondClipId, -1);
         Q_ASSERT(firstClip > -1);
         if (m_allClips.find(firstClip) == m_allClips.end() || m_allClips.find(secondClipId) == m_allClips.end()) {
             // One of the clip was removed, delete the mix
@@ -2642,7 +2749,7 @@ void TrackModel::syncronizeMixes(bool finalMove)
             field->disconnect_service(transition);
             field->unlock();
             toDelete << secondClipId;
-            m_mixList.remove(firstClip);
+            unregisterMix(firstClip);
             continue;
         }
         // Asjust mix in/out
@@ -2663,7 +2770,7 @@ void TrackModel::syncronizeMixes(bool finalMove)
             field->disconnect_service(transition);
             field->unlock();
             toDelete << secondClipId;
-            m_mixList.remove(firstClip);
+            unregisterMix(firstClip);
         } else {
             transition.set_in_and_out(mixIn, mixOut);
         }
@@ -2742,7 +2849,7 @@ int TrackModel::getSecondMixPartner(int cid) const
 QDomElement TrackModel::mixXml(QDomDocument &document, int cid) const
 {
     QDomElement container = document.createElement(QStringLiteral("mix"));
-    int firstClipId = m_mixList.key(cid);
+    int firstClipId = mixFirstClip(cid, 0);
     container.setAttribute(QStringLiteral("firstClip"), firstClipId);
     container.setAttribute(QStringLiteral("secondClip"), cid);
     if (auto ptr = m_parent.lock()) {
@@ -2843,7 +2950,7 @@ bool TrackModel::loadMix(Mlt::Transition *t)
     std::shared_ptr<AssetParameterModel> asset(
         new AssetParameterModel(std::move(tr), xml, assetId, ObjectId(KdenliveObjectType::TimelineMix, cid2, timelineUuid), QString()));
     m_sameCompositions[cid2] = asset;
-    m_mixList.insert(cid1, cid2);
+    registerMix(cid1, cid2);
     int mixDuration = t->get_length() - 1;
     int mixCutPos = qMin(t->get_int("kdenlive:mixcut"), mixDuration);
     setMixDuration(cid2, mixDuration, mixCutPos);
@@ -2862,8 +2969,8 @@ bool TrackModel::reAssignEndMix(int currentId, int newId)
 {
     Q_ASSERT(m_mixList.contains(currentId));
     int mixedClip = m_mixList.value(currentId);
-    m_mixList.remove(currentId);
-    m_mixList.insert(newId, mixedClip);
+    unregisterMix(currentId);
+    registerMix(newId, mixedClip);
     return true;
 }
 

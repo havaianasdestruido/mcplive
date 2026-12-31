@@ -25,6 +25,10 @@ CompositionModel::CompositionModel(std::weak_ptr<TimelineModel> parent, std::uni
 int CompositionModel::construct(const std::weak_ptr<TimelineModel> &parent, const QString &transitionId, const QString &originalDecimalPoint, int length,
                                 int id, std::unique_ptr<Mlt::Properties> sourceProperties)
 {
+    if (length < 1 || !TransitionsRepository::get()->exists(transitionId)) {
+        qWarning() << "Refusing composition" << transitionId << "length" << length;
+        return -1;
+    }
     std::unique_ptr<Mlt::Transition> transition = TransitionsRepository::get()->getTransition(transitionId);
     transition->set_in_and_out(0, length - 1);
     auto xml = TransitionsRepository::get()->getXml(transitionId);
@@ -98,10 +102,11 @@ bool CompositionModel::requestResize(int size, bool right, Fun &undo, Fun &redo,
     std::function<bool(void)> track_reverse = []() { return true; };
     if (m_currentTrackId != -1) {
         if (auto ptr = m_parent.lock()) {
-            if (ptr->getTrackById(m_currentTrackId)->isLocked()) {
+            auto track = ptr->getTrackById(m_currentTrackId);
+            if (!track || track->isLocked()) {
                 return false;
             }
-            track_operation = ptr->getTrackById(m_currentTrackId)->requestCompositionResize_lambda(m_id, in, out, logUndo);
+            track_operation = track->requestCompositionResize_lambda(m_id, in, out, logUndo);
         } else {
             qDebug() << "Error : Moving composition failed because parent timeline is not available anymore";
             Q_ASSERT(false);
@@ -162,7 +167,9 @@ bool CompositionModel::requestResize(int size, bool right, Fun &undo, Fun &redo,
         UPDATE_UNDO_REDO(refresh, refresh, undo, redo);
         if (m_currentTrackId != -1) {
             if (auto ptr = m_parent.lock()) {
-                track_reverse = ptr->getTrackById(m_currentTrackId)->requestCompositionResize_lambda(m_id, old_in, old_out, logUndo);
+                if (auto track = ptr->getTrackById(m_currentTrackId)) {
+                    track_reverse = track->requestCompositionResize_lambda(m_id, old_in, old_out, logUndo);
+                }
             }
         }
         Fun reverse = [this, track_reverse, roles]() {

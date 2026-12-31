@@ -138,9 +138,11 @@ Fun GroupsModel::destructGroupItem_lambda(int id)
     return [this, id]() {
         removeFromGroup(id);
         auto ptr = m_parent.lock();
-        if (!ptr) Q_ASSERT(false);
         for (int child : m_downLink[id]) {
             m_upLink[child] = -1;
+            if (!ptr) {
+                continue; // timeline already gone (undo during teardown)
+            }
             QModelIndex ix;
             if (ptr->isClip(child)) {
                 ix = ptr->makeClipIndexFromID(child);
@@ -203,39 +205,51 @@ bool GroupsModel::destructGroupItem(int id)
 int GroupsModel::getRootId(int id) const
 {
     READ_LOCK();
-    std::unordered_set<int> seen; // we store visited ids to detect cycles
-    int father = -1;
-    do {
-        Q_ASSERT(m_upLink.count(id) > 0);
-        Q_ASSERT(seen.count(id) == 0);
-        seen.insert(id);
-        father = m_upLink.at(id);
-        if (father != -1) {
-            id = father;
+    // mcplive perf: was allocating an unordered_set (bucket array) on every
+    // call just for cycle detection; getRootId()/isInGroup() run per clip
+    // delegate (GroupedRole) and throughout selection/move handling. A valid
+    // tree reaches the root within m_upLink.size() steps, so bound the walk
+    // by that instead -- zero allocation, and a corrupt cycle now terminates
+    // (assert in debug) instead of looping forever in release builds.
+    const size_t maxSteps = m_upLink.size() + 1;
+    for (size_t step = 0; step < maxSteps; ++step) {
+        auto it = m_upLink.find(id);
+        Q_ASSERT(it != m_upLink.end());
+        if (it == m_upLink.end() || it->second == -1) {
+            return id;
         }
-    } while (father != -1);
+        id = it->second;
+    }
+    Q_ASSERT(false); // cycle in group tree
     return id;
 }
 
 bool GroupsModel::isLeaf(int id) const
 {
     READ_LOCK();
-    Q_ASSERT(m_downLink.count(id) > 0);
-    return m_downLink.at(id).empty();
+    auto it = m_downLink.find(id);
+    Q_ASSERT(it != m_downLink.end());
+    return it != m_downLink.end() && it->second.empty();
 }
 
 bool GroupsModel::isInGroup(int id) const
 {
     READ_LOCK();
-    Q_ASSERT(m_downLink.count(id) > 0);
-    return getRootId(id) != id;
+    // mcplive perf: root != id iff there is a direct parent; was a full
+    // getRootId() walk under a second nested READ_LOCK, per GroupedRole query.
+    auto it = m_upLink.find(id);
+    Q_ASSERT(it != m_upLink.end());
+    return it != m_upLink.end() && it->second != -1;
 }
 
 int GroupsModel::getSplitPartner(int id) const
 {
     READ_LOCK();
-    Q_ASSERT(m_downLink.count(id) > 0);
-    int groupId = m_upLink.at(id);
+    auto upIt = m_upLink.find(id);
+    if (upIt == m_upLink.end()) {
+        return -1;
+    }
+    int groupId = upIt->second;
     if (groupId == -1 || getType(groupId) != GroupType::AVSplit) {
         // clip does not have an AV split partner
         return -1;
@@ -264,9 +278,14 @@ std::unordered_set<int> GroupsModel::getSubtree(int id) const
     while (!queue.empty()) {
         int current = queue.front();
         queue.pop();
-        for (const int &child : m_downLink.at(current)) {
-            result.insert(child);
-            queue.push(child);
+        auto downIt = m_downLink.find(current);
+        if (downIt == m_downLink.end()) {
+            continue;
+        }
+        for (const int &child : downIt->second) {
+            if (result.insert(child).second) {
+                queue.push(child);
+            }
         }
     }
     return result;
@@ -276,16 +295,24 @@ std::unordered_set<int> GroupsModel::getLeaves(int id) const
 {
     READ_LOCK();
     std::unordered_set<int> result;
+    // Visited set: a corrupt cycle in m_downLink would otherwise loop
+    // forever growing the queue (getSubtree already guards this way).
+    std::unordered_set<int> seen;
     std::queue<int> queue;
     queue.push(id);
+    seen.insert(id);
     while (!queue.empty()) {
         int current = queue.front();
         queue.pop();
-        for (const int &child : m_downLink.at(current)) {
-            queue.push(child);
-        }
-        if (m_downLink.at(current).empty()) {
+        auto downIt = m_downLink.find(current);
+        if (downIt == m_downLink.end() || downIt->second.empty()) {
             result.insert(current);
+            continue;
+        }
+        for (const int &child : downIt->second) {
+            if (seen.insert(child).second) {
+                queue.push(child);
+            }
         }
     }
     return result;
@@ -294,14 +321,14 @@ std::unordered_set<int> GroupsModel::getLeaves(int id) const
 std::unordered_set<int> GroupsModel::getDirectChildren(int id) const
 {
     READ_LOCK();
-    Q_ASSERT(m_downLink.count(id) > 0);
-    return m_downLink.at(id);
+    auto it = m_downLink.find(id);
+    return it == m_downLink.end() ? std::unordered_set<int>() : it->second;
 }
 int GroupsModel::getDirectAncestor(int id) const
 {
     READ_LOCK();
-    Q_ASSERT(m_upLink.count(id) > 0);
-    return m_upLink.at(id);
+    auto it = m_upLink.find(id);
+    return it == m_upLink.end() ? -1 : it->second;
 }
 
 void GroupsModel::setGroup(int id, int groupId, bool changeState)
@@ -310,6 +337,22 @@ void GroupsModel::setGroup(int id, int groupId, bool changeState)
     Q_ASSERT(m_upLink.count(id) > 0);
     Q_ASSERT(groupId == -1 || m_downLink.count(groupId) > 0);
     Q_ASSERT(id != groupId);
+    if (m_upLink.count(id) == 0 || (groupId != -1 && m_downLink.count(groupId) == 0)) {
+        qWarning() << "GroupsModel::setGroup: unknown id" << id << groupId;
+        return;
+    }
+    // Reject cycles: making a node a child of its own descendant turned
+    // every tree walk (getLeaves/split/mergeSingleGroups/toJson) into an
+    // infinite loop or unbounded recursion. Walk ancestors of groupId,
+    // bounded by tree size in case the tree is already corrupt.
+    for (int ancestor = groupId, steps = 0; ancestor != -1 && steps <= int(m_upLink.size()); ++steps) {
+        if (ancestor == id) {
+            qWarning() << "GroupsModel::setGroup: refusing cycle" << id << "under" << groupId;
+            return;
+        }
+        auto it = m_upLink.find(ancestor);
+        ancestor = it == m_upLink.end() ? -1 : it->second;
+    }
     removeFromGroup(id);
     m_upLink[id] = groupId;
     if (groupId != -1) {
@@ -352,21 +395,23 @@ void GroupsModel::removeFromGroup(int id)
     QWriteLocker locker(&m_lock);
     Q_ASSERT(m_upLink.count(id) > 0);
     Q_ASSERT(m_downLink.count(id) > 0);
+    if (m_upLink.count(id) == 0) {
+        return;
+    }
     int parent = m_upLink[id];
     if (parent != -1) {
         Q_ASSERT(getType(parent) != GroupType::Leaf);
         m_downLink[parent].erase(id);
         QModelIndex ix;
         auto ptr = m_parent.lock();
-        if (!ptr) Q_ASSERT(false);
-        if (ptr->isClip(id)) {
+        if (ptr && ptr->isClip(id)) {
             ix = ptr->makeClipIndexFromID(id);
-        } else if (ptr->isComposition(id)) {
+        } else if (ptr && ptr->isComposition(id)) {
             ix = ptr->makeCompositionIndexFromID(id);
         }
-        if (ix.isValid()) {
+        if (ptr && ix.isValid()) {
             Q_EMIT ptr->dataChanged(ix, ix, {TimelineModel::GroupedRole});
-        } else if (ptr->isSubTitle(id)) {
+        } else if (ptr && ptr->isSubTitle(id)) {
             ptr->subtitleChanged(id, {TimelineModel::GroupedRole});
         }
         if (m_downLink[parent].size() == 0) {
@@ -526,11 +571,15 @@ bool GroupsModel::split(int id, const std::function<bool(int)> &criterion, Fun &
     // We store also the target type of the new groups
     std::unordered_map<int, GroupType> new_types;
     std::queue<int> queue;
+    std::unordered_set<int> visited;
     queue.push(id);
     int tempId = -10;
     while (!queue.empty()) {
         int current = queue.front();
         queue.pop();
+        if (!visited.insert(current).second || m_downLink.count(current) == 0) {
+            continue; // cycle / stale id
+        }
         if (!isLeaf(current) || criterion(current)) {
             if (isLeaf(current)) {
                 to_move.push_back(current);
@@ -622,6 +671,10 @@ bool GroupsModel::split(int id, const std::function<bool(int)> &criterion, Fun &
             }
         }
         Q_ASSERT(selected != INT_MAX);
+        if (selected == INT_MAX) {
+            qWarning() << "GroupsModel::split: unresolvable group graph, aborting regroup";
+            break;
+        }
         std::unordered_set<int> group;
         for (int elem : new_groups[selected]) {
             group.insert(elem < -1 ? created_id[elem] : elem);

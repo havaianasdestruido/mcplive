@@ -42,32 +42,33 @@ ClipModel::ClipModel(const std::shared_ptr<TimelineModel> &parent, std::shared_p
     m_producer->set("kdenlive:id", binClipId.toUtf8().constData());
     m_producer->set("_kdenlive_cid", m_id);
     std::shared_ptr<ProjectClip> binClip = pCore->projectItemModel()->getClipByBinID(m_binClipId);
-    m_canBeVideo = binClip->hasVideo();
-    m_canBeAudio = binClip->hasAudio();
-    m_clipType = binClip->clipType();
     if (binClip) {
+        m_canBeVideo = binClip->hasVideo();
+        m_canBeAudio = binClip->hasAudio();
+        m_clipType = binClip->clipType();
         m_endlessResize = !binClip->hasLimitedDuration();
     } else {
+        qWarning() << "ClipModel: bin clip not found:" << m_binClipId;
+        m_canBeVideo = false;
+        m_canBeAudio = false;
         m_endlessResize = false;
     }
-    QObject::connect(m_effectStack.get(), &EffectStackModel::dataChanged, m_effectStack.get(),
-                     [&](const QModelIndex &, const QModelIndex &, const QVector<int> &roles) {
-                         if (m_currentTrackId != -1) {
-                             if (auto ptr = m_parent.lock()) {
-                                 QModelIndex ix = ptr->makeClipIndexFromID(m_id);
-                                 Q_EMIT ptr->dataChanged(ix, ix, roles);
-                             }
-                         }
-                     });
-    QObject::connect(m_effectStack.get(), &EffectStackModel::customDataChanged, m_effectStack.get(),
-                     [&](const QModelIndex &, const QModelIndex &, const QVector<int> &roles) {
-                         if (m_currentTrackId != -1) {
-                             if (auto ptr = m_parent.lock()) {
-                                 QModelIndex ix = ptr->makeClipIndexFromID(m_id);
-                                 Q_EMIT ptr->dataChanged(ix, ix, roles);
-                             }
-                         }
-                     });
+    // The effect stack is handed out as shared_ptr (effect panel, MCP tools)
+    // and can outlive this clip, so the lambda must not capture `this`: the
+    // connection context is the stack itself. Resolve liveness through the
+    // timeline instead.
+    auto notifyEffectChange = [parent = m_parent, id = m_id](const QModelIndex &, const QModelIndex &, const QVector<int> &roles) {
+        if (auto ptr = parent.lock()) {
+            if (ptr->isClip(id) && ptr->getClipTrackId(id) != -1) {
+                QModelIndex ix = ptr->makeClipIndexFromID(id);
+                if (ix.isValid()) {
+                    Q_EMIT ptr->dataChanged(ix, ix, roles);
+                }
+            }
+        }
+    };
+    QObject::connect(m_effectStack.get(), &EffectStackModel::dataChanged, m_effectStack.get(), notifyEffectChange);
+    QObject::connect(m_effectStack.get(), &EffectStackModel::customDataChanged, m_effectStack.get(), notifyEffectChange);
 }
 
 int ClipModel::construct(const std::shared_ptr<TimelineModel> &parent, const QString &binClipId, int id, PlaylistState::ClipState state, int audioStream,
@@ -75,6 +76,10 @@ int ClipModel::construct(const std::shared_ptr<TimelineModel> &parent, const QSt
 {
     id = (id == -1 ? TimelineModel::getNextId() : id);
     std::shared_ptr<ProjectClip> binClip = pCore->projectItemModel()->getClipByBinID(binClipId);
+    if (!binClip) {
+        qWarning() << "ClipModel::construct: bin clip not found:" << binClipId;
+        return -1;
+    }
 
     // We refine the state according to what the clip can actually produce
     std::pair<bool, bool> videoAudio = stateToBool(state);
@@ -108,6 +113,10 @@ int ClipModel::construct(const std::shared_ptr<TimelineModel> &parent, const QSt
     // clipModel (due to a mlt limitation, see ProjectClip doc)
     int id = TimelineModel::getNextId();
     std::shared_ptr<ProjectClip> binClip = pCore->projectItemModel()->getClipByBinID(binClipId);
+    if (!binClip) {
+        qWarning() << "ClipModel::construct: bin clip not found:" << binClipId;
+        return -1;
+    }
 
     // We refine the state according to what the clip can actually produce
     std::pair<bool, bool> videoAudio = stateToBool(state);
@@ -1477,6 +1486,10 @@ int ClipModel::getSubPlaylistIndex() const
 
 void ClipModel::setSubPlaylistIndex(int index, int trackId)
 {
+    // Only playlists 0/1 exist (TrackModel::m_playlists[2]); an arbitrary
+    // index from project XML / construct() params was used unchecked as
+    // m_playlists[index], an OOB read/write on the MLT playlist array.
+    index = index == 1 ? 1 : 0;
     if (m_subPlaylistIndex == index) {
         return;
     }
@@ -1488,6 +1501,10 @@ void ClipModel::setSubPlaylistIndex(int index, int trackId)
 
 void ClipModel::setOffset(int offset)
 {
+    // mcplive perf: skip redundant dataChanged (delegate repaint) when unchanged
+    if (m_positionOffset == offset) {
+        return;
+    }
     m_positionOffset = offset;
     if (auto ptr = m_parent.lock()) {
         QModelIndex ix = ptr->makeClipIndexFromID(m_id);

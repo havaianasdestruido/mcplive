@@ -20,6 +20,8 @@
 #include <QDebug>
 #include <QFontInfo>
 
+#include <limits>
+
 #include "core.h"
 #include "doc/kdenlivedoc.h"
 #include "graphicsscenerectmove.h"
@@ -53,6 +55,7 @@
 #include <QTextDocument>
 #include <QTextFragment>
 #include <QtMath>
+#include <limits>
 #include <memory>
 
 #include <QGraphicsBlurEffect>
@@ -61,6 +64,22 @@
 #include <QPainter>
 
 namespace {
+// QDom happily serialises C0 controls verbatim, producing title XML that
+// no parser (including ours) can read back. Strip XML-1.0-invalid chars
+// at the serialisation boundary; tabs/newlines/CR are legal and kept.
+QString xmlSafe(const QString &value)
+{
+    QString out;
+    out.reserve(value.size());
+    for (const QChar ch : value) {
+        const ushort code = ch.unicode();
+        if ((code < 0x20 && ch != QLatin1Char('\t') && ch != QLatin1Char('\n') && ch != QLatin1Char('\r')) || code == 0xfffe || code == 0xffff) {
+            continue;
+        }
+        out += ch;
+    }
+    return out;
+}
 QString titleRichTextHtml(const QTextDocument *source)
 {
     // Qt writes every alpha-zero color as "transparent", discarding its RGB.
@@ -235,10 +254,18 @@ int TitleDocument::base64ToUrl(const QGraphicsItem *item, QDomElement &content, 
     if (embed) {
         if (!item->data(Qt::UserRole + 1).toString().isEmpty()) {
             content.setAttribute(QStringLiteral("base64"), item->data(Qt::UserRole + 1).toString());
+            content.removeAttribute(QStringLiteral("url"));
         } else if (!item->data(Qt::UserRole).toString().isEmpty()) {
-            content.setAttribute(QStringLiteral("base64"), fileToByteArray(item->data(Qt::UserRole).toString()).toBase64().data());
+            const QByteArray data = fileToByteArray(item->data(Qt::UserRole).toString());
+            if (!data.isEmpty()) {
+                content.setAttribute(QStringLiteral("base64"), QString::fromLatin1(data.toBase64()));
+                content.removeAttribute(QStringLiteral("url"));
+            }
+            // Unreadable/missing image: keep the url so the reference is not
+            // silently lost on export; re-import will report it as missing.
+        } else {
+            content.removeAttribute(QStringLiteral("url"));
         }
-        content.removeAttribute(QStringLiteral("url"));
     } else {
         // save for project files to disk
         QString base64 = item->data(Qt::UserRole + 1).toString();
@@ -266,19 +293,31 @@ int TitleDocument::base64ToUrl(const QGraphicsItem *item, QDomElement &content, 
 const QString TitleDocument::extractBase64Image(const QString &titlePath, const QString &data)
 {
     QDir dir(titlePath);
-    dir.mkpath(titlePath);
+    if (!dir.mkpath(titlePath)) {
+        return QString();
+    }
+    const QByteArray decoded = QByteArray::fromBase64(data.toLatin1(), QByteArray::AbortOnBase64DecodingErrors);
+    if (decoded.isEmpty()) {
+        return QString(); // invalid/empty base64: do not write an empty part file
+    }
     const QString filename = dir.absoluteFilePath(QString(QCryptographicHash::hash(data.toLatin1(), QCryptographicHash::Md5).toHex().append(".titlepart")));
-    QFile f(filename);
+    // QSaveFile writes to a temp file and renames over the target, so a
+    // pre-planted symlink at this predictable /tmp path is replaced instead
+    // of followed (which would overwrite the symlink target).
+    QSaveFile f(filename);
     if (f.open(QIODevice::WriteOnly)) {
-        f.write(QByteArray::fromBase64(data.toLatin1()));
-        f.close();
-        return filename;
+        if (f.write(decoded) == decoded.size() && f.commit()) {
+            return filename;
+        }
     }
     return QString();
 }
 
 QDomDocument TitleDocument::xml(QGraphicsRectItem *startv, QGraphicsRectItem *endv, bool embed, const QString &saveFolder)
 {
+    if (m_scene == nullptr) {
+        return {};
+    }
     return xml(m_scene->items(), m_width, m_height, startv, endv, embed, saveFolder.isEmpty() ? m_projectPath : saveFolder);
 }
 
@@ -341,9 +380,9 @@ QDomDocument TitleDocument::xmlItem(const QGraphicsItem *item, int width, int he
         e.setAttribute(QStringLiteral("type"), QStringLiteral("QGraphicsPixmapItem"));
         std::pair<const QString, bool> adjustedPath = pCore->currentDoc()->ensureRelativePath(item->data(Qt::UserRole).toString(), projectPath);
         if (adjustedPath.second) {
-            content.setAttribute(QStringLiteral("url"), adjustedPath.first);
+            content.setAttribute(QStringLiteral("url"), xmlSafe(adjustedPath.first));
         } else {
-            content.setAttribute(QStringLiteral("url"), item->data(Qt::UserRole).toString());
+            content.setAttribute(QStringLiteral("url"), xmlSafe(item->data(Qt::UserRole).toString()));
         }
         base64ToUrl(item, content, embedImages, projectPath);
         break;
@@ -352,9 +391,9 @@ QDomDocument TitleDocument::xmlItem(const QGraphicsItem *item, int width, int he
         e.setAttribute(QStringLiteral("type"), QStringLiteral("QGraphicsSvgItem"));
         std::pair<const QString, bool> adjustedPath = pCore->currentDoc()->ensureRelativePath(item->data(Qt::UserRole).toString(), projectPath);
         if (adjustedPath.second) {
-            content.setAttribute(QStringLiteral("url"), adjustedPath.first);
+            content.setAttribute(QStringLiteral("url"), xmlSafe(adjustedPath.first));
         } else {
-            content.setAttribute(QStringLiteral("url"), item->data(Qt::UserRole).toString());
+            content.setAttribute(QStringLiteral("url"), xmlSafe(item->data(Qt::UserRole).toString()));
         }
         base64ToUrl(item, content, embedImages, projectPath);
         break;
@@ -371,7 +410,7 @@ QDomDocument TitleDocument::xmlItem(const QGraphicsItem *item, int width, int he
         content.setAttribute(QStringLiteral("brushcolor"), colorToString(static_cast<const QGraphicsRectItem *>(item)->brush().color()));
         gradient = item->data(TitleDocument::Gradient).toString();
         if (!gradient.isEmpty()) {
-            content.setAttribute(QStringLiteral("gradient"), gradient);
+            content.setAttribute(QStringLiteral("gradient"), xmlSafe(gradient));
         }
         content.setAttribute(QStringLiteral("cornerRadius"), static_cast<const MyRectItem *>(item)->cornerRadius());
         break;
@@ -387,7 +426,7 @@ QDomDocument TitleDocument::xmlItem(const QGraphicsItem *item, int width, int he
         content.setAttribute(QStringLiteral("brushcolor"), colorToString(static_cast<const QGraphicsEllipseItem *>(item)->brush().color()));
         gradient = item->data(TitleDocument::Gradient).toString();
         if (!gradient.isEmpty()) {
-            content.setAttribute(QStringLiteral("gradient"), gradient);
+            content.setAttribute(QStringLiteral("gradient"), xmlSafe(gradient));
         }
         break;
     case QGraphicsTextItem::Type: {
@@ -403,13 +442,13 @@ QDomDocument TitleDocument::xmlItem(const QGraphicsItem *item, int width, int he
         }
         // Keep legacy plain text first so older Kdenlive/MLT versions still
         // have a usable fallback representation.
-        content.appendChild(doc.createTextNode(t->toPlainText()));
+        content.appendChild(doc.createTextNode(xmlSafe(t->toPlainText())));
 
         // Rich text: additive rich representation. Older readers ignore
         // this child and continue reading the first plain-text node above.
         QDomElement richText = doc.createElement(QStringLiteral("richtext"));
         richText.setAttribute(QStringLiteral("format"), QStringLiteral("qt-html-v1"));
-        richText.appendChild(doc.createTextNode(titleRichTextHtml(t->document())));
+        richText.appendChild(doc.createTextNode(xmlSafe(titleRichTextHtml(t->document()))));
         content.appendChild(richText);
         content.appendChild(TitlerSpacingV1::save(doc, t->document()));  // Rich text
         content.appendChild(TitlerGradientV1::save(doc, t->document())); // Rich text selective gradients
@@ -428,7 +467,7 @@ QDomDocument TitleDocument::xmlItem(const QGraphicsItem *item, int width, int he
         if (font.pixelSize() <= 0) {
             font.setPixelSize(qMax(1, QFontInfo(font).pixelSize()));
         }
-        content.setAttribute(QStringLiteral("font"), font.family());
+        content.setAttribute(QStringLiteral("font"), xmlSafe(font.family()));
         content.setAttribute(QStringLiteral("font-weight"), font.weight());
         content.setAttribute(QStringLiteral("font-pixel-size"), font.pixelSize());
         content.setAttribute(QStringLiteral("font-italic"), static_cast<int>(font.italic()));
@@ -436,7 +475,7 @@ QDomDocument TitleDocument::xmlItem(const QGraphicsItem *item, int width, int he
         content.setAttribute(QStringLiteral("letter-spacing"), QString::number(font.letterSpacing()));
         gradient = item->data(TitleDocument::Gradient).toString();
         if (!gradient.isEmpty()) {
-            content.setAttribute(QStringLiteral("gradient"), gradient);
+            content.setAttribute(QStringLiteral("gradient"), xmlSafe(gradient));
         }
         cur = QTextCursor(t->document());
         cur.select(QTextCursor::Document);
@@ -446,17 +485,17 @@ QDomDocument TitleDocument::xmlItem(const QGraphicsItem *item, int width, int he
             if (t->alignment() == Qt::AlignHCenter) {
                 // grow dimensions on both sides
                 double xcenter = item->pos().x() + (t->baseBoundingRect().width()) / 2;
-                double offset = qMin(xcenter, width - xcenter);
+                double offset = qMax(0.0, qMin(xcenter, width - xcenter));
                 xPosition = xcenter - offset;
                 content.setAttribute(QStringLiteral("box-width"), QString::number(2 * offset));
             } else if (t->alignment() == Qt::AlignRight) {
                 // grow to the left
-                double offset = item->pos().x() + (t->baseBoundingRect().width());
+                double offset = qMax(0.0, item->pos().x() + (t->baseBoundingRect().width()));
                 xPosition = 0;
                 content.setAttribute(QStringLiteral("box-width"), QString::number(offset));
             } else {
                 // left align, grow on right side
-                double offset = width - item->pos().x();
+                double offset = qMax(0.0, width - item->pos().x());
                 content.setAttribute(QStringLiteral("box-width"), QString::number(offset));
             }
         } else {
@@ -489,11 +528,13 @@ QDomDocument TitleDocument::xmlItem(const QGraphicsItem *item, int width, int he
                 content.setAttribute(QStringLiteral("font-outline-color"), colorToString(outlineColor));
             }
         }
-        if (!t->data(100).isNull()) {
-            QStringList effectParams = t->data(100).toStringList();
+        QStringList effectParams = t->data(100).toStringList();
+        if (!effectParams.isEmpty()) {
             QString effectName = effectParams.takeFirst();
             content.setAttribute(QStringLiteral("textwidth"), QString::number(t->sceneBoundingRect().width()));
-            content.setAttribute(effectName, effectParams.join(QLatin1Char(';')));
+            if (!effectName.isEmpty()) {
+                content.setAttribute(effectName, effectParams.join(QLatin1Char(';')));
+            }
         }
 
         // Only save when necessary.
@@ -507,8 +548,8 @@ QDomDocument TitleDocument::xmlItem(const QGraphicsItem *item, int width, int he
             content.setAttribute(QStringLiteral("alignment"), int(t->alignment()));
         }
 
-        content.setAttribute(QStringLiteral("shadow"), t->shadowInfo().join(QLatin1Char(';')));
-        content.setAttribute(QStringLiteral("typewriter"), t->twInfo().join(QLatin1Char(';')));
+        content.setAttribute(QStringLiteral("shadow"), xmlSafe(t->shadowInfo().join(QLatin1Char(';'))));
+        content.setAttribute(QStringLiteral("typewriter"), xmlSafe(t->twInfo().join(QLatin1Char(';'))));
         break;
     }
     default:
@@ -526,8 +567,10 @@ QDomDocument TitleDocument::xmlItem(const QGraphicsItem *item, int width, int he
     }
     if (!item->data(TitleDocument::RotateFactor).isNull()) {
         QList<QVariant> rotlist = item->data(TitleDocument::RotateFactor).toList();
-        tr.setAttribute(QStringLiteral("rotation"),
-                        QStringLiteral("%1,%2,%3").arg(rotlist[0].toDouble()).arg(rotlist[1].toDouble()).arg(rotlist[2].toDouble()));
+        if (rotlist.size() >= 3) {
+            tr.setAttribute(QStringLiteral("rotation"),
+                            QStringLiteral("%1,%2,%3").arg(rotlist[0].toDouble()).arg(rotlist[1].toDouble()).arg(rotlist[2].toDouble()));
+        }
     }
     tr.appendChild(doc.createTextNode(QStringLiteral("%1,%2,%3,%4,%5,%6,%7,%8,%9")
                                           .arg(transform.m11())
@@ -579,10 +622,19 @@ bool TitleDocument::saveDocument(const QUrl &url, QGraphicsRectItem *startv, QGr
         return false;
     }
 
+    if (url.toLocalFile().isEmpty()) {
+        return false;
+    }
     QDomDocument doc = xml(startv, endv, embed, QDir::cleanPath(url.adjusted(QUrl::RemoveFilename).toLocalFile()) + QLatin1Char('/'));
+    if (doc.isNull()) {
+        return false;
+    }
+    duration = qMax(1, duration);
     doc.documentElement().setAttribute(QStringLiteral("duration"), duration);
-    // keep some time for backwards compatibility (opening projects with older versions) - 26/12/12
-    doc.documentElement().setAttribute(QStringLiteral("out"), duration);
+    // Backwards compatibility: out is the last frame, duration - 1, as
+    // TitleWidget::xml writes it. Writing duration made saved .kdenlivetitle
+    // files one frame longer when read through the out fallback.
+    doc.documentElement().setAttribute(QStringLiteral("out"), duration - 1);
     return Xml::docContentToFile(doc, url.toLocalFile());
 }
 
@@ -593,18 +645,23 @@ int TitleDocument::loadFromXml(const QString &path, const QDomDocument &doc, Gra
 
     QList<QGraphicsItem *> items;
 
-    int width, height;
+    int width = m_width;
+    int height = m_height;
     int res = loadFromXml(path, doc, items, width, height, scene, startv, endv, duration, m_missingElements);
 
-    if (m_width != width || m_height != height) {
+    if (width > 0 && height > 0 && (m_width != width || m_height != height)) {
         KMessageBox::information(QApplication::activeWindow(), i18n("This title clip was created with a different frame size."), i18n("Title Profile"));
         // TODO: convert using QTransform
         m_width = width;
         m_height = height;
     }
 
-    for (auto i : std::as_const(items)) {
-        m_scene->addItem(i);
+    if (m_scene != nullptr) {
+        for (auto i : std::as_const(items)) {
+            m_scene->addItem(i);
+        }
+    } else {
+        qDeleteAll(items);
     }
     return res;
 }
@@ -618,11 +675,24 @@ int TitleDocument::loadFromXml(const QString &path, const QDomDocument &doc, QLi
     gitems.clear();
 
     missingElements = 0;
+    // Static overload: keep a sane caller-provided size, else default.
+    width = (width > 0 && width <= 32768) ? width : 1280;
+    height = (height > 0 && height <= 32768) ? height : 720;
+    int durationValue = 0;
+    if (!duration) {
+        duration = &durationValue;
+    }
     QDomNodeList titles = doc.elementsByTagName(QStringLiteral("kdenlivetitle"));
     // TODO: Check if the opened title size is equal to project size, otherwise warn user and rescale
     if (doc.documentElement().hasAttribute(QStringLiteral("width")) && doc.documentElement().hasAttribute(QStringLiteral("height"))) {
-        width = doc.documentElement().attribute(QStringLiteral("width")).toInt();
-        height = doc.documentElement().attribute(QStringLiteral("height")).toInt();
+        const int parsedWidth = doc.documentElement().attribute(QStringLiteral("width")).toInt();
+        const int parsedHeight = doc.documentElement().attribute(QStringLiteral("height")).toInt();
+        // Keep the caller's size for missing/invalid values and clamp absurd
+        // sizes from corrupt titles before they reach pixmap/scene allocation.
+        if (parsedWidth > 0 && parsedHeight > 0) {
+            width = qMin(parsedWidth, 16384);
+            height = qMin(parsedHeight, 16384);
+        }
     } else {
         // Document has no size info, it is likely an old version title, so ignore viewport data
         QDomNodeList viewportlist = doc.documentElement().elementsByTagName(QStringLiteral("startviewport"));
@@ -634,12 +704,17 @@ int TitleDocument::loadFromXml(const QString &path, const QDomDocument &doc, QLi
             doc.documentElement().removeChild(viewportlist.at(0));
         }
     }
-    if (doc.documentElement().hasAttribute(QStringLiteral("duration"))) {
-        *duration = doc.documentElement().attribute(QStringLiteral("duration")).toInt();
-    } else if (doc.documentElement().hasAttribute(QStringLiteral("out"))) {
-        *duration = doc.documentElement().attribute(QStringLiteral("out")).toInt();
-    } else {
-        *duration = Timecode().getFrameCount(KdenliveSettings::title_duration());
+    if (duration) {
+        if (doc.documentElement().hasAttribute(QStringLiteral("duration"))) {
+            *duration = doc.documentElement().attribute(QStringLiteral("duration")).toInt();
+        } else if (doc.documentElement().hasAttribute(QStringLiteral("out"))) {
+            *duration = doc.documentElement().attribute(QStringLiteral("out")).toInt();
+        } else {
+            *duration = Timecode().getFrameCount(KdenliveSettings::title_duration());
+        }
+        if (*duration <= 0) {
+            *duration = Timecode().getFrameCount(KdenliveSettings::title_duration());
+        }
     }
 
     int maxZValue = 0;
@@ -669,16 +744,23 @@ int TitleDocument::loadFromXml(const QString &path, const QDomDocument &doc, QLi
                     }
                     scene->setBackgroundBrush(QBrush(color));
                 }
-            } else if (itemNode.nodeName() == QLatin1String("startviewport") && (startv != nullptr)) {
-                QString rect = itemNode.attributes().namedItem(QStringLiteral("rect")).nodeValue();
-                QRectF r = stringToRect(rect);
-                startv->setRect(0, 0, r.width(), r.height());
-                startv->setPos(r.topLeft());
-            } else if (itemNode.nodeName() == QLatin1String("endviewport") && (endv != nullptr)) {
-                QString rect = itemNode.attributes().namedItem(QStringLiteral("rect")).nodeValue();
-                QRectF r = stringToRect(rect);
-                endv->setRect(0, 0, r.width(), r.height());
-                endv->setPos(r.topLeft());
+            } else if ((itemNode.nodeName() == QLatin1String("startviewport") && (startv != nullptr)) ||
+                       (itemNode.nodeName() == QLatin1String("endviewport") && (endv != nullptr))) {
+                // The viewports drive the scroll/zoom animation in the MLT
+                // producer. A corrupt rect (nan/inf, zero or negative size
+                // after normalization, absurd dimensions) used to be
+                // applied verbatim: the scene item got a non-finite
+                // geometry and the same values were written back on save,
+                // poisoning every later render. Keep the current viewport
+                // instead of applying an unusable one.
+                QGraphicsRectItem *viewport = itemNode.nodeName() == QLatin1String("startviewport") ? startv : endv;
+                const QRectF r = stringToRect(itemNode.attributes().namedItem(QStringLiteral("rect")).nodeValue());
+                if (qIsFinite(r.x()) && qIsFinite(r.y()) && qIsFinite(r.width()) && qIsFinite(r.height()) && r.width() >= 1 && r.height() >= 1) {
+                    viewport->setRect(0, 0, qMin(r.width(), 32768.0), qMin(r.height(), 32768.0));
+                    viewport->setPos(qBound(-1e6, r.x(), 1e6), qBound(-1e6, r.y(), 1e6));
+                } else {
+                    qWarning() << "Ignoring invalid title animation viewport rect:" << itemNode.attributes().namedItem(QStringLiteral("rect")).nodeValue();
+                }
             }
         }
     }
@@ -693,6 +775,7 @@ QGraphicsItem *TitleDocument::loadItemFromXml(const QDomNode &itemNode, const QS
     QGraphicsItem *gitem = nullptr;
     int zValue = itemNode.attributes().namedItem(QStringLiteral("z-index")).nodeValue().toInt();
     double xPosition = itemNode.namedItem(QStringLiteral("position")).attributes().namedItem(QStringLiteral("x")).nodeValue().toDouble();
+    xPosition = qIsFinite(xPosition) ? qBound(-1e6, xPosition, 1e6) : 0.0;
     if (zValue > -1000) {
         if (itemNode.attributes().namedItem(QStringLiteral("type")).nodeValue() == QLatin1String("QGraphicsTextItem")) {
             QDomNamedNodeMap txtProperties = itemNode.namedItem(QStringLiteral("content")).attributes();
@@ -704,7 +787,7 @@ QGraphicsItem *TitleDocument::loadItemFromXml(const QDomNode &itemNode, const QS
                 font.setBold(node.nodeValue().toInt() != 0);
             } else {
                 // New: Font weight (QFont::)
-                font.setWeight(QFont::Weight(txtProperties.namedItem(QStringLiteral("font-weight")).nodeValue().toInt()));
+                font.setWeight(QFont::Weight(qBound(1, txtProperties.namedItem(QStringLiteral("font-weight")).nodeValue().toInt(), 1000)));
             }
             // font.setBold(txtProperties.namedItem("font-bold").nodeValue().toInt());
             font.setItalic(txtProperties.namedItem(QStringLiteral("font-italic")).nodeValue().toInt() != 0);
@@ -718,11 +801,14 @@ QGraphicsItem *TitleDocument::loadItemFromXml(const QDomNode &itemNode, const QS
                                          i18n("Text Clips Updated"));
                 QFont f2;
                 f2.setPointSize(txtProperties.namedItem(QStringLiteral("font-size")).nodeValue().toInt());
-                font.setPixelSize(QFontInfo(f2).pixelSize());
+                font.setPixelSize(qBound(1, QFontInfo(f2).pixelSize(), 10000));
             } else {
-                font.setPixelSize(txtProperties.namedItem(QStringLiteral("font-pixel-size")).nodeValue().toInt());
+                font.setPixelSize(qBound(1, txtProperties.namedItem(QStringLiteral("font-pixel-size")).nodeValue().toInt(), 10000));
             }
-            font.setLetterSpacing(QFont::AbsoluteSpacing, txtProperties.namedItem(QStringLiteral("letter-spacing")).nodeValue().toInt());
+            {
+                const double spacing = txtProperties.namedItem(QStringLiteral("letter-spacing")).nodeValue().toDouble();
+                font.setLetterSpacing(QFont::AbsoluteSpacing, qIsFinite(spacing) ? qBound(-1000.0, spacing, 1000.0) : 0.0);
+            }
             QColor col(stringToColor(txtProperties.namedItem(QStringLiteral("font-color")).nodeValue()));
 
             QDomElement contentElement = itemNode.namedItem(QStringLiteral("content")).toElement();
@@ -768,7 +854,7 @@ QGraphicsItem *TitleDocument::loadItemFromXml(const QDomNode &itemNode, const QS
             }
 
             if (!txtProperties.namedItem(QStringLiteral("line-spacing")).isNull()) {
-                int lineSpacing = txtProperties.namedItem(QStringLiteral("line-spacing")).nodeValue().toInt();
+                int lineSpacing = qBound(0, txtProperties.namedItem(QStringLiteral("line-spacing")).nodeValue().toInt(), 10000);
                 QTextBlockFormat format;
                 format.setLineHeight(lineSpacing, QTextBlockFormat::LineDistanceHeight);
                 cursor.mergeBlockFormat(format);
@@ -799,7 +885,11 @@ QGraphicsItem *TitleDocument::loadItemFromXml(const QDomNode &itemNode, const QS
             }
 
             if (!txtProperties.namedItem(QStringLiteral("alignment")).isNull()) {
-                txt->setAlignment(Qt::Alignment(txtProperties.namedItem(QStringLiteral("alignment")).nodeValue().toInt()));
+                const int alignment = txtProperties.namedItem(QStringLiteral("alignment")).nodeValue().toInt()
+                                      & int(Qt::AlignHorizontal_Mask | Qt::AlignVertical_Mask);
+                if (alignment != 0) {
+                    txt->setAlignment(Qt::Alignment(alignment));
+                }
             }
 
             // Restore presentation brushes after alignment has finalized layout.
@@ -834,9 +924,11 @@ QGraphicsItem *TitleDocument::loadItemFromXml(const QDomNode &itemNode, const QS
             if (txt->toPlainText() == QLatin1String("%s")) {
                 // template text box, adjust size for later replacement text
                 if (txt->alignment() == Qt::AlignHCenter) {
-                    // grow dimensions on both sides
-                    double boxWidth = txtProperties.namedItem(QStringLiteral("box-width")).nodeValue().toDouble();
-                    double xcenter = (boxWidth - xPosition) / 2.0;
+                    // Saved x is the box left edge; its centre is
+                    // x + boxWidth/2 (the old (boxWidth - x)/2 formula
+                    // teleported right-side templates off-screen).
+                    double boxWidth = qMax(0.0, txtProperties.namedItem(QStringLiteral("box-width")).nodeValue().toDouble());
+                    double xcenter = xPosition + boxWidth / 2.0;
                     xPosition = xcenter - txt->boundingRect().width() / 2;
                 } else if (txt->alignment() == Qt::AlignRight) {
                     // grow to the left
@@ -853,7 +945,9 @@ QGraphicsItem *TitleDocument::loadItemFromXml(const QDomNode &itemNode, const QS
             QString br_str = rectProperties.namedItem(QStringLiteral("brushcolor")).nodeValue();
             QString pen_str = rectProperties.namedItem(QStringLiteral("pencolor")).nodeValue();
             double penwidth = rectProperties.namedItem(QStringLiteral("penwidth")).nodeValue().toDouble();
+            penwidth = qIsFinite(penwidth) ? qBound(0.0, penwidth, 1000.0) : 0.0;
             double cornerRadius = rectProperties.namedItem(QStringLiteral("cornerRadius")).nodeValue().toDouble();
+            cornerRadius = qIsFinite(cornerRadius) ? qBound(0.0, cornerRadius, 100000.0) : 0.0;
             auto *rec = new MyRectItem();
             rec->setRect(stringToRect(rect));
             if (penwidth > 0) {
@@ -879,6 +973,7 @@ QGraphicsItem *TitleDocument::loadItemFromXml(const QDomNode &itemNode, const QS
             QString br_str = ellipseProperties.namedItem(QStringLiteral("brushcolor")).nodeValue();
             QString pen_str = ellipseProperties.namedItem(QStringLiteral("pencolor")).nodeValue();
             double penwidth = ellipseProperties.namedItem(QStringLiteral("penwidth")).nodeValue().toDouble();
+            penwidth = qIsFinite(penwidth) ? qBound(0.0, penwidth, 1000.0) : 0.0;
             auto *ellipse = new MyEllipseItem();
             ellipse->setRect(stringToRect(rect));
             if (penwidth > 0) {
@@ -914,6 +1009,11 @@ QGraphicsItem *TitleDocument::loadItemFromXml(const QDomNode &itemNode, const QS
                 }
             } else {
                 pix.loadFromData(QByteArray::fromBase64(base64.toLatin1()));
+                if (pix.isNull()) {
+                    pix = createInvalidPixmap(url, width / 4, height / 4);
+                    missingElements++;
+                    missing = true;
+                }
             }
             auto *rec = new MyPixmapItem(pix);
             if (missing) {
@@ -939,7 +1039,12 @@ QGraphicsItem *TitleDocument::loadItemFromXml(const QDomNode &itemNode, const QS
             } else {
                 rec = new MySvgItem();
                 QSvgRenderer *renderer = new QSvgRenderer(QByteArray::fromBase64(base64.toLatin1()), rec);
-                rec->setSharedRenderer(renderer);
+                if (!renderer->isValid()) {
+                    delete rec;
+                    rec = nullptr;
+                } else {
+                    rec->setSharedRenderer(renderer);
+                }
                 // QString elem=rec->elementId();
                 // QRectF bounds = renderer->boundsOnElement(elem);
             }
@@ -962,36 +1067,45 @@ QGraphicsItem *TitleDocument::loadItemFromXml(const QDomNode &itemNode, const QS
     }
     // pos and transform
     if (gitem) {
-        QPointF p(xPosition, itemNode.namedItem(QStringLiteral("position")).attributes().namedItem(QStringLiteral("y")).nodeValue().toDouble());
+        const double yPosition = itemNode.namedItem(QStringLiteral("position")).attributes().namedItem(QStringLiteral("y")).nodeValue().toDouble();
+        QPointF p(qIsFinite(xPosition) ? qBound(-100000.0, xPosition, 100000.0) : 0.0,
+                  qIsFinite(yPosition) ? qBound(-100000.0, yPosition, 100000.0) : 0.0);
         gitem->setPos(p);
         QDomElement trans = itemNode.namedItem(QStringLiteral("position")).firstChild().toElement();
         gitem->setTransform(stringToTransform(trans.firstChild().nodeValue()));
         QString rotate = trans.attribute(QStringLiteral("rotation"));
         if (!rotate.isEmpty()) {
-            gitem->setData(TitleDocument::RotateFactor, stringToList(rotate));
+            const QList<QVariant> rotList = stringToList(rotate);
+            if (rotList.size() >= 3) {
+                gitem->setData(TitleDocument::RotateFactor, rotList);
+            }
         }
         QString zoom = trans.attribute(QStringLiteral("zoom"));
         if (!zoom.isEmpty()) {
             gitem->setData(TitleDocument::ZoomFactor, zoom.toInt());
         }
-        if (zValue >= maxZValue) {
+        if (zValue >= maxZValue && zValue < std::numeric_limits<int>::max()) {
             maxZValue = zValue + 1;
         }
         gitem->setZValue(zValue);
         gitem->setFlags(QGraphicsItem::ItemIsMovable | QGraphicsItem::ItemIsSelectable | QGraphicsItem::ItemSendsGeometryChanges);
 
-        // effects
+        // effects. Text items own a modeled shadow effect (the "shadow"
+        // attribute / rich-text shadows); a generic blur/drop-shadow node
+        // must not replace it via setGraphicsEffect(), which deletes the
+        // previous effect and left MyTextItem with a dangling pointer.
         QDomNode eff = itemNode.namedItem(QStringLiteral("effect"));
-        if (!eff.isNull()) {
+        if (!eff.isNull() && gitem->type() != QGraphicsTextItem::Type) {
             QDomElement e = eff.toElement();
             if (e.attribute(QStringLiteral("type")) == QLatin1String("blur")) {
                 auto *blur = new QGraphicsBlurEffect();
-                blur->setBlurRadius(e.attribute(QStringLiteral("blurradius")).toInt());
+                blur->setBlurRadius(qBound(0, e.attribute(QStringLiteral("blurradius")).toInt(), 99));
                 gitem->setGraphicsEffect(blur);
             } else if (e.attribute(QStringLiteral("type")) == QLatin1String("shadow")) {
                 auto *shadow = new QGraphicsDropShadowEffect();
-                shadow->setBlurRadius(e.attribute(QStringLiteral("blurradius")).toInt());
-                shadow->setOffset(e.attribute(QStringLiteral("xoffset")).toInt(), e.attribute(QStringLiteral("yoffset")).toInt());
+                shadow->setBlurRadius(qBound(0, e.attribute(QStringLiteral("blurradius")).toInt(), 99));
+                shadow->setOffset(qBound(-100, e.attribute(QStringLiteral("xoffset")).toInt(), 100),
+                                  qBound(-100, e.attribute(QStringLiteral("yoffset")).toInt(), 100));
                 gitem->setGraphicsEffect(shadow);
             }
         }
@@ -1007,6 +1121,8 @@ int TitleDocument::invalidCount() const
 
 QPixmap TitleDocument::createInvalidPixmap(const QString &url, int width, int height)
 {
+    width = qBound(16, width, 4096);
+    height = qBound(16, height, 4096);
     QPixmap pix(width, height);
     QIcon icon = QIcon::fromTheme(QStringLiteral("emblem-warning"));
     pix.fill(QColor(255, 0, 0, 50));
@@ -1043,7 +1159,12 @@ QRectF TitleDocument::stringToRect(const QString &s)
     if (l.size() < 4) {
         return {};
     }
-    return QRectF(l.at(0).toDouble(), l.at(1).toDouble(), l.at(2).toDouble(), l.at(3).toDouble()).normalized();
+    const double x = l.at(0).toDouble(), y = l.at(1).toDouble(), w = l.at(2).toDouble(), h = l.at(3).toDouble();
+    if (!qIsFinite(x) || !qIsFinite(y) || !qIsFinite(w) || !qIsFinite(h)) {
+        return {};
+    }
+    return QRectF(qBound(-100000.0, x, 100000.0), qBound(-100000.0, y, 100000.0), qBound(-100000.0, w, 100000.0), qBound(-100000.0, h, 100000.0))
+        .normalized();
 }
 
 QColor TitleDocument::stringToColor(const QString &s)
@@ -1052,7 +1173,7 @@ QColor TitleDocument::stringToColor(const QString &s)
     if (l.size() < 4) {
         return QColor();
     }
-    return {l.at(0).toInt(), l.at(1).toInt(), l.at(2).toInt(), l.at(3).toInt()};
+    return {qBound(0, l.at(0).toInt(), 255), qBound(0, l.at(1).toInt(), 255), qBound(0, l.at(2).toInt(), 255), qBound(0, l.at(3).toInt(), 255)};
 }
 
 QTransform TitleDocument::stringToTransform(const QString &s)
@@ -1061,8 +1182,15 @@ QTransform TitleDocument::stringToTransform(const QString &s)
     if (l.size() < 9) {
         return QTransform();
     }
-    return {l.at(0).toDouble(), l.at(1).toDouble(), l.at(2).toDouble(), l.at(3).toDouble(), l.at(4).toDouble(),
-            l.at(5).toDouble(), l.at(6).toDouble(), l.at(7).toDouble(), l.at(8).toDouble()};
+    double v[9];
+    for (int i = 0; i < 9; ++i) {
+        v[i] = l.at(i).toDouble();
+        if (!qIsFinite(v[i])) {
+            return QTransform();
+        }
+        v[i] = qBound(-100000.0, v[i], 100000.0);
+    }
+    return {v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8]};
 }
 
 QList<QVariant> TitleDocument::stringToList(const QString &s)
@@ -1071,7 +1199,11 @@ QList<QVariant> TitleDocument::stringToList(const QString &s)
     if (l.size() < 3) {
         return QList<QVariant>();
     }
-    return QList<QVariant>() << QVariant(l.at(0).toDouble()) << QVariant(l.at(1).toDouble()) << QVariant(l.at(2).toDouble());
+    const double a = l.at(0).toDouble(), b = l.at(1).toDouble(), c = l.at(2).toDouble();
+    if (!qIsFinite(a) || !qIsFinite(b) || !qIsFinite(c)) {
+        return QList<QVariant>();
+    }
+    return QList<QVariant>() << QVariant(a) << QVariant(b) << QVariant(c);
 }
 
 int TitleDocument::frameWidth() const

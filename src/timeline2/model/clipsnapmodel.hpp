@@ -8,7 +8,7 @@
 #include "snapmodel.hpp"
 
 #include <memory>
-#include <unordered_set>
+#include <unordered_map>
 
 class MarkerListModel;
 
@@ -41,11 +41,17 @@ public:
 private:
     std::weak_ptr<SnapModel> m_registeredSnap;
     std::weak_ptr<MarkerListModel> m_parentModel;
-    std::unordered_set<int> m_snapPoints;
-    int m_inPoint;
-    int m_outPoint;
+    // Position -> multiplicity: addPoint() forwards every call to the
+    // timeline SnapModel count, so duplicate adds must be counted here
+    // too or removeAllSnaps() can never balance them.
+    std::unordered_map<int, int> m_snapPoints;
+    // Empty range until registerSnapModel(): setReferenceModel() can deliver
+    // existing markers via addPoint() before in/out/position are known, and
+    // those points are replayed by addAllSnaps() at registration time.
+    int m_inPoint{0};
+    int m_outPoint{-1};
     int m_mixPoint{0};
-    int m_position;
+    int m_position{0};
     double m_speed{1.};
     void addAllSnaps();
     void removeAllSnaps();

@@ -188,7 +188,8 @@ QString TransitionsRepository::assetPreferredListPath() const
 
 std::unique_ptr<Mlt::Transition> TransitionsRepository::getTransition(const QString &transitionId) const
 {
-    qDebug() << "===== QUERYING TRANSITION: " << transitionId;
+    // No qDebug here: this runs once per track on every compositing rebuild,
+    // and unconditional debug formatting/IO is pure overhead in that path.
     Q_ASSERT(exists(transitionId));
     QString service_name = m_assets.at(transitionId).mltId;
     // We create the Mlt element from its name
@@ -218,28 +219,48 @@ bool TransitionsRepository::isLuma(const QString &transitionId) const
 
 const QString TransitionsRepository::getCompositingTransition()
 {
-    if (KdenliveSettings::gpu_accel()) {
-        return QStringLiteral("movit.overlay");
+    // Read each setting once (the old code read preferredcomposite() up to
+    // three times, each a KConfig lookup) and cache the resolved service:
+    // rebuilds happen on every track/sequence change, while the inputs only
+    // change when the user edits settings. The auto label is part of the key
+    // so a language switch cannot return a stale result.
+    const bool gpuAccel = KdenliveSettings::gpu_accel();
+    const QString preferred = KdenliveSettings::preferredcomposite();
+    const QString autoLabel = i18n("auto");
+    if (m_compositingCacheValid && gpuAccel == m_cachedGpuAccel && preferred == m_cachedPreferredComposite && autoLabel == m_cachedAutoLabel) {
+        return m_cachedCompositingTransition;
     }
-    if (KdenliveSettings::preferredcomposite().isEmpty() || KdenliveSettings::preferredcomposite() == i18n("auto")) {
+    QString result;
+    if (gpuAccel) {
+        result = QStringLiteral("movit.overlay");
+    } else if (preferred.isEmpty() || preferred == autoLabel) {
         // If auto, default to qtblend
-        QString qtblendTransiton = QStringLiteral("qtblend");
-        if (exists(qtblendTransiton)) {
-            return qtblendTransiton;
+        const QString qtblendTransition = QStringLiteral("qtblend");
+        if (exists(qtblendTransition)) {
+            result = qtblendTransition;
         }
-    } else if (exists(KdenliveSettings::preferredcomposite())) {
-        return KdenliveSettings::preferredcomposite();
+    } else if (exists(preferred)) {
+        result = preferred;
     }
-    QStringList trackComposites = KdenliveSettings::compositingList();
-    while (!trackComposites.isEmpty()) {
-        const QString &cmp = trackComposites.takeFirst();
-        if (exists(cmp)) {
-            qDebug() << ":::: USING TRACK COMPOSITING: " << cmp;
-            return cmp;
+    if (result.isEmpty()) {
+        // Range-for instead of takeFirst() in a loop (O(n^2) shifts).
+        const QStringList trackComposites = KdenliveSettings::compositingList();
+        for (const QString &cmp : trackComposites) {
+            if (exists(cmp)) {
+                result = cmp;
+                break;
+            }
         }
     }
-    qWarning() << "no compositing found";
-    return QString();
+    if (result.isEmpty()) {
+        qWarning() << "no compositing found";
+    }
+    m_cachedCompositingTransition = result;
+    m_cachedPreferredComposite = preferred;
+    m_cachedAutoLabel = autoLabel;
+    m_cachedGpuAccel = gpuAccel;
+    m_compositingCacheValid = true;
+    return result;
 }
 
 const QMap<QString, QString> TransitionsRepository::getAudioTransitions() const

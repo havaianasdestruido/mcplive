@@ -25,6 +25,9 @@ public:
     */
     void setFilterType(bool enabled, AssetListType::AssetType type);
     void reloadFilterOnFavorite() override;
+    /** @brief Re-read the 10-bit filter settings and refilter (filter only,
+     * no re-sort). Call after transitionsFilter/tenbitpipeline changed. */
+    void refreshTenBitFilter();
 
 protected:
     bool filterType(const std::shared_ptr<TreeItem> &item) const;
@@ -32,4 +35,8 @@ protected:
 
     bool m_type_enabled;
     AssetListType::AssetType m_type_value;
+    /** @brief transitionsFilter() && tenbitpipeline(), snapshotted in
+     * refreshTenBitFilter()/ctor instead of two config getters per item
+     * per search keystroke. */
+    bool m_tenBitFilterActive{false};
 };

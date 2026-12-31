@@ -9,11 +9,14 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 
 #include "richtextshadow.h"
 
+#include <QFont>
 #include <QGraphicsEffect>
+#include <QPointer>
 #include <QGraphicsScene>
 #include <QGraphicsSvgItem>
 #include <QGraphicsTextItem>
 #include <QPen>
+#include <QTextOption>
 
 class MyQGraphicsEffect : public QGraphicsEffect
 {
@@ -82,7 +85,53 @@ private:
     QPen m_outlinePen{Qt::NoPen};
     qreal m_outlineMargin{0};
     QRectF m_inkBounds;
-    MyQGraphicsEffect *m_shadowEffect;
+    // QPointer: setGraphicsEffect() takes ownership and deletes the
+    // previous effect, so an external replacement (e.g. a title XML
+    // <effect type="blur"> node applied in loadItemFromXml) destroys
+    // this object behind our back. A raw pointer dangled and the next
+    // boundingRect()/updateShadow() dereferenced freed memory.
+    QPointer<MyQGraphicsEffect> m_shadowEffect;
+    // Cached outline strokes (document coordinates), rebuilt only when the
+    // document or layout inputs below change. Repaints of an unchanged item
+    // (caret blink, drag, selection, zoom) replay them instead of rebuilding
+    // a QPainterPath per glyph. Invalidated on contentsChanged via
+    // doUpdateGeometry(); the key also covers layout-only changes that do
+    // not bump QTextDocument::revision() (text width, default font).
+    QVector<TitlerOutline::Stroke> m_outlineStrokes;
+    bool m_outlineStrokesValid{false};
+    int m_outlineCacheRevision{-1};
+    QPen m_outlineCachePen{Qt::NoPen};
+    qreal m_outlineCacheTextWidth{-1};
+    qreal m_outlineCacheMargin{-1};
+    qreal m_outlineCacheIndentWidth{-1};
+    QFont m_outlineCacheFont;
+    QFont m_outlineCacheDefaultFont;
+    QTextOption m_outlineCacheTextOption;
+    // Shadow render cache key, same idea as the outline cache above: the
+    // shadow image/layers are a pure function of these inputs, and a single
+    // edit reaches updateShadow() twice (contentsChanged -> doUpdateGeometry,
+    // plus the explicit doUpdateGeometry() in applyShadowProperty/setOutline),
+    // each time redrawing, tinting and blurring a full-size image.
+    bool m_shadowCacheValid{false};
+    int m_shadowCacheRevision{-1};
+    QPen m_shadowCachePen{Qt::NoPen};
+    qreal m_shadowCacheTextWidth{-1};
+    qreal m_shadowCacheMargin{-1};
+    qreal m_shadowCacheIndentWidth{-1};
+    QFont m_shadowCacheFont;
+    QFont m_shadowCacheDefaultFont;
+    QTextOption m_shadowCacheTextOption;
+    QSizeF m_shadowCachePageSize;
+    QRectF m_shadowCacheBaseRect;
+    QRectF m_shadowCacheInkBounds;
+    qreal m_shadowCacheOutlineMargin{-1};
+    bool m_shadowCacheEnabled{false};
+    int m_shadowCacheBlur{0};
+    QPoint m_shadowCacheOffset;
+    QColor m_shadowCacheColor;
+    QColor m_shadowCacheTextColor;
+    QString m_shadowCacheGradient;
+    const QVector<TitlerOutline::Stroke> &outlineStrokes();
     void updateShadow();
     void blurShadow(QImage &image, int radius);
     void refreshFormat();
@@ -201,10 +250,23 @@ private:
     bool m_createdText{false};
     bool m_moveStarted{false};
     bool m_pan{false};
-    QList<QGraphicsItem *> m_lastSnapPreviews;
     int m_frameWidth;
     int m_frameHeight;
     bool m_dragAllowed{false};
+    // Snap guide lines are drawn in drawForeground() instead of being added
+    // as QGraphicsLineItems: creating/deleting scene items on every mouse
+    // move churned the BSP index and forced extra dirty-region work.
+    QLineF m_snapLineX;
+    QLineF m_snapLineY;
+    bool m_snapLineXValid{false};
+    bool m_snapLineYValid{false};
+    bool m_snapLineXDotted{false};
+    bool m_snapLineYDotted{false};
+    void clearSnapPreviews();
+    // Last cursor pushed to the views, to skip redundant setCursor() calls
+    // on every hover mouse-move.
+    Qt::CursorShape m_lastCursorShape{Qt::ArrowCursor};
+    bool m_lastCursorValid{false};
 
 Q_SIGNALS:
     void itemMoved();

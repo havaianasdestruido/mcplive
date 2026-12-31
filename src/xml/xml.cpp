@@ -8,6 +8,131 @@
 #include <QFile>
 #include <QSaveFile>
 
+
+namespace {
+// a17-fuzz: nesting-depth scanner (see xml.hpp). Templated on the code unit
+// so UTF-8 bytes (ASCII delimiters can never appear inside a multi-byte
+// sequence) and UTF-16 text share one implementation.
+template <typename Char> bool nestingExceeds(const Char *data, qsizetype size, int maxDepth)
+{
+    auto startsWith = [&](qsizetype pos, const char *prefix) {
+        for (qsizetype i = 0; prefix[i] != '\0'; ++i) {
+            if (pos + i >= size || data[pos + i] != Char(prefix[i])) {
+                return false;
+            }
+        }
+        return true;
+    };
+    auto findFrom = [&](qsizetype pos, const char *needle) {
+        for (qsizetype i = pos; i < size; ++i) {
+            if (startsWith(i, needle)) {
+                return i;
+            }
+        }
+        return size;
+    };
+    int depth = 0;
+    qsizetype i = 0;
+    while (i < size) {
+        if (data[i] != Char('<')) {
+            ++i;
+            continue;
+        }
+        if (startsWith(i, "<!--")) {
+            i = findFrom(i + 4, "-->");
+            i = qMin(size, i + 3);
+            continue;
+        }
+        if (startsWith(i, "<![CDATA[")) {
+            i = findFrom(i + 9, "]]>");
+            i = qMin(size, i + 3);
+            continue;
+        }
+        if (startsWith(i, "<?")) {
+            i = findFrom(i + 2, "?>");
+            i = qMin(size, i + 2);
+            continue;
+        }
+        if (startsWith(i, "<!")) {
+            // DOCTYPE or other declaration: skip to '>', honoring quotes and
+            // an internal subset [...] which may itself contain '>'.
+            i += 2;
+            int brackets = 0;
+            Char quote = Char(0);
+            while (i < size) {
+                const Char c = data[i];
+                if (quote != Char(0)) {
+                    if (c == quote) {
+                        quote = Char(0);
+                    }
+                } else if (c == Char('"') || c == Char('\'')) {
+                    quote = c;
+                } else if (c == Char('[')) {
+                    ++brackets;
+                } else if (c == Char(']')) {
+                    brackets = qMax(0, brackets - 1);
+                } else if (c == Char('>') && brackets == 0) {
+                    ++i;
+                    break;
+                }
+                ++i;
+            }
+            continue;
+        }
+        const bool closing = startsWith(i, "</");
+        // Scan the tag to '>', honoring quoted attribute values.
+        qsizetype j = i + (closing ? 2 : 1);
+        Char quote = Char(0);
+        Char lastNonSpace = Char(0);
+        bool terminated = false;
+        while (j < size) {
+            const Char c = data[j];
+            if (quote != Char(0)) {
+                if (c == quote) {
+                    quote = Char(0);
+                }
+            } else if (c == Char('"') || c == Char('\'')) {
+                quote = c;
+            } else if (c == Char('>')) {
+                terminated = true;
+                break;
+            } else if (c != Char(' ') && c != Char('\t') && c != Char('\n') && c != Char('\r')) {
+                lastNonSpace = c;
+            }
+            ++j;
+        }
+        if (!terminated) {
+            return false; // malformed; let the real parser report it
+        }
+        if (closing) {
+            depth = qMax(0, depth - 1);
+        } else if (lastNonSpace != Char('/')) {
+            ++depth;
+            if (depth > maxDepth) {
+                return true;
+            }
+        }
+        i = j + 1;
+    }
+    return false;
+}
+} // namespace
+
+bool Xml::xmlExceedsNestingDepth(const QByteArray &data, int maxDepth)
+{
+    // QDomDocument also accepts UTF-16 with a BOM; scan that decoded, or a
+    // forged UTF-16 project would bypass the guard entirely.
+    if (data.size() >= 2 && ((uchar(data.at(0)) == 0xFF && uchar(data.at(1)) == 0xFE) || (uchar(data.at(0)) == 0xFE && uchar(data.at(1)) == 0xFF))) {
+        return xmlExceedsNestingDepth(QString::fromUtf16(reinterpret_cast<const char16_t *>(data.constData()), data.size() / 2), maxDepth);
+    }
+    return nestingExceeds(data.constData(), data.size(), maxDepth);
+}
+
+bool Xml::xmlExceedsNestingDepth(const QString &data, int maxDepth)
+{
+    return nestingExceeds(reinterpret_cast<const char16_t *>(data.constData()), data.size(), maxDepth);
+}
+
 // static
 bool Xml::docContentFromFile(QDomDocument &doc, const QString &fileName, bool namespaceProcessing)
 {
@@ -91,15 +216,40 @@ QVector<QDomNode> Xml::getDirectChildrenByTagName(const QDomElement &element, co
     return result;
 }
 
+namespace {
+// Pre-order DFS in document order (the same order elementsByTagName
+// returns), stopping at the first match. elementsByTagName always walks
+// the whole subtree and materializes a QDomNodeList, even when the match
+// is the first descendant -- the common case on project open, where
+// getXmlProperty() is called on playlist/producer elements of a large
+// document (docproperties, resource, kdenlive:id, ...).
+bool findTagContentByAttribute(const QDomElement &element, const QString &tagName, const QString &attribute, const QString &value, QString &result)
+{
+    for (QDomNode node = element.firstChild(); !node.isNull(); node = node.nextSibling()) {
+        if (!node.isElement()) {
+            continue;
+        }
+        const QDomElement elem = node.toElement();
+        if (elem.tagName() == tagName && elem.hasAttribute(attribute) && elem.attribute(attribute) == value) {
+            result = elem.text();
+            return true;
+        }
+        if (findTagContentByAttribute(elem, tagName, attribute, value, result)) {
+            return true;
+        }
+    }
+    return false;
+}
+} // namespace
+
 QString Xml::getTagContentByAttribute(const QDomElement &element, const QString &tagName, const QString &attribute, const QString &value,
                                       const QString &defaultReturn, bool directChildren)
 {
-    QDomNodeList nodes;
-    if (directChildren) {
-        nodes = element.childNodes();
-    } else {
-        nodes = element.elementsByTagName(tagName);
+    if (!directChildren) {
+        QString result;
+        return findTagContentByAttribute(element, tagName, attribute, value, result) ? result : defaultReturn;
     }
+    const QDomNodeList nodes = element.childNodes();
     for (int i = 0; i < nodes.count(); ++i) {
         auto current = nodes.item(i);
         if (current.isNull() || !current.isElement()) {
@@ -231,7 +381,13 @@ void Xml::removeXmlProperty(QDomElement effect, const QString &name)
     for (int i = 0; i < params.count(); ++i) {
         QDomElement e = params.item(i).toElement();
         if (e.attribute(QStringLiteral("name")) == name) {
-            effect.removeChild(params.item(i));
+            // elementsByTagName also finds properties nested below effect
+            // (e.g. inside a filter); removeChild on effect would silently
+            // fail for those, so remove through the actual parent.
+            QDomNode parent = params.item(i).parentNode();
+            if (!parent.isNull()) {
+                parent.removeChild(params.item(i));
+            }
             break;
         }
     }
@@ -256,8 +412,13 @@ void Xml::removeMetaProperties(QDomElement producer)
     for (int i = 0; i < params.count(); ++i) {
         QDomElement e = params.item(i).toElement();
         if (e.attribute(QStringLiteral("name")).startsWith(QLatin1String("meta"))) {
-            producer.removeChild(params.item(i));
-            --i;
+            // Same nested-property case as removeXmlProperty: removing via
+            // producer fails for nested meta properties, and the --i/++i
+            // retry then loops forever on a crafted project file.
+            QDomNode parent = params.item(i).parentNode();
+            if (!parent.isNull() && !parent.removeChild(params.item(i)).isNull()) {
+                --i;
+            }
         }
     }
 }

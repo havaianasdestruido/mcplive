@@ -33,8 +33,8 @@ void TimelineRecWaveform::paint(QPainter *painter)
         return;
     }
 
-    if (m_outPoint == m_inPoint) {
-        return;
+    if (m_outPoint == m_inPoint || m_channels <= 0 || m_scale <= 0.) {
+        return; // idx % m_channels / 1/m_scale below would divide by zero
     }
     QRectF bgRect(0, 0, width(), height());
     if (m_opaquePaint) {
@@ -69,6 +69,10 @@ void TimelineRecWaveform::paint(QPainter *painter)
     if (pathDraw) {
         path.moveTo(j - 1, height());
     }
+    m_lineBuffer.clear();
+    if (!pathDraw) {
+        m_lineBuffer.reserve(qMax(0, int(width() / increment) + 1));
+    }
     for (; i <= width(); j++) {
         double level;
         i = j * increment;
@@ -84,11 +88,14 @@ void TimelineRecWaveform::paint(QPainter *painter)
             path.lineTo(i, val);
             path.lineTo((j + 1) * increment - offset, val);
         } else {
-            painter->drawLine(int(i), h, int(i), int(h - (h * level)));
+            // Batched below: one drawLines() instead of one drawLine() per pixel
+            m_lineBuffer.append(QLineF(int(i), h, int(i), int(h - (h * level))));
         }
     }
     if (pathDraw) {
         path.lineTo(i, height());
         painter->drawPath(path);
+    } else if (!m_lineBuffer.isEmpty()) {
+        painter->drawLines(m_lineBuffer.constData(), m_lineBuffer.size());
     }
 }

@@ -294,11 +294,11 @@ protected:
     bool forceThumbReload;
 
     PlaylistState::ClipState m_currentState;
-    ClipType::ProducerType m_clipType;
+    ClipType::ProducerType m_clipType{ClipType::Unknown};
     /** @brief Speed of the clip */
     double m_speed = -1;
 
-    bool m_canBeVideo, m_canBeAudio;
+    bool m_canBeVideo{false}, m_canBeAudio{false};
     /** @brief Temporary val to store offset between two clips with same bin id. */
     int m_positionOffset;
     /** @brief Tracks have two sub playlists to enable same track transitions, we store in which one this clip is. */

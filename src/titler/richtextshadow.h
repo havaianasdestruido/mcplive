@@ -670,6 +670,12 @@ inline Layers render(QTextDocument *document,
             continue;
         const int pad = qCeil(TitlerOutline::margin(document, outline)) + 2 * group.style.blur + 2;
         const QRect rect = source.toAlignedRect().adjusted(-pad, -pad, pad, pad);
+        // A huge document (very long line, giant font) must not turn into
+        // a multi-gigabyte QImage allocation on every geometry update:
+        // skip the shadow layer past a sane raster size instead of
+        // letting QImage try (and possibly abort) first.
+        if (rect.width() > 16384 || rect.height() > 16384 || qint64(rect.width()) * rect.height() > 64 * 1024 * 1024)
+            continue;
         // Each style has its own image. Large offsets do not allocate a giant
         // mostly-empty union image, and hidden typewriter suffixes never paint.
         // A shadow needs grayscale coverage, independent of the screen subpixel layout.

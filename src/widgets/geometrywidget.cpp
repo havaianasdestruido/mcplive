@@ -605,7 +605,6 @@ void GeometryWidget::slotUpdateGeometryRect(const QRectF &r)
     if (!r.isValid()) {
         qDebug() << "::: UPDATING WITH NULL RECT";
     }
-    qDebug() << ":::::: SLOT UPDATE GEOM RECT: " << r;
     QSignalBlocker bk1(m_spinX);
     QSignalBlocker bk2(m_spinY);
     QSignalBlocker bk3(m_spinWidth);
@@ -634,7 +633,6 @@ void GeometryWidget::setValue(const QRect r, double opacity, int frame)
     if (!r.isValid()) {
         qDebug() << "::: Setting null rectangle";
     }
-    qDebug() << ":::::: SET VALUE GEOM RECT: " << r;
     QSignalBlocker bk1(m_spinX);
     QSignalBlocker bk2(m_spinY);
     QSignalBlocker bk3(m_spinWidth);

@@ -21,10 +21,6 @@ import 'TimelineLogic.js' as Logic
 Rectangle {
     id: clipRoot
     SystemPalette { id: activePalette }
-    FontMetrics {
-        id: fontMetrics
-        font: K.UiUtils.fixedFont
-    }
 
     required property K.TimelineController timeline
     required property K.TimelineItemModel controller
@@ -89,13 +85,16 @@ Rectangle {
     required property var dragProxyCursorShape
     required property bool isDragProxyAreaPressed
     required property int timelineScrollViewWidth
-    required property bool isTimlineCursorOnClip
+    required property K.MonitorProxy monitorProxy
     required property bool minClipWidthForViews
     required property int scrollStart
     required property bool dragProxyMovesComposition
     required property int trimmingOffset
 
     readonly property int maxLabelWidth: 20 * K.UiUtils.baseSizeMedium * Math.sqrt(timeScale)
+    // Marker mapping divides by speed; a frozen (speed 0) clip made marker
+    // x/width Infinity and poisoned the marker layout.
+    readonly property double markerSpeed: speed === 0 ? 1 : speed
 
     property int originalTrackId: -1
     property int originalX: x
@@ -158,10 +157,11 @@ Rectangle {
         if (!clipRoot.visible) {
             return
         }
-        //console.log('SCROLL START: ', clipRoot.scrollStart, '; VISIBLE: ', clipRoot.visible)
         updateLabelOffset()
         if (isAudio && thumbsLoader.item) {
-            (thumbsLoader.item as K.ClipAudioThumbs).reload(1)
+            // Scroll only needs a waveform reload when it is windowed (usesOffset);
+            // reload(2) is a no-op otherwise instead of arming a timer per scroll frame.
+            (thumbsLoader.item as K.ClipAudioThumbs).reload(2)
         }
         if (!clipRoot.hideClipViews && clipRoot.width > timelineScrollViewWidth) {
             let kfrView = effectRow.item as K.KeyframeView
@@ -209,11 +209,11 @@ Rectangle {
         return pnt.x > 0.5 && pnt.x < clipRoot.width
     }
 
-    onClipResourceChanged: {
-        if (itemType === K.ClipType.Color) {
-            color: Qt.darker(getColor(), 1.5)
-        }
-    }
+    // No onClipResourceChanged color update: the old handler body was
+    // `color: Qt.darker(...)`, a JS label, i.e. a no-op. The states below
+    // already bind clipRoot.color to getColor(), which re-evaluates when
+    // clipResource changes; assigning color imperatively here would break
+    // that binding.
 
     onClipDurationChanged: {
         width = clipDuration * timeScale
@@ -240,8 +240,13 @@ Rectangle {
                 // Clip is parented to a track, reparent to allow moving outside of the track
                 clipRoot.parent = dragContainer
             }
-            clipRoot.y = Logic.getTrackById(clipRoot.fakeTid).y
-            clipRoot.height = Logic.getTrackById(clipRoot.fakeTid).height
+            // getTrackById returns 0 when the track is gone (deleted while
+            // dragging); dereferencing it set y/height to undefined (NaN).
+            const fakeTrack = Logic.getTrackById(clipRoot.fakeTid)
+            if (fakeTrack) {
+                clipRoot.y = fakeTrack.y
+                clipRoot.height = fakeTrack.height
+            }
         } else if (parentTrack) {
             clipRoot.height = Qt.binding(function () {
                 return parentTrack.height
@@ -272,9 +277,16 @@ Rectangle {
             }
         }
     }
+    property real lastLabelMargin: -1
     function updateLabelOffset()
     {
-        nameContainer.anchors.leftMargin = clipRoot.scrollStart > 0 ? (mixContainer.width + labelRect.width > clipRoot.width ? mixContainer.width : Math.max(clipRoot.scrollStart, mixContainer.width + mixBackground.border.width)) : mixContainer.width + mixBackground.border.width
+        const margin = clipRoot.scrollStart > 0 ? (mixContainer.width + labelRect.width > clipRoot.width ? mixContainer.width : Math.max(clipRoot.scrollStart, mixContainer.width + mixBackground.border.width)) : mixContainer.width + mixBackground.border.width
+        // Called on every scrollStart change; assigning the anchor margin even
+        // when unchanged invalidates layout of the whole name container.
+        if (margin !== clipRoot.lastLabelMargin) {
+            clipRoot.lastLabelMargin = margin
+            nameContainer.anchors.leftMargin = margin
+        }
     }
 
     function updateDrag() {
@@ -331,7 +343,6 @@ Rectangle {
             clipRoot.updateDrag()
         }
         onDropped: drag => {
-            console.log("Add effect: ", dropData)
             let focusTarget = false
             if (dropSource == '') {
                 // drop from effects list
@@ -356,14 +367,16 @@ Rectangle {
                 clipRoot.controller.requestAddToSelection(clipRoot.clipId, true)
                 clipRoot.timeline.showAsset(clipRoot.clipId)
             }
-            if (K.KdenliveSettings.seekonaddeffect && !clipRoot.isTimlineCursorOnClip) {
+            // Read the playhead only here, at drop time. Binding a bool to it
+            // re-evaluated every clip delegate on every playback frame.
+            const cursorOnClip = clipRoot.monitorProxy.position > clipRoot.modelStart && clipRoot.monitorProxy.position < clipRoot.modelStart + clipRoot.clipDuration
+            if (K.KdenliveSettings.seekonaddeffect && !cursorOnClip) {
                 // If timeline cursor is not inside clip, seek to drop position
                 clipRoot.seek(clipRoot.modelStart + drag.x / clipRoot.timeScale)
             }
             dropSource = ''
             drag.acceptProposedAction()
             clipRoot.regainFocus(drag.x, drag.y)
-            //console.log('KFR VIEW VISIBLE: ', effectRow.visible, ', SOURCE: ', effectRow.source, '\n HIDEVIEW:', clipRoot.hideClipViews<<', UNDEFINED: ', (clipRoot.keyframeModel == undefined))
         }
         onExited: {
             clipRoot.endDrag()
@@ -393,13 +406,25 @@ Rectangle {
         Keys.onShortcutOverride: event => {event.accepted = clipRoot.isGrabbed && (event.key === Qt.Key_Left || event.key === Qt.Key_Right || event.key === Qt.Key_Up || event.key === Qt.Key_Down || event.key === Qt.Key_Escape)}
         Keys.onLeftPressed: event => {
             var offset = event.modifiers === Qt.ShiftModifier ? K.Core.getCurrentFps() : 1
+            // The blank search must make progress: if getPreviousBlank keeps
+            // returning the same (or a closer) position while the move keeps
+            // failing, this loop froze the UI forever. Require the offset to
+            // strictly grow and cap the iterations as a backstop.
+            var guard = 0
             while((clipRoot.modelStart >= offset) && !clipRoot.controller.requestClipMove(clipRoot.clipId, clipRoot.trackId, clipRoot.modelStart - offset, true, true, true)) {
+                if (++guard > 10000) {
+                    break;
+                }
+                const previousOffset = offset
                 offset = clipRoot.controller.getPreviousBlank( clipRoot.trackId, clipRoot.modelStart - offset)
                 if (offset < 0) {
                     break;
                 }
                 offset -= (clipRoot.clipDuration - 1)
                 offset = clipRoot.modelStart - offset
+                if (offset <= previousOffset) {
+                    break;
+                }
             }
             Logic.scrollToPosIfNeeded(clipRoot.x)
             clipRoot.timeline.showToolTip(KI18n.i18n("Position: %1", clipRoot.timeline.simplifiedTC(clipRoot.modelStart)));
@@ -407,14 +432,20 @@ Rectangle {
         }
         Keys.onRightPressed: event => {
             var offset = event.modifiers === Qt.ShiftModifier ? K.Core.getCurrentFps() : 1
+            var guard = 0
             while(!clipRoot.controller.requestClipMove(clipRoot.clipId, clipRoot.trackId, clipRoot.modelStart + offset, true, true, true)) {
-                console.log('insert failed at: ', (clipRoot.modelStart + offset))
+                if (++guard > 10000) {
+                    break;
+                }
+                const previousOffset = offset
                 offset = clipRoot.controller.getNextBlank( clipRoot.trackId, clipRoot.modelStart + clipRoot.clipDuration + offset)
-                console.log('Next blank is: ', offset)
                 if (offset < 0) {
                     break;
                 }
                 offset -= clipRoot.modelStart
+                if (offset <= previousOffset) {
+                    break;
+                }
             }
             Logic.scrollToPosIfNeeded(clipRoot.x)
             clipRoot.timeline.showToolTip(KI18n.i18n("Position: %1", clipRoot.timeline.simplifiedTC(clipRoot.modelStart)));
@@ -422,14 +453,22 @@ Rectangle {
         }
         Keys.onUpPressed: event => {
             var nextTrack = clipRoot.controller.getNextTrackId(clipRoot.trackId);
+            var guard = 0
             while(!clipRoot.controller.requestClipMove(clipRoot.clipId, nextTrack, clipRoot.modelStart, true, true, true) && nextTrack !== clipRoot.controller.getNextTrackId(nextTrack)) {
+                if (++guard > 10000) {
+                    break;
+                }
                 nextTrack = clipRoot.controller.getNextTrackId(nextTrack);
             }
             event.accepted = true
         }
         Keys.onDownPressed: event => {
             var previousTrack = clipRoot.controller.getPreviousTrackId(clipRoot.trackId);
+            var guard = 0
             while(!clipRoot.controller.requestClipMove(clipRoot.clipId, previousTrack, clipRoot.modelStart, true, true, true) && previousTrack !== clipRoot.controller.getPreviousTrackId(previousTrack)) {
+                if (++guard > 10000) {
+                    break;
+                }
                 previousTrack = clipRoot.controller.getPreviousTrackId(previousTrack);
             }
             event.accepted = true
@@ -747,11 +786,11 @@ Rectangle {
                 ClipMarker {
                     id: markerBase
 
-                    width: hasRange ? Math.max(1, Math.round(duration / clipRoot.speed * clipRoot.timeScale)) : 1
+                    width: hasRange ? Math.max(1, Math.round(duration / clipRoot.markerSpeed * clipRoot.timeScale)) : 1
                     height: hasRange ? textMetrics.height + 2 : container.height
                     x: clipRoot.speed < 0
-                    ? (clipRoot.maxDuration - clipRoot.inPoint) * clipRoot.timeScale + (Math.round(position / clipRoot.speed)) * clipRoot.timeScale - itemBorder.border.width
-                    : (Math.round(position / clipRoot.speed) - clipRoot.inPoint) * clipRoot.timeScale - itemBorder.border.width;
+                    ? (clipRoot.maxDuration - clipRoot.inPoint) * clipRoot.timeScale + (Math.round(position / clipRoot.markerSpeed)) * clipRoot.timeScale - itemBorder.border.width
+                    : (Math.round(position / clipRoot.markerSpeed) - clipRoot.inPoint) * clipRoot.timeScale - itemBorder.border.width;
                     y: hasRange ? Math.min(label.height, container.height - textMetrics.height) : 0
                     color: hasRange ? Qt.rgba(markerColor.r, markerColor.g, markerColor.b, 0.7) : markerColor
                     border.color: hasRange ? markerColor : "transparent"
@@ -839,7 +878,6 @@ Rectangle {
                                 shiftTrim = mouse.modifiers & Qt.ShiftModifier
                                 movingMarkerId = markerBase.id
                                 destFrame = startPosition
-                                console.log('Trying to move marker mid: ', movingMarkerId)
                             }
                             onPositionChanged: (mouse) => {
                                 if (pressed && movingMarkerId > -1) {
@@ -848,8 +886,8 @@ Rectangle {
                                     const deltaFrames = Math.round(deltaPx / clipRoot.timeScale * clipRoot.speed)
                                     let newFrame = startPosition + deltaFrames
                                     const timelineFrame = clipRoot.modelStart + (clipRoot.speed < 0
-                                        ? (clipRoot.maxDuration - clipRoot.inPoint + Math.round(newFrame / clipRoot.speed))
-                                        : (Math.round(newFrame / clipRoot.speed) - clipRoot.inPoint))
+                                        ? (clipRoot.maxDuration - clipRoot.inPoint + Math.round(newFrame / clipRoot.markerSpeed))
+                                        : (Math.round(newFrame / clipRoot.markerSpeed) - clipRoot.inPoint))
                                     let snappedTimelineFrame = clipRoot.timeline.suggestSnapPoint(timelineFrame, mouse.modifiers & Qt.ShiftModifier ? -1 : clipRoot.snapping)
                                     if (snappedTimelineFrame === clipRoot.modelStart || snappedTimelineFrame === (clipRoot.modelStart + clipRoot.clipDuration)) {
                                         snappedTimelineFrame = timelineFrame
@@ -885,8 +923,8 @@ Rectangle {
                                     return
                                 }
                                 clipRoot.seek(clipRoot.modelStart + (clipRoot.speed < 0
-                                    ? clipRoot.maxDuration - clipRoot.inPoint + (Math.round(markerBase.position / clipRoot.speed))
-                                    : (Math.round(markerBase.position / clipRoot.speed) - clipRoot.inPoint)))
+                                    ? clipRoot.maxDuration - clipRoot.inPoint + (Math.round(markerBase.position / clipRoot.markerSpeed))
+                                    : (Math.round(markerBase.position / clipRoot.markerSpeed) - clipRoot.inPoint)))
                                 clipRoot.controller.requestAddToSelection(clipRoot.clipId, shiftTrim ? false : true)
                             }
                         }
@@ -1662,7 +1700,7 @@ Rectangle {
                         // Proxy P
                         id: proxyLabel
                         text: KI18n.i18nc("@label The first letter of Proxy, used as abbreviation", "P")
-                        font.pointSize: fontMetrics.font.pointSize +1
+                        font.pointSize: K.UiUtils.fixedFont.pointSize +1
                         visible: proxyRect.visible
                         anchors {
                             top: proxyRect.top
@@ -1687,7 +1725,7 @@ Rectangle {
                         // Remap R
                         id: remapLabel
                         text: "R"
-                        font.pointSize: fontMetrics.font.pointSize +1
+                        font.pointSize: K.UiUtils.fixedFont.pointSize +1
                         visible: remapRect.visible
                         anchors {
                             top: remapRect.top
@@ -1707,7 +1745,7 @@ Rectangle {
                 clip: true
                 anchors.fill: parent
                 asynchronous: true
-                active: clipRoot.visible
+                active: clipRoot.visible && clipRoot.showKeyframes && clipRoot.keyframeModel != undefined
                 visible: status == Loader.Ready && effectRow.item && clipRoot.showKeyframes && clipRoot.keyframeModel && (effectRow.item as K.KeyframeView).kfrCount > 1 && clipRoot.width > 2 * K.UiUtils.baseSizeMedium
                 source: clipRoot.hideClipViews || clipRoot.keyframeModel == undefined ? "" : "KeyframeView.qml"
                 Binding {
@@ -1961,6 +1999,15 @@ Rectangle {
                 //bubbleHelp.hide()
                 clipRoot.timeline.showToolTip()
             }
+            onCanceled: {
+                // No release: restore the anchor (handle stayed wherever the
+                // drag left it) and revert the preview fade (initialDuration
+                // -1 = preview, no undo entry), back to the pressed value.
+                fadeOutCanvas.opacity = 0.4
+                anchors.right = parent.right
+                clipRoot.timeline.adjustFade(clipRoot.clipId, 'fadeout', startFadeOut, -1)
+                clipRoot.timeline.showToolTip()
+            }
             onPositionChanged: mouse => {
                 if (mouse.buttons === Qt.LeftButton) {
                     if (!dragStarted && startMousePos - mouse.x < 3) {
@@ -2068,6 +2115,12 @@ Rectangle {
                 fadeInTriangle.opacity = 0.4
                 clipRoot.timeline.adjustFade(clipRoot.clipId, 'fadein', clipRoot.fadeIn, startFadeIn)
                 //bubbleHelp.hide()
+                clipRoot.timeline.showToolTip()
+                anchors.left = container.left
+            }
+            onCanceled: {
+                fadeInTriangle.opacity = 0.4
+                clipRoot.timeline.adjustFade(clipRoot.clipId, 'fadein', startFadeIn, -1)
                 clipRoot.timeline.showToolTip()
                 anchors.left = container.left
             }

@@ -5,6 +5,7 @@
 */
 
 #pragma once
+#include <QLineF>
 #include <QtQuick/QQuickPaintedItem>
 
 class TimelineRecWaveform : public QQuickPaintedItem
@@ -37,17 +38,18 @@ Q_SIGNALS:
     void audioChannelsChanged();
 
 private:
-    int m_inPoint;
-    int m_outPoint;
+    int m_inPoint{0};
+    int m_outPoint{0};
     QColor m_bgColor;
     QColor m_color;
     QColor m_color2;
-    bool m_format;
-    bool m_repaint;
-    int m_channels;
-    int m_precisionFactor;
-    double m_scale;
-    bool m_firstChunk;
+    bool m_format{false};
+    bool m_repaint{false};
+    int m_channels{1};
+    int m_precisionFactor{1};
+    double m_scale{1.};
+    bool m_firstChunk{false};
     bool m_opaquePaint;
-    int m_index;
+    int m_index{0};
+    QVector<QLineF> m_lineBuffer; // reused batch buffer for paint()
 };

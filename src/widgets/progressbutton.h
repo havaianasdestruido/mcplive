@@ -35,6 +35,8 @@ private:
     int m_max;
     int m_progress;
     QElapsedTimer m_timer;
+    QElapsedTimer m_lastCheckTimer;
+    int m_lastProgress{-2};
     QString m_remainingTime;
     int m_iconSize;
     QFont m_progressFont;

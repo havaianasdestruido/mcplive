@@ -1,0 +1,8 @@
+// Test-only stub (A24): the standalone harness builds without KF6, so
+// i18n() degrades to the untranslated format string, exactly what a
+// C-locale run of the real KLocalizedString returns. In-tree builds use
+// the real KF6::I18n header (kdenliveLib links it; Messages.sh extracts
+// these strings from src/artcraft/*.h). Never ship this stub.
+#pragma once
+#include <QString>
+inline QString i18n(const char *text) { return QString::fromUtf8(text); }

@@ -12,6 +12,7 @@
 #include <KActionCollection>
 #include <QApplication>
 #include <QDir>
+#include <QPointer>
 #include <QSize>
 
 class QAction;
@@ -127,6 +128,8 @@ public:
     /** @brief Edit an animation with Glaxnimate
      */
     Q_INVOKABLE void editAnimationClip(int itemId = -1);
+    /** @brief Edit a clip file with the matching ArtCraft app */
+    Q_INVOKABLE void editArtCraftClip(int itemId = -1);
 
     /** @brief Returns the topmost track containing a selected item (-1 if selection is embty) */
     Q_INVOKABLE int selectedTrack() const;
@@ -866,7 +869,7 @@ private:
     /** @brief Undo of the current trim preview */
     Fun m_resizePreviewUndo;
     int m_duration;
-    QQuickItem *m_root;
+    QPointer<QQuickItem> m_root; // QML root may be destroyed (reload/close) before controller
     KActionCollection *m_actionCollection{nullptr};
     std::shared_ptr<TimelineItemModel> m_model;
     bool m_usePreview;

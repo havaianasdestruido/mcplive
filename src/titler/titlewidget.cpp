@@ -499,7 +499,7 @@ TitleWidget::TitleWidget(const QUrl &url, QString projectTitlePath, Monitor *mon
     m_buttonSave->setShortcut(Qt::CTRL | Qt::Key_S);
     connect(m_buttonSave, &QAction::triggered, this, [this]() { saveTitle(); }, Qt::QueuedConnection);
 
-    m_buttonDownload = new KNSWidgets::Action(i18n("Download New Title Templates…"), QStringLiteral(":data/kdenlive_titles.knsrc"), this);
+    m_buttonDownload = new KNSWidgets::Action(i18n("Download New Title Templates…"), QStringLiteral(":data/mcplive_titles.knsrc"), this);
     m_buttonDownload->setShortcut(Qt::ALT | Qt::Key_D);
     m_toolbar->addAction(m_buttonDownload);
     connect(m_buttonDownload, &KNSWidgets::Action::dialogFinished, this, [&](const QList<KNSCore::Entry> &changedEntries) {
@@ -516,7 +516,13 @@ TitleWidget::TitleWidget(const QUrl &url, QString projectTitlePath, Monitor *mon
     graphicsView->setScene(m_scene);
     graphicsView->setAcceptDrops(true);
     graphicsView->setMouseTracking(true);
-    graphicsView->setViewportUpdateMode(QGraphicsView::FullViewportUpdate);
+    // Repaint only the union of dirty item bounding rects. FullViewportUpdate
+    // repainted the whole frame (background image, every item, grid) on every
+    // caret blink, hover and drag mouse-move. Item paint() implementations
+    // keep their output inside boundingRect() (text outline/shadow margins
+    // are included there; the rect corner-radius handle was moved inside),
+    // and snap guides/grid are foreground drawing clipped to the dirty area.
+    graphicsView->setViewportUpdateMode(QGraphicsView::BoundingRectViewportUpdate);
     graphicsView->setDragMode(QGraphicsView::RubberBandDrag);
     graphicsView->setRubberBandSelectionMode(Qt::ContainsItemBoundingRect);
     m_titledocument.setScene(m_scene, m_frameWidth, m_frameHeight);
@@ -570,7 +576,12 @@ TitleWidget::TitleWidget(const QUrl &url, QString projectTitlePath, Monitor *mon
     graphicsView->scene()->addItem(m_frameImage);
 
     connect(m_scene, &QGraphicsScene::selectionChanged, this, &TitleWidget::selectionChanged);
-    connect(m_scene, &GraphicsSceneRectMove::itemMoved, this, &TitleWidget::selectionChanged);
+    // itemMoved fires on every drag mouse-move: refreshing only the
+    // position/size fields instead of selectionChanged() -> prepareTools()
+    // (which rebuilds every toolbar control) keeps dragging lag-free.
+    // Selection itself does not change while moving, and actionFinished
+    // still runs the full refresh path via pushUndo/selection signals.
+    connect(m_scene, &GraphicsSceneRectMove::itemMoved, this, &TitleWidget::slotItemMoved);
     connect(m_scene, &GraphicsSceneRectMove::sceneZoom, this, &TitleWidget::slotZoom);
     connect(m_scene, &GraphicsSceneRectMove::actionFinished, this, [this]() {
         slotSelectTool();
@@ -748,15 +759,17 @@ QStringList TitleWidget::extractImageList(const QString &xml, const QString &roo
         return result;
     }
     QDomDocument doc;
-    doc.setContent(xml);
+    if (!doc.setContent(xml)) {
+        return result;
+    }
     QDomNodeList images = doc.elementsByTagName(QStringLiteral("content"));
     for (int i = 0; i < images.count(); ++i) {
         QDomElement image = images.at(i).toElement();
         if (image.hasAttribute(QStringLiteral("url"))) {
             QString filePath = image.attribute(QStringLiteral("url"));
-            if (!QFileInfo(filePath).isAbsolute()) {
+            if (!QFileInfo(filePath).isAbsolute() && !root.isEmpty()) {
                 // Ensure we return absolute paths
-                filePath.prepend(root);
+                filePath.prepend(root.endsWith(QLatin1Char('/')) ? root : root + QLatin1Char('/'));
             }
             result.append(filePath);
         }
@@ -774,13 +787,14 @@ QPair<QStringList, QStringList> TitleWidget::extractAndFixImageAndFontsList(QDom
     QStringList fontsList = extractFontList(xml);
     QStringList imageList;
     QDomDocument doc;
-    doc.setContent(xml);
+    if (!doc.setContent(xml)) {
+        return {imageList, fontsList};
+    }
     bool updated = false;
-    bool byPassFontWeightCheck = false;
     QDomNodeList images = doc.elementsByTagName(QStringLiteral("content"));
     for (int i = 0; i < images.count(); ++i) {
         QDomElement element = images.at(i).toElement();
-        if (!byPassFontWeightCheck && element.hasAttribute(QStringLiteral("font-weight"))) {
+        if (element.hasAttribute(QStringLiteral("font-weight"))) {
             // QFont's weight property changed between Qt5 (0-100) and Qt6 (0-1000), convert if necessary
             int fontWeight = element.attribute(QStringLiteral("font-weight")).toInt();
 
@@ -805,15 +819,19 @@ QPair<QStringList, QStringList> TitleWidget::extractAndFixImageAndFontsList(QDom
                 }
                 element.setAttribute(QStringLiteral("font-weight"), fontWeight);
                 updated = true;
-            } else {
-                byPassFontWeightCheck = true;
+            } else if (fontWeight > 1000) {
+                element.setAttribute(QStringLiteral("font-weight"), 1000);
+                updated = true;
             }
-
-        } else if (element.hasAttribute(QStringLiteral("url"))) {
+        }
+        // Not else-if: a content element can carry both font-weight and
+        // url; the image must still be collected/fixed (missing-image
+        // check and archiving rely on this list).
+        if (element.hasAttribute(QStringLiteral("url"))) {
             QString filePath = element.attribute(QStringLiteral("url"));
-            if (!QFileInfo(filePath).isAbsolute()) {
+            if (!QFileInfo(filePath).isAbsolute() && !root.isEmpty()) {
                 // Ensure Title images have absolute paths, since it does not handle relative paths internally
-                filePath.prepend(root);
+                filePath.prepend(root.endsWith(QLatin1Char('/')) ? root : root + QLatin1Char('/'));
                 element.setAttribute(QStringLiteral("url"), filePath);
                 updated = true;
             }
@@ -1397,6 +1415,15 @@ void TitleWidget::zIndexChanged(int v)
         i->setZValue(v);
     }
     pushUndo(i18n("Z-Index"));
+}
+
+void TitleWidget::slotItemMoved()
+{
+    const QList<QGraphicsItem *> l = graphicsView->scene()->selectedItems();
+    if (l.size() == 1) {
+        updateCoordinates(l.at(0));
+        updateDimension(l.at(0));
+    }
 }
 
 void TitleWidget::selectionChanged()
@@ -2593,6 +2620,12 @@ void TitleWidget::loadTitle(QUrl url)
         if (anim_end->isChecked()) {
             anim_end->setChecked(false);
         }
+        QDomDocument doc;
+        if (!Xml::docContentFromFile(doc, url.toLocalFile(), false)) {
+            // Keep the current title intact when the file cannot be read.
+            KMessageBox::error(this, i18n("Cannot read title file %1", url.toLocalFile()));
+            return;
+        }
         // make sure we don't delete the guides
         qDeleteAll(m_guides);
         m_guides.clear();
@@ -2606,10 +2639,6 @@ void TitleWidget::loadTitle(QUrl url)
             }
         }
         m_scene->clearTextSelection();
-        QDomDocument doc;
-        if (!Xml::docContentFromFile(doc, url.toLocalFile(), false)) {
-            return;
-        }
         setXml(url.toLocalFile(), doc);
         updateGuides(0);
         m_projectTitlePath = QFileInfo(url.toLocalFile()).dir().absolutePath();
@@ -2788,7 +2817,9 @@ void TitleWidget::slotAccepted()
 
 void TitleWidget::deleteMissingItems()
 {
-    m_missingMessage->animatedHide();
+    if (m_missingMessage) {
+        m_missingMessage->animatedHide();
+    }
     QList<QGraphicsItem *> items = graphicsView->scene()->items();
     QList<QGraphicsItem *> toDelete;
     for (int i = 0; i < items.count(); ++i) {
@@ -2802,11 +2833,16 @@ void TitleWidget::deleteMissingItems()
     }
     while (!toDelete.isEmpty()) {
         QGraphicsItem *item = toDelete.takeFirst();
+        m_transformations.remove(item);
         if (m_scene) {
             m_scene->removeItem(item);
         }
+        delete item;
     }
-    m_missingMessage->deleteLater();
+    if (m_missingMessage) {
+        m_missingMessage->deleteLater();
+        m_missingMessage = nullptr;
+    }
     pushUndo(i18n("Delete Missing Items"));
 }
 
@@ -3186,6 +3222,9 @@ void TitleWidget::slotKeepAspect(bool keep)
 
 void TitleWidget::slotResize(int percentSize)
 {
+    if (percentSize <= 0) {
+        return;
+    }
     int w, h;
     if (percentSize < 100) {
         w = m_frameWidth / (100 / percentSize);
@@ -4024,7 +4063,7 @@ void TitleWidget::slotPatternDblClicked(const QModelIndex &idx)
     doc.setContent(data);
 
     QList<QGraphicsItem *> items;
-    int width, height, duration, missing;
+    int width = m_frameWidth, height = m_frameHeight, duration = 0, missing = 0;
     TitleDocument::loadFromXml(QString(), doc, items, width, height, nullptr, nullptr, nullptr, &duration, missing);
 
     for (QGraphicsItem *item : std::as_const(items)) {
@@ -4129,36 +4168,57 @@ void TitleWidget::slotPaste()
 
     QByteArray documentBytes = data->data("x-kdenlivetitle-items");
     QDomDocument document;
-    document.setContent(documentBytes);
+    if (!document.setContent(documentBytes)) {
+        return;
+    }
     QDomElement documentElement = document.documentElement();
     int missingElements = 0;
     int maxZIndex = 0;
     m_scene->clearSelection();
     QList<QGraphicsItem *> items;
-    const QDomNodeList nodeItems = documentElement.elementsByTagName("item");
-    const auto allItems = m_scene->items();
-    for (int i = 0; i < nodeItems.count(); ++i) {
-        QGraphicsItem *gitem = m_titledocument.loadItemFromXml(nodeItems.item(i), m_path, m_frameWidth, m_frameHeight, missingElements, maxZIndex);
+    // Direct children only: elementsByTagName also finds <item> nested
+    // inside other elements, duplicating pasted content.
+    QList<QDomNode> nodeItems;
+    for (QDomNode node = documentElement.firstChild(); !node.isNull(); node = node.nextSibling()) {
+        if (node.nodeName() == QLatin1String("item")) {
+            nodeItems.append(node);
+        }
+    }
+    if (nodeItems.size() > 1000) {
+        return;
+    }
+    qreal nextZ = m_count;
+    for (const QDomNode &nodeItem : std::as_const(nodeItems)) {
+        QGraphicsItem *gitem = m_titledocument.loadItemFromXml(nodeItem, m_path, m_frameWidth, m_frameHeight, missingElements, maxZIndex);
         if (!gitem) continue;
         QPointF position = gitem->pos();
-        for (auto sceneItem : allItems) {
-            if (sceneItem->pos() == position) {
-                position += QPointF(50, 50);
-                gitem->setPos(position);
-                break;
+        // Offset until free, checking items pasted in this round too, so
+        // repeated pastes cascade instead of stacking exactly.
+        bool occupied = true;
+        while (occupied) {
+            occupied = false;
+            for (auto sceneItem : m_scene->items()) {
+                if (sceneItem->zValue() > -1000 && sceneItem->pos() == position) {
+                    position += QPointF(50, 50);
+                    occupied = true;
+                    break;
+                }
             }
         }
+        gitem->setPos(position);
+        gitem->setZValue(nextZ++);
         m_scene->addItem(gitem);
         items.append(gitem);
     }
 
     if (!items.isEmpty()) {
+        m_count = int(nextZ);
         m_scene->setSelectedItem(items.first());
         for (auto item : items) {
             item->setSelected(true);
         }
+        pushUndo(i18n("Paste"));
     }
-    pushUndo(i18n("Paste"));
 }
 
 void TitleWidget::loadTitleState(const QDomDocument &doc)
@@ -4345,8 +4405,8 @@ void TitleWidget::slotRedo()
         QGraphicsItem *focused = m_scene->focusItem();
         if (focused && focused->type() == QGraphicsTextItem::Type) {
             auto *t = static_cast<MyTextItem *>(focused);
-            if ((t->textInteractionFlags() & Qt::TextEditorInteraction) && t->document()->isUndoAvailable()) {
-                t->document()->undo();
+            if ((t->textInteractionFlags() & Qt::TextEditorInteraction) && t->document()->isRedoAvailable()) {
+                t->document()->redo();
                 return;
             }
         }
@@ -4357,8 +4417,8 @@ void TitleWidget::slotRedo()
         }
         if (selected && selected->type() == QGraphicsTextItem::Type) {
             auto *t = static_cast<MyTextItem *>(selected);
-            if ((t->textInteractionFlags() & Qt::TextEditorInteraction) && t->document()->isUndoAvailable()) {
-                t->document()->undo();
+            if ((t->textInteractionFlags() & Qt::TextEditorInteraction) && t->document()->isRedoAvailable()) {
+                t->document()->redo();
                 return;
             }
         }
@@ -4366,13 +4426,13 @@ void TitleWidget::slotRedo()
     QWidget *fw = focusWidget();
     if (fw) {
         auto *lineEdit = qobject_cast<QLineEdit *>(fw);
-        if (lineEdit && lineEdit->isUndoAvailable()) {
-            lineEdit->undo();
+        if (lineEdit && lineEdit->isRedoAvailable()) {
+            lineEdit->redo();
             return;
         }
         auto *textEdit = qobject_cast<QTextEdit *>(fw);
-        if (textEdit && textEdit->document()->isUndoAvailable()) {
-            textEdit->document()->undo();
+        if (textEdit && textEdit->document()->isRedoAvailable()) {
+            textEdit->document()->redo();
             return;
         }
     }
@@ -4418,6 +4478,9 @@ void TitleWidget::updateMissingInfo()
             // We found a missing item
             missingItems++;
         }
+    }
+    if (!m_missingMessage) {
+        return;
     }
     if (missingItems == 0) {
         m_missingMessage->animatedHide();

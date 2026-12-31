@@ -167,11 +167,18 @@ void PreviewManager::loadChunks(QVariantList previewChunks, QVariantList dirtyCh
         }
         int position = playlist.clip_start(i);
         if (previewChunks.contains(QString::number(position))) {
-            if (existingChuncks.contains(QStringLiteral("%1.%2").arg(position).arg(m_extension))) {
+            const QString chunkName = QStringLiteral("%1.%2").arg(position).arg(m_extension);
+            // Existence alone is not proof of a rendered chunk: a crash or
+            // full disk during rendering can leave a zero-byte file, which
+            // would otherwise be trusted as rendered on every reopen.
+            if (existingChuncks.contains(chunkName) && QFileInfo(m_cacheDir.absoluteFilePath(chunkName)).size() > 0) {
                 clip.reset(playlist.get_clip(i));
                 m_renderedChunks << position;
                 m_previewTrack->insert_at(position, clip.get(), 1);
             } else {
+                if (existingChuncks.contains(chunkName)) {
+                    m_cacheDir.remove(chunkName);
+                }
                 dirtyChunks << position;
             }
         }
@@ -518,7 +525,7 @@ void PreviewManager::clearPreviewRange(bool resetZones)
 
 void PreviewManager::addPreviewRange(const QPoint zone, bool add)
 {
-    int chunkSize = KdenliveSettings::timelinechunks();
+    const int chunkSize = qMax(1, KdenliveSettings::timelinechunks());
     int startChunk = zone.x() / chunkSize;
     int endChunk = int(rintl(zone.y() / chunkSize));
     QList<int> toRemove;
@@ -677,7 +684,7 @@ void PreviewManager::doPreviewRender(const QString &scene)
     const QStringList dirtyChunks = getCompressedList(m_dirtyChunks);
     m_chunksToRender = m_dirtyChunks.count();
     m_processedChunks = 0;
-    int chunkSize = KdenliveSettings::timelinechunks();
+    const int chunkSize = qMax(1, KdenliveSettings::timelinechunks());
     QStringList args{QStringLiteral("preview-chunks"),
                      scene,
                      m_cacheDir.absolutePath(),
@@ -754,7 +761,7 @@ void PreviewManager::invalidatePreview(int startFrame, int endFrame)
     if (m_previewTrack == nullptr) {
         return;
     }
-    int chunkSize = KdenliveSettings::timelinechunks();
+    const int chunkSize = qMax(1, KdenliveSettings::timelinechunks()); // config has no minimum; %0 / +=0 otherwise
     int start = startFrame - startFrame % chunkSize;
     int end = endFrame - endFrame % chunkSize;
     bool timerWasRunning = m_previewGatherTimer.isActive();

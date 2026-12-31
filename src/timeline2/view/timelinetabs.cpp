@@ -240,7 +240,13 @@ void TimelineTabs::renameTab(const QUuid &uuid, const QString &name)
 
 void TimelineTabs::closeTimelineByIndex(int ix)
 {
+    if (ix < 0 || ix >= count()) {
+        return;
+    }
     TimelineWidget *timeline = static_cast<TimelineWidget *>(widget(ix));
+    if (!timeline || !timeline->model()) {
+        return;
+    }
     if (timeline == m_activeTimeline) {
         Q_EMIT selectionStateChanged({});
         Q_EMIT timeline->model()->requestClearAssetView(-1);
@@ -255,8 +261,15 @@ void TimelineTabs::closeTimelineByIndex(int ix)
     const QUuid uuid = timeline->getUuid();
     const QString id = pCore->projectItemModel()->getSequenceId(uuid);
     Fun undo = [uuid, id, model]() { return pCore->projectManager()->openTimeline(id, -1, uuid, -1, false, model); };
-    Fun redo = [this, ix, uuid]() {
+    Fun redo = [this, uuid]() {
+        const int ix = getTimelineIndex(uuid);
+        if (ix < 0 || ix >= count()) {
+            return true; // already closed / tab order changed since capture
+        }
         TimelineWidget *timeline = static_cast<TimelineWidget *>(widget(ix));
+        if (!timeline) {
+            return true;
+        }
         if (timeline == m_activeTimeline) {
             Q_EMIT selectionStateChanged({});
         }
@@ -454,6 +467,7 @@ void TimelineTabs::populateActions(KActionCollection *actions)
     bind(QStringLiteral("set_timecode_ref"), [](TimelineController *controller) { controller->setTimecodeRef(); });
     bind(QStringLiteral("align_timecode"), [](TimelineController *controller) { controller->alignTimecode(); });
     bind(QStringLiteral("edit_item_duration"), [](TimelineController *controller) { controller->editItemDuration(); });
+    bind(QStringLiteral("edit_timeline_clip_artcraft"), [](TimelineController *controller) { controller->editArtCraftClip(); });
     bind(QStringLiteral("edit_item_speed"), [](TimelineController *controller) { controller->changeItemSpeed(-1, -1); });
     bind(QStringLiteral("edit_item_remap"), [](TimelineController *controller) { controller->remapItemTime(-1); });
     bind(QStringLiteral("resize_timeline_clip_start"),

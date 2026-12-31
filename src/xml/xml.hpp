@@ -29,6 +29,21 @@ namespace Xml {
  */
 bool docContentFromFile(QDomDocument &doc, const QString &fileName, bool namespaceProcessing);
 
+/** @brief Cheap pre-parse guard against forged, excessively nested XML.
+ *
+ * QDomDocument::setContent() degrades super-quadratically on deeply nested
+ * input (measured: 5k nested elements ~0.5 s, 20k ~3 s, 50k+ effectively a
+ * hang on open), so a crafted project/title/groups blob can freeze the app
+ * before any validation runs. Real Kdenlive documents nest maybe a dozen
+ * levels. This scans the raw text (comments, CDATA, processing instructions,
+ * DOCTYPE internal subsets and quoted attribute values are skipped, so a
+ * "<" inside them does not count) and reports whether element nesting ever
+ * exceeds @param maxDepth. It is not a well-formedness check: malformed
+ * input simply returns false and the real parser reports the error.
+ */
+bool xmlExceedsNestingDepth(const QByteArray &data, int maxDepth = 256);
+bool xmlExceedsNestingDepth(const QString &data, int maxDepth = 256);
+
 /** @brief Write the content of the given @param doc from to file.
  *
  *  It makes sure that the file is open for writing

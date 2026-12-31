@@ -107,7 +107,6 @@ Item {
         x = modelStart * timeScale;
     }
     onFakePositionChanged: {
-        console.log('COMPOSITION POS CHANGED TO: ', fakePosition)
         if (fakePosition > -1) {
             x = fakePosition * timeScale
         }
@@ -121,8 +120,11 @@ Item {
                 compositionRoot.x = pos.x
                 compositionRoot.y = pos.y
             }
-            compositionRoot.y = Logic.getTrackById(compositionRoot.fakeTid).y
-            compositionRoot.height = Logic.getTrackById(compositionRoot.fakeTid).height
+            const fakeTrack = Logic.getTrackById(compositionRoot.fakeTid)
+            if (fakeTrack) {
+                compositionRoot.y = fakeTrack.y
+                compositionRoot.height = fakeTrack.height
+            }
         } else {
             compositionRoot.height = Qt.binding(function () {
                 return parentTrack.height
@@ -155,8 +157,15 @@ Item {
     }
 
     onTrackIdChanged: {
-        compositionRoot.parentTrack = Logic.getTrackById(trackId)
-        compositionRoot.y = compositionRoot.originalTrackId == -1 || trackId == originalTrackId ? 0 : parentTrack.y - Logic.getTrackById(compositionRoot.originalTrackId).y;
+        // Keep the previous parentTrack when the new track is not (yet) in
+        // the repeater: assigning the 0 sentinel broke every binding that
+        // dereferences parentTrack (displayRect height, selected state).
+        const newTrack = Logic.getTrackById(trackId)
+        if (newTrack) {
+            compositionRoot.parentTrack = newTrack
+        }
+        const originalTrack = Logic.getTrackById(compositionRoot.originalTrackId)
+        compositionRoot.y = compositionRoot.originalTrackId == -1 || trackId == originalTrackId || !originalTrack || !compositionRoot.parentTrack ? 0 : compositionRoot.parentTrack.y - originalTrack.y;
     }
     onClipDurationChanged: {
         width = clipDuration * timeScale;
@@ -173,13 +182,17 @@ Item {
         }
     }
 
+    property real lastLabelMargin: -1
     function updateLabelOffset()
     {
-        labelRect.anchors.leftMargin = compositionRoot.scrollStart > 0 ? (labelRect.width > compositionRoot.width ? 0 : compositionRoot.scrollStart) : 0
+        const margin = compositionRoot.scrollStart > 0 ? (labelRect.width > compositionRoot.width ? 0 : compositionRoot.scrollStart) : 0
+        if (margin !== compositionRoot.lastLabelMargin) {
+            compositionRoot.lastLabelMargin = margin
+            labelRect.anchors.leftMargin = margin
+        }
     }
 
     function updateDrag() {
-        console.log('XXXXXXXXXXXXXXX\n\nXXXXXXXXXXXXX \nUPDATING COMPO DRAG')
         var itemPos = Qt.rect(0, displayRect.y, displayRect.width, displayRect.height)
         compositionRoot.initDrag(itemPos)
     }
@@ -511,7 +524,7 @@ Item {
             id: effectRow
             clip: true
             anchors.fill: parent
-            active: compositionRoot.visible
+            active: compositionRoot.visible && compositionRoot.showKeyframes && compositionRoot.keyframeModel != undefined
             asynchronous: true
             visible: status == Loader.Ready && compositionRoot.showKeyframes && compositionRoot.keyframeModel && compositionRoot.width > 2 * K.UiUtils.baseSizeMedium
             source: compositionRoot.keyframeModel == undefined ? "" : "KeyframeView.qml"

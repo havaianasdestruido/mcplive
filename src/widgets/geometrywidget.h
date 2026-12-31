@@ -34,6 +34,8 @@ public:
                             bool useRatioLock, bool useOpacity, QWidget *parent, QFormLayout *layout, std::pair<int, int> xRange = {-99000, 99000},
                             std::pair<int, int> yRange = {-99000, 99000});
     void setValue(const QRect r, double opacity = 1, int frame = -1);
+    /** @brief Track the frame the displayed rect belongs to without touching the spinboxes (playback, rect unchanged) */
+    void setFrameForRect(int frame) { m_frameForRect = frame; }
     bool connectMonitor(bool activate, bool singleKeyframe = false);
     void setEnabled(bool enable);
     const QRect getRect() const;

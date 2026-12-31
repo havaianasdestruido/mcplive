@@ -29,6 +29,8 @@ Rectangle {
     required property int keyframeContainerHeight
     required property int keyframeContainerWidth
     required property bool mouseInsideView
+    required property color highlightColor
+    required property color textColor
 
     readonly property bool isUserInteracting: kfMouseArea.pressed || kf1MouseArea.pressed
     readonly property bool isInsideVisibleAreaX: mouseInsideView && x > K.UiUtils.baseSizeMedium / 2 && x < parent.width - K.UiUtils.baseSizeMedium / 2
@@ -59,12 +61,14 @@ Rectangle {
     onFrameChanged: { requestRepaint() }
 
     onRealValueChanged: {
-        kf1MouseArea.movingVal = kfrModel.realValue(model.normalizedValue)
+        // Tooltip text is only needed while hovering/dragging this delegate;
+        // computing it for every keyframe on every value change was pure waste.
+        if (kf1MouseArea.containsMouse || kf1MouseArea.pressed) {
+            kf1MouseArea.movingVal = kfrModel.realValue(model.normalizedValue)
+        }
     }
     width: Math.max(1, timeScale / 2)
     color: kfMouseArea.containsMouse ? 'darkred' : 'transparent'
-
-    SystemPalette { id: activePalette }
 
     MouseArea {
         id: kfMouseArea
@@ -98,6 +102,21 @@ Rectangle {
                 }
             }
             // Restore binding
+            keyframe.x = Qt.binding(function () {
+                return (keyframe.model.frame - keyframe.parentInPoint) * keyframe.timeScale
+            })
+            keyframe.dragPos = -1
+        }
+        onCanceled: {
+            // Press taken away (popup/focus steal): no release will come.
+            // Without this, blockAutoScroll stayed on forever (timeline
+            // never auto-scrolled again), the x binding stayed broken and
+            // the preview move was never reverted.
+            keyframe.blockAutoScroll(false)
+            if (keyframe.frame != keyframe.parentInPoint && keyframe.dragPos != keyframe.clickPos && keyframe.clickPos > -1) {
+                let emptyValue
+                keyframe.kfrModelList.moveKeyframe(keyframe.frame, keyframe.clickPos, emptyValue, false)
+            }
             keyframe.x = Qt.binding(function () {
                 return (keyframe.model.frame - keyframe.parentInPoint) * keyframe.timeScale
             })
@@ -143,7 +162,7 @@ Rectangle {
         drag.smoothed: false
         drag.threshold: 1
         drag.axis: kf1MouseArea.shiftPressed ? Drag.YAxis : Drag.XAndYAxis
-        property string movingVal: keyframe.kfrModel.realValue(keyframe.model.normalizedValue)
+        property string movingVal: ""
         property double newVal: NaN
         property bool shiftPressed: false
         onPressed: mouse => {
@@ -209,6 +228,16 @@ Rectangle {
             keyframe.seek(pos)
             keyframe.dragPos = -1
         }
+        onCanceled: {
+            shiftPressed = false
+            keyframe.blockAutoScroll(false)
+            if (!isNaN(newVal) && keyframe.clickPos > -1) {
+                // Revert the preview move/value applied during the drag
+                keyframe.kfrModelList.moveKeyframe(keyframe.dragPos, keyframe.clickPos, keyframe.clickVal, false)
+            }
+            newVal = NaN
+            keyframe.dragPos = -1
+        }
         onPositionChanged: mouse => {
             if (mouse.buttons === Qt.LeftButton) {
                 if (keyframe.frame == keyframe.parentInPoint) {
@@ -237,6 +266,7 @@ Rectangle {
             keyframe.kfrModelList.removeKeyframe(keyframe.frame);
         }
         onEntered: {
+            kf1MouseArea.movingVal = keyframe.kfrModel.realValue(keyframe.model.normalizedValue)
             keyframe.timeline.showKeyBinding(KI18n.i18n("<b>Shift drag</b> to change value of selected keyframes, <b>Ctrl click</b> for multiple keyframe selection."))
         }
         onExited: {
@@ -250,8 +280,8 @@ Rectangle {
             property bool highlightKF: kf1MouseArea.containsMouse || kf1MouseArea.pressed || keyframe.model.selected
             anchors.margins: highlightKF ? K.UiUtils.baseSizeMedium * 0.1 : keyframe.mouseInsideView ? K.UiUtils.baseSizeMedium * 0.3 : K.UiUtils.baseSizeMedium * 0.4
             radius: width / 2
-            color: keyframe.model.active ? 'red' : keyframe.model.selected ? activePalette.highlight : activePalette.text
-            border.color: highlightKF ? activePalette.highlight : activePalette.text
+            color: keyframe.model.active ? 'red' : keyframe.model.selected ? keyframe.highlightColor : keyframe.textColor
+            border.color: highlightKF ? keyframe.highlightColor : keyframe.textColor
             border.width: highlightKF ? 1 : 0
         }
     }

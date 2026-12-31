@@ -13,6 +13,7 @@
 #include <KMessageBox>
 #include <QDir>
 #include <QInputDialog>
+#include <QSaveFile>
 #include <QStandardPaths>
 #include <algorithm>
 #include <mlt++/MltConsumer.h>
@@ -20,11 +21,16 @@
 
 std::unique_ptr<RenderPresetRepository> RenderPresetRepository::instance;
 std::once_flag RenderPresetRepository::m_onceFlag;
+// MLT profile colorspace codes (mlt_profile.h), same values as
+// ProfileRepository::colorProfiles. The previous 9/10 were FFmpeg
+// AVColorSpace enum values; melt interprets consumer colorspace=9/10 as an
+// unknown code and silently falls back to a BT.601-like conversion with an
+// empty color_space tag (measured a29 f07/f08).
 std::vector<std::pair<int, QString>> RenderPresetRepository::colorProfiles{{601, QStringLiteral("ITU-R BT.601")},
                                                                            {709, QStringLiteral("ITU-R BT.709")},
                                                                            {240, QStringLiteral("SMPTE ST240")},
-                                                                           {9, QStringLiteral("ITU-R BT.2020")},
-                                                                           {10, QStringLiteral("ITU-R BT.2020")}};
+                                                                           {2020, QStringLiteral("ITU-R BT.2020 NCL")},
+                                                                           {2021, QStringLiteral("ITU-R BT.2020 CL")}};
 QStringList RenderPresetRepository::m_acodecsList;
 QStringList RenderPresetRepository::m_vcodecsList;
 QStringList RenderPresetRepository::m_supportedFormats;
@@ -165,14 +171,20 @@ void RenderPresetRepository::parseFile(const QString &exportFile, bool editable)
                 QDomNode n = profilelist.at(i).cloneNode();
                 newprofiles.appendChild(newdoc.importNode(n, true));
             }
-            QFile file(exportFile);
+            // Atomic: migrating an old preset file must not destroy it if
+            // the write fails halfway.
+            QSaveFile file(exportFile);
             if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) {
                 KMessageBox::error(nullptr, i18n("Unable to write to file %1", exportFile));
                 return;
             }
             QTextStream out(&file);
             out << newdoc.toString();
-            file.close();
+            out.flush();
+            if (!file.commit()) {
+                KMessageBox::error(nullptr, i18n("Unable to write to file %1", exportFile));
+                return;
+            }
             // now that we fixed the file, run this function again
             parseFile(exportFile, editable);
             return;
@@ -288,8 +300,12 @@ void RenderPresetRepository::parseMltPresets()
         QDir baseDir = root.absoluteFilePath(QStringLiteral("ten_bit"));
         const QStringList profiles = baseDir.entryList(QDir::Files, QDir::Name);
         for (const QString &prof : profiles) {
-            std::unique_ptr<RenderPresetModel> model(
-                new RenderPresetModel(QStringLiteral("10bit"), baseDir.absoluteFilePath(prof), prof, QStringLiteral("properties=ten_bit/%1").arg(prof), true));
+            // Suffix the name: "FFV1 (ffv1+flac)" exists in both lossless/
+            // and ten_bit/, and the duplicate was silently dropped below,
+            // making the 10-bit variant unreachable.
+            std::unique_ptr<RenderPresetModel> model(new RenderPresetModel(
+                QStringLiteral("10bit"), baseDir.absoluteFilePath(prof), prof + QStringLiteral(" (10-bit)"),
+                QStringLiteral("properties=ten_bit/%1").arg(prof), true));
             if (m_profiles.count(model->name()) == 0) {
                 m_profiles.insert(std::make_pair(model->name(), std::move(model)));
             }
@@ -331,6 +347,16 @@ std::unique_ptr<RenderPresetModel> &RenderPresetRepository::getPreset(const QStr
         qCWarning(KDENLIVE_LOG) << "//// WARNING: profile not found: " << name << ". Returning default h264 profile instead.";
         QString default_profile = QStringLiteral("MP4-H264/AAC");
         if (m_profiles.count(default_profile) == 0) {
+            if (m_profiles.empty()) {
+                // Dereferencing begin() of an empty map was UB when no
+                // preset file could be parsed at all.
+                qCCritical(KDENLIVE_LOG) << "No render preset available at all, returning a fallback preset.";
+                static std::unique_ptr<RenderPresetModel> fallback(new RenderPresetModel(
+                    QStringLiteral("MP4-H264/AAC"), QStringLiteral("custom"),
+                    QStringLiteral("f=mp4 vcodec=libx264 acodec=aac"), QStringLiteral("mp4"), QString(), QString(), QString(), QString(),
+                    QString(), QString(), false));
+                return fallback;
+            }
             qCWarning(KDENLIVE_LOG) << "//// WARNING: default profile not found: " << default_profile << ". Returning random profile instead.";
             return (*(m_profiles.begin())).second;
         }
@@ -372,10 +398,9 @@ const QString RenderPresetRepository::savePreset(RenderPresetModel *preset, bool
     }
     int version = profiles.attribute(QStringLiteral("version"), nullptr).toInt();
     if (version < 1) {
-        doc.clear();
-        profiles = doc.createElement(QStringLiteral("profiles"));
+        // Old-format file: keep the existing presets and just stamp the
+        // version instead of silently discarding every stored preset.
         profiles.setAttribute(QStringLiteral("version"), 1);
-        doc.appendChild(profiles);
     }
 
     QDomNodeList profilelist = doc.elementsByTagName(QStringLiteral("profile"));
@@ -417,19 +442,18 @@ const QString RenderPresetRepository::savePreset(RenderPresetModel *preset, bool
     }
 
     profiles.appendChild(newPreset);
-    QFile file(fileName);
+    QSaveFile file(fileName);
     if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) {
         KMessageBox::error(nullptr, i18n("Cannot open file %1", file.fileName()));
         return {};
     }
     QTextStream out(&file);
     out << doc.toString();
-    if (file.error() != QFile::NoError) {
+    out.flush();
+    if (file.error() != QFile::NoError || !file.commit()) {
         KMessageBox::error(nullptr, i18n("Cannot write to file %1", file.fileName()));
-        file.close();
         return {};
     }
-    file.close();
     refresh(true);
     return newPresetName;
 }
@@ -455,7 +479,11 @@ bool RenderPresetRepository::deletePreset(const QString &name, bool dontRefresh)
     QString exportFile = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation) + QStringLiteral("/export/customprofiles.xml");
     QDomDocument doc;
     QFile file(exportFile);
-    doc.setContent(&file);
+    if (!file.open(QIODevice::ReadOnly) || !doc.setContent(&file)) {
+        // Unreadable/corrupt file: leave it untouched instead of rewriting
+        // it from an empty document.
+        return false;
+    }
     file.close();
 
     QDomElement documentElement;
@@ -463,6 +491,7 @@ bool RenderPresetRepository::deletePreset(const QString &name, bool dontRefresh)
     if (profiles.isEmpty()) {
         return false;
     }
+    bool found = false;
     int i = 0;
     QString profileName;
     while (!profiles.item(i).isNull()) {
@@ -470,22 +499,26 @@ bool RenderPresetRepository::deletePreset(const QString &name, bool dontRefresh)
         profileName = documentElement.attribute(QStringLiteral("name"));
         if (profileName == name) {
             doc.documentElement().removeChild(profiles.item(i));
+            found = true;
             break;
         }
         ++i;
     }
-    if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) {
+    if (!found) {
+        return false;
+    }
+    QSaveFile saveFile(exportFile);
+    if (!saveFile.open(QIODevice::WriteOnly | QIODevice::Text)) {
         KMessageBox::error(nullptr, i18n("Unable to write to file %1", exportFile));
         return false;
     }
-    QTextStream out(&file);
+    QTextStream out(&saveFile);
     out << doc.toString();
-    if (file.error() != QFile::NoError) {
+    out.flush();
+    if (saveFile.error() != QFile::NoError || !saveFile.commit()) {
         KMessageBox::error(nullptr, i18n("Cannot write to file %1", exportFile));
-        file.close();
         return false;
     }
-    file.close();
 
     if (!dontRefresh) {
         refresh(true);

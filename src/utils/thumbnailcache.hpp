@@ -79,6 +79,12 @@ protected:
     // Return the dir where the persistent cache lives
     static const QDir getDir(bool audio, bool *ok);
 
+    // Insert an image just loaded from the persistent cache into the volatile
+    // cache, so revisiting the same thumbnail (timeline scroll/zoom) does not
+    // re-decode the JPEG from disk every time. Tracked in m_storedVolatile so
+    // invalidateThumbsForClip() removes promoted entries like stored ones.
+    void promoteToVolatile(const QString &binId, int pos, const QString &key, const QImage &img) const;
+
     static std::unique_ptr<ThumbnailCache> instance;
     static std::once_flag m_onceFlag; // flag to create the repository only once;
 
@@ -88,6 +94,6 @@ protected:
 
     // the following maps keeps track of the positions that we store for each clip in volatile caches.
     // Note that we don't track deletions due to items dropped from the cache. So the maps can contain more items that are currently stored.
-    std::unordered_map<QString, std::vector<int>> m_storedVolatile;
+    mutable std::unordered_map<QString, std::vector<int>> m_storedVolatile;
     mutable std::unordered_map<QString, std::vector<int>> m_storedOnDisk;
 };

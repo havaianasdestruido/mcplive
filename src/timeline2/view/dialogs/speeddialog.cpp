@@ -116,13 +116,21 @@ SpeedDialog::SpeedDialog(QWidget *parent, double speed, int duration, double min
 
 void SpeedDialog::checkSpeed(double res)
 {
+    // Called on every slider/spin tick: only touch the message widget when
+    // its content or visibility actually changes, instead of reformatting
+    // the text and restarting the show animation on each tick
     if (res < ui->precisionSpin->min() || res > ui->precisionSpin->max()) {
-        ui->infoMessage->setText(res < ui->precisionSpin->min() ? i18n("Minimum speed is %1", ui->precisionSpin->min())
-                                                                : i18n("Maximum speed is %1", ui->precisionSpin->max()));
-        ui->infoMessage->setCloseButtonVisible(false);
-        ui->infoMessage->setMessageType(KMessageWidget::Warning);
-        ui->infoMessage->animatedShow();
-    } else {
+        const QString text = res < ui->precisionSpin->min() ? i18n("Minimum speed is %1", ui->precisionSpin->min())
+                                                            : i18n("Maximum speed is %1", ui->precisionSpin->max());
+        if (ui->infoMessage->text() != text) {
+            ui->infoMessage->setText(text);
+            ui->infoMessage->setCloseButtonVisible(false);
+            ui->infoMessage->setMessageType(KMessageWidget::Warning);
+        }
+        if (!ui->infoMessage->isVisible()) {
+            ui->infoMessage->animatedShow();
+        }
+    } else if (ui->infoMessage->isVisible()) {
         ui->infoMessage->hide();
     }
 }

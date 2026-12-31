@@ -16,6 +16,8 @@ ToolResult handleInterchangeExport(const QJsonObject &args);
 #include <QReadWriteLock>
 #include <QSharedPointer>
 #include <memory>
+#include <mutex>
+#include <vector>
 #include <mlt++/MltPlaylist.h>
 #include <mlt++/MltProfile.h>
 #include <mlt++/MltTractor.h>
@@ -82,6 +84,8 @@ public:
 
     /** @brief returns the number of clips */
     int getClipsCount();
+    /** mcplive perf: const, O(1) clip count for model index()/rowCount() hot paths (getClipsCount() is non-const and scans playlists in debug) */
+    int getClipsCountFast() const;
 
     /** @brief returns the number of compositions */
     int getCompositionsCount() const;
@@ -381,6 +385,60 @@ private:
     std::map<int, std::shared_ptr<ClipModel>> m_allClips;
     /** This is important to keep an ordered structure to store the compositions, since we use their ids order as row order*/
     std::map<int, std::shared_ptr<CompositionModel>> m_allCompositions;
+
+    // mcplive perf: row-order caches. getClipByRow()/getCompositionByRow()
+    // used std::advance over the std::map (O(row)) and
+    // getRowfromClip()/getRowfromComposition() used std::distance (O(n)), so
+    // QML building/refreshing a track's delegates was O(n^2) and every
+    // makeClipIndexFromID() (i.e. nearly every dataChanged emission) was
+    // O(clips on track). These sorted-id vectors (map iteration order) are
+    // rebuilt lazily once after a mutation, making row->id O(1) and
+    // id->row a binary search. Invalidated at the only mutation sites of
+    // m_allClips/m_allCompositions (insert/erase/clear in trackmodel.cpp).
+    // Guarded by their own mutex because the getters run under a read lock
+    // and may rebuild concurrently from several reader threads.
+    mutable std::mutex m_rowCacheMutex;
+    mutable std::vector<int> m_clipRowCache;
+    mutable std::vector<int> m_compoRowCache;
+    mutable bool m_clipRowCacheDirty = true;
+    mutable bool m_compoRowCacheDirty = true;
+    void invalidateClipRowCache() const
+    {
+        std::lock_guard<std::mutex> guard(m_rowCacheMutex);
+        m_clipRowCacheDirty = true;
+    }
+    void invalidateCompoRowCache() const
+    {
+        std::lock_guard<std::mutex> guard(m_rowCacheMutex);
+        m_compoRowCacheDirty = true;
+    }
+    // Reverse of m_mixList (second clip -> first clip). QMap::key(value) is a
+    // linear scan and was called from getMixInfo() -- i.e. per clip delegate
+    // repaint via MixEndDurationRole -- making repaint O(clips x mixes).
+    // Maintained exclusively through registerMix()/unregisterMix() below.
+    std::unordered_map<int, int> m_mixReverse;
+    void registerMix(int firstClipId, int secondClipId)
+    {
+        auto old = m_mixList.find(firstClipId);
+        if (old != m_mixList.end() && old.value() != secondClipId) {
+            m_mixReverse.erase(old.value());
+        }
+        m_mixList.insert(firstClipId, secondClipId);
+        m_mixReverse[secondClipId] = firstClipId;
+    }
+    void unregisterMix(int firstClipId)
+    {
+        auto it = m_mixList.find(firstClipId);
+        if (it != m_mixList.end()) {
+            m_mixReverse.erase(it.value());
+            m_mixList.erase(it);
+        }
+    }
+    int mixFirstClip(int secondClipId, int defaultValue = -1) const
+    {
+        auto it = m_mixReverse.find(secondClipId);
+        return it == m_mixReverse.end() ? defaultValue : it->second;
+    }
 
     /** We store the positions of the compositions. In Melt, the compositions are not inserted at the track level, but we keep
      *  those positions here to check for moves and resize

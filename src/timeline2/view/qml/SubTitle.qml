@@ -4,6 +4,7 @@
 
     SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 */
+pragma ComponentBehavior: Bound
 import QtQuick 2.15
 import QtQuick.Controls 2.15
 
@@ -13,7 +14,20 @@ import org.kde.kdenlive as K
 
 Item {
     id: subtitleRoot
-    visible : true
+    // Viewport culling, same quantized scheme as the guide lines in
+    // Timeline.qml: the window changes once per viewport width scrolled and
+    // [(w-1)*width, (w+2)*width] always covers the visible viewport, so
+    // delegates are prefetched one viewport ahead in each direction. The
+    // Repeater is not virtualized, so without this every subtitle in the
+    // project stays visible, hoverable and in the scene-graph traversal.
+    // Editing/grabbed/dragged subtitles are exempt: highlightSub() can put
+    // an off-screen subtitle into edit mode, and culling a delegate mid-drag
+    // would drop its MouseArea release.
+    readonly property int cullWindow: Math.floor(timelineScrollView.contentX / Math.max(1, timelineScrollView.width))
+    readonly property int effectiveStartFrame: fakeStartFrame === -1 ? startFrame : fakeStartFrame
+    readonly property bool inCullWindow: (effectiveStartFrame + duration) * timeScale > (cullWindow - 1) * timelineScrollView.width
+                                         && effectiveStartFrame * timeScale < (cullWindow + 2) * timelineScrollView.width
+    visible: (inCullWindow && height > 0) || isGrabbed || isUserInteracting || subtitleBase.textEditBegin
     z: selected ? 30 : 20
 
     required property K.TimelineController timeline
@@ -22,7 +36,7 @@ Item {
     required property double timeScale
     required property int snapping
     required property Flickable timelineScrollView
-    required property int consumerPosition
+    required property K.MonitorProxy monitorProxy
     required property var groupTrimData
 
     readonly property bool isUserInteracting: subtitleClipArea.pressed || startMouseArea.pressed || endMouseArea.pressed
@@ -94,7 +108,12 @@ Item {
             //timeline.grabCurrent()
         }
         if (subtitleBase.textEditBegin) {
-            // End editing on focus change
+            // End editing on focus change. Commit first: deactivating the
+            // Loader destroys the TextField without editingFinished, which
+            // would silently drop the typed text.
+            if (subtitleEditLoader.item) {
+                subtitleEditLoader.item.commitEdit() // qmllint disable missing-property
+            }
             subtitleBase.textEditBegin = false
         }
     }
@@ -131,7 +150,6 @@ Item {
             drag.minimumX: 0
             onEntered: {
                 if (subtitleRoot.isPanning) return
-                console.log('ENTERED SUBTITLE MOUSE AREA')
                 subtitleRoot.timeline.showKeyBinding(KI18n.i18n("<b>Double click</b> to edit text"))
             }
             onExited: {
@@ -143,7 +161,6 @@ Item {
                     mouse.accepted = false
                     return
                 }
-                console.log('ENTERED ITEM CLICKED:', subtitleRoot.subtitle, ' ID: ', subtitleRoot.subId, 'START FRAME: ', subtitleRoot.startFrame)
                 subtitleRoot.oldStartX = subtitleRoot.timelineScrollView.contentX + mapToItem(subtitleRoot.timelineScrollView, mouseX, 0).x
                 oldStartFrame = subtitleRoot.startFrame
                 oldLayer = subtitleRoot.subLayer
@@ -159,7 +176,6 @@ Item {
                     subtitleRoot.controller.requestAddToSelection(subtitleRoot.subId, !(mouse.modifiers & Qt.ShiftModifier))
                     subtitleRoot.timeline.showAsset(subtitleRoot.subId);
                 } else if (mouse.modifiers & Qt.ShiftModifier) {
-                    console.log('REMOVE FROM SELECTION!!!!')
                     subtitleRoot.controller.requestRemoveFromSelection(subtitleRoot.subId)
                 } else {
                     subtitleRoot.timeline.showAsset(subtitleRoot.subId)
@@ -171,7 +187,7 @@ Item {
                 if (pressed && !subtitleBase.textEditBegin && startMove) {
                     incrementalOffset += offset
                     newStart = Math.max(0, oldStartFrame + (subtitleRoot.timelineScrollView.contentX + mapToItem(subtitleRoot.timelineScrollView, mouseX, 0).x + incrementalOffset - subtitleRoot.oldStartX)/ subtitleRoot.timeScale)
-                    snappedFrame = subtitleRoot.controller.suggestSubtitleMove(subtitleRoot.subId, subtitleRoot.subLayer, newStart, subtitleRoot.consumerPosition, subtitleRoot.snapping)
+                    snappedFrame = subtitleRoot.controller.suggestSubtitleMove(subtitleRoot.subId, subtitleRoot.subLayer, newStart, subtitleRoot.monitorProxy.position, subtitleRoot.snapping)
                     subtitleRoot.continuousScrolling(subtitleRoot.timelineScrollView.contentX + mapToItem(subtitleRoot.timelineScrollView, mouseX, 0).x + incrementalOffset, subtitleRoot.timeScale, 10)
                 }
             }
@@ -179,6 +195,13 @@ Item {
                 incrementalOffset = 0
                 checkOffset(0)
 
+                // Hover also fires onPositionChanged: without this guard,
+                // touching the bottom edge (layerOffset >= 1) moved the
+                // subtitle to another layer with no button pressed. A zero
+                // height also made layerOffset Infinity/NaN.
+                if (!pressed || !startMove || subtitleRoot.height <= 0) {
+                    return
+                }
                 var layerOffset = mouse.y / subtitleRoot.height
                 if (layerOffset >= 1 || layerOffset <= 0) {
                     let newLayer = Math.min(subtitleRoot.subLayer + layerOffset, subtitleRoot.timeline.maxSubLayer)
@@ -201,16 +224,24 @@ Item {
                     if (mouse.y > subtitleRoot.height && mouse.modifiers & Qt.ShiftModifier) {
                         snappedLayer++
                     }
-                    console.log("old start frame", oldStartFrame/subtitleRoot.timeline.scaleFactor, "new frame after shifting ", oldStartFrame / subtitleRoot.timeline.scaleFactor + delta)
                     subtitleRoot.controller.requestSubtitleMove(subtitleRoot.subId, oldLayer, oldStartFrame, false, false)
                     subtitleRoot.controller.requestSubtitleMove(subtitleRoot.subId, snappedLayer, snappedFrame, true, true, true)
                     x = snappedFrame * subtitleRoot.timeScale
                 }
-                console.log('RELEASED DONE\n\n_______________')
+            }
+            onCanceled: {
+                // No release: subtitleMoving(undefined) was never emitted
+                // (continuous-scroll/drag state stuck) and the preview layer
+                // move was never reverted.
+                subtitleRoot.subtitleMoving(undefined)
+                if (startMove) {
+                    startMove = false
+                    subtitleRoot.controller.requestSubtitleMove(subtitleRoot.subId, oldLayer, oldStartFrame, true, false)
+                    x = oldStartFrame * subtitleRoot.timeScale
+                }
             }
             onClicked: mouse => {
                 if (mouse.button == Qt.RightButton) {
-                    //console.log('RIGHT BUTTON CLICKED')
                     subtitleRoot.showSubtitleClipMenu()
                 }
             }
@@ -250,43 +281,79 @@ Item {
         width: subtitleRoot.duration * subtitleRoot.timeScale // to make width change wrt timeline scale factor
         x: subtitleRoot.startFrame * subtitleRoot.timeScale;
         clip: true
-        TextField {
-            id: subtitleEdit
-            font: K.UiUtils.smallestReadableFont
-            activeFocusOnPress: true
-            selectByMouse: true
-            onEditingFinished: {
-                subtitleEdit.focus = false
-                parent.textEditBegin = false
-                if (subtitleRoot.subtitle != subtitleEdit.text) {
-                    subtitleRoot.editSubtitle(subtitleRoot.subId, subtitleEdit.text, subtitleRoot.subtitle)
+        // Display state is a plain Text; the editable TextField (text
+        // layout, cursor, selection machinery) is only instantiated for
+        // the one subtitle being edited, not for every delegate in the
+        // (non-virtualized) Repeater.
+        Rectangle {
+            anchors.fill: parent
+            color: subtitleRoot.timeline.subtitlesLocked ? "#ff6666" : '#ccccff'
+            border {
+                color: subtitleRoot.selected ? subtitleRoot.timeline.selectionColor : "#000"
+                width: subtitleRoot.isGrabbed ? 8 : 2
+            }
+            visible: !subtitleBase.textEditBegin
+            // The Text (word-wrap + elide layout on every width change, i.e.
+            // every zoom step) only exists inside the cull window and above
+            // the same minimum width clips use for their views
+            // (Timeline.minClipWidthForViews): below it the text is an
+            // unreadable elided stub, while the rectangle above still shows
+            // the subtitle's extent. A Loader, not visible:false, so the
+            // layout really is skipped for off-window delegates.
+            Loader {
+                anchors.fill: parent
+                active: subtitleRoot.inCullWindow && !subtitleBase.textEditBegin
+                        && subtitleBase.width >= 1.5 * K.UiUtils.baseSizeMedium
+                sourceComponent: Text {
+                    font: K.UiUtils.smallestReadableFont
+                    text: subtitleRoot.subtitle
+                    color: 'black'
+                    opacity: subtitleRoot.timeline.subtitlesDisabled ? 0.5 : 1
+                    wrapMode: Text.WordWrap
+                    horizontalAlignment: Text.AlignHCenter
+                    verticalAlignment: Text.AlignVCenter
+                    elide: Text.ElideRight
+                    clip: true
                 }
             }
+        }
+        Loader {
+            id: subtitleEditLoader
             anchors.fill: parent
-            //visible: timeScale >= 6
-            enabled: parent.textEditBegin
-            opacity: subtitleRoot.timeline.subtitlesDisabled ? 0.5 : 1
-            onEnabledChanged: {
-                if (enabled) {
+            active: subtitleBase.textEditBegin
+            sourceComponent: TextField {
+                font: K.UiUtils.smallestReadableFont
+                activeFocusOnPress: true
+                selectByMouse: true
+                text: subtitleRoot.subtitle
+                wrapMode: TextField.WordWrap
+                horizontalAlignment: displayText == text ? TextInput.AlignHCenter : TextInput.AlignLeft
+                color: 'black'
+                padding: 0
+                background: Rectangle {
+                    color: "#fff"
+                    border {
+                        color: subtitleRoot.selected ? subtitleRoot.timeline.selectionColor : "#000"
+                        width: subtitleRoot.isGrabbed ? 8 : 2
+                    }
+                }
+                property bool editCommitted: false
+                function commitEdit() {
+                    if (!editCommitted && subtitleRoot.subtitle != text) {
+                        editCommitted = true
+                        subtitleRoot.editSubtitle(subtitleRoot.subId, text, subtitleRoot.subtitle)
+                    }
+                }
+                onEditingFinished: {
+                    focus = false
+                    commitEdit()
+                    subtitleBase.textEditBegin = false
+                }
+                Component.onCompleted: {
                     selectAll()
-                    focus = true
                     forceActiveFocus()
                 }
             }
-            text: subtitleRoot.subtitle
-            height: subtitleBase.height
-            width: subtitleBase.width
-            wrapMode: TextField.WordWrap
-            horizontalAlignment: displayText == text ? TextInput.AlignHCenter : TextInput.AlignLeft
-            background: Rectangle {
-                color: subtitleRoot.timeline.subtitlesLocked ? "#ff6666" : enabled ? "#fff" : '#ccccff'
-                border {
-                    color: subtitleRoot.selected ? subtitleRoot.timeline.selectionColor : "#000"
-                    width: subtitleRoot.isGrabbed ? 8 : 2
-                }
-            }
-            color: 'black'
-            padding: 0
         }
     }
     Item {
@@ -342,7 +409,6 @@ Item {
                 }
             }
             onReleased: {
-                //console.log('its RELEASED')
                 trimIn.opacity = 0
                 leftstart.anchors.left = subtitleBase.left
                 if (oldStartFrame != newStart) {
@@ -455,7 +521,6 @@ Item {
             onReleased: {
                 trimOut.opacity = 0
                 rightend.anchors.right = subtitleBase.right
-                console.log(' GOT RESIZE: ', newDuration, ' > ', originalDuration)
                 if (mouseX != oldMouseX || sizeChanged) {
                     if (shiftTrim || (subtitleRoot.groupTrimData == undefined || K.Core.activeTool === K.ToolType.RippleTool)) {
                         subtitleRoot.timeline.revertResizePreview()
@@ -480,7 +545,6 @@ Item {
                 subtitleRoot.setGroupTrimData(undefined)
             }
             onEntered: {
-                console.log('ENTER MOUSE END AREA')
                 if (!pressed) {
                     trimOut.opacity = 1
                     subtitleRoot.timeline.showKeyBinding(KI18n.i18n("<b>Drag</b> to resize"))

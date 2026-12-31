@@ -8,6 +8,7 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include "waveformgenerator.h"
 
 #include <cmath>
+#include <cstring>
 
 #include <QDebug>
 #include <QElapsedTimer>
@@ -28,7 +29,10 @@ WaveformGenerator::~WaveformGenerator() = default;
 QImage WaveformGenerator::calculateWaveform(const QSize &waveformSize, qreal scalingFactor, const QImage &image, const WaveformGenerator::PaintMode paintMode,
                                             bool drawAxis, ITURec rec, uint accelFactor)
 {
-    Q_ASSERT(accelFactor >= 1);
+    // Q_ASSERT vanishes in release; accelFactor==0 divided/moduloed by zero below.
+    if (accelFactor < 1) {
+        accelFactor = 1;
+    }
 
     // QTime time;
     // time.start();
@@ -60,7 +64,9 @@ QImage WaveformGenerator::calculateWaveform(const QSize &waveformSize, qreal sca
     const uint scopeWLogicalPixels = waveformSize.width() - 2 * distBorder;
     const uint scopeHLogicalPixels = waveformSize.height() - 2 * distBorder;
 
-    std::vector<std::vector<uint>> waveValues(size_t(scopeW), std::vector<uint>(size_t(scopeH), 0));
+    // One flat allocation instead of scopeW separate vectors per frame.
+    // Layout is column-major ([x * scopeH + y]) as before.
+    std::vector<uint> waveValues(size_t(scopeW) * size_t(scopeH), 0);
 
     // Number of input pixels that will fall on one scope pixel.
     // Must be a float because the acceleration factor can be high, leading to <1 expected px per px.
@@ -72,24 +78,35 @@ QImage WaveformGenerator::calculateWaveform(const QSize &waveformSize, qreal sca
     const float hPrediv = (scopeH - 1) / 255.f;
     const float wPrediv = (scopeW - 1) / float(iw - 1);
 
-    for (int i = 0; i < totalPixels; i += accelFactor) {
-        const int x = i % image.width();
-        const QRgb pixel = image.pixel(x, i / image.width());
+    // Walk row by row instead of a flat index: the sampled pixels are the
+    // same ones (flat indices 0, accelFactor, 2 * accelFactor, ...; the
+    // per-row start offset keeps the sampling phase across rows), but this
+    // avoids a modulo and a division per sampled pixel.
+    const ScopePixelReader reader(image);
+    for (int y = 0; y < image.height(); ++y) {
+        const uchar *line = reader.scanLine(y);
+        const uint rowStart = uint(y) * iw;
+        const uint remainder = rowStart % accelFactor;
+        const uint firstX = remainder == 0 ? 0 : accelFactor - remainder;
+        for (uint x = firstX; x < iw; x += accelFactor) {
+            int red, green, blue;
+            reader.rgb(line, int(x), y, red, green, blue);
 
-        float dY, dx, dy;
+            float dY, dx, dy;
 
-        if (rec == ITURec::Rec_601) {
-            // CIE 601 Luminance
-            dY = REC_601_R * qRed(pixel) + REC_601_G * qGreen(pixel) + REC_601_B * qBlue(pixel);
-        } else {
-            // CIE 709 Luminance
-            dY = REC_709_R * qRed(pixel) + REC_709_G * qGreen(pixel) + REC_709_B * qBlue(pixel);
+            if (rec == ITURec::Rec_601) {
+                // CIE 601 Luminance
+                dY = REC_601_R * red + REC_601_G * green + REC_601_B * blue;
+            } else {
+                // CIE 709 Luminance
+                dY = REC_709_R * red + REC_709_G * green + REC_709_B * blue;
+            }
+            // dY is on [0,255] now.
+
+            dy = dY * hPrediv;
+            dx = float(x) * wPrediv;
+            waveValues[size_t(dx) * scopeH + size_t(dy)]++;
         }
-        // dY is on [0,255] now.
-
-        dy = dY * hPrediv;
-        dx = x * wPrediv;
-        waveValues[size_t(dx)][size_t(dy)]++;
     }
 
     // Fill background of the parade with "dark2" color from AbstractScopeWidget instead of themes base color as the different paint modes are optimized
@@ -105,12 +122,34 @@ QImage WaveformGenerator::calculateWaveform(const QSize &waveformSize, qreal sca
 
     QRgb darkBackgroundRgb = darkBackground.rgb();
 
+    // End the painter before writing pixels directly into the scan lines
+    // (setPixel while a QPainter is active on the image was the old path);
+    // it is restarted below for the axis. Bounds are clamped to the image
+    // exactly where setPixel would have clipped (only reachable with a
+    // scaling factor below 1, but the direct writes must stay in range).
+    davinci.end();
+    uchar *const bits = wave.bits();
+    const qsizetype bytesPerLine = wave.bytesPerLine();
+    const int iCount = qMin(int(scopeW), wave.width() - int(distBorder));
+    const int jBegin = qMax(0, int(scopeH) + int(distBorder) - wave.height());
+    const int jEnd = qMin(int(scopeH), int(scopeH) + int(distBorder));
+    const auto putPixel = [&](int i, int j, QRgb value) {
+        std::memcpy(bits + (int(scopeH) + int(distBorder) - j - 1) * bytesPerLine + 4 * (i + int(distBorder)), &value, sizeof(value));
+    };
+
     switch (paintMode) {
     case PaintMode_Green:
-        for (int i = 0; i < int(scopeW); ++i) {
-            for (int j = 0; j < int(scopeH); ++j) {
+        for (int i = 0; i < iCount; ++i) {
+            for (int j = jBegin; j < jEnd; ++j) {
+                const uint count = waveValues[size_t(i) * scopeH + size_t(j)];
+                if (count == 0) {
+                    // value and all logs are 0, alpha is 0: the result is
+                    // exactly the dark background colour.
+                    putPixel(i, j, darkBackgroundRgb);
+                    continue;
+                }
                 // Logarithmic scale. Needs fine tuning by hand, but looks great.
-                float value = gain * float(waveValues[size_t(i)][size_t(j)]);
+                float value = gain * float(count);
                 float logValue = value > 0.0f ? logf(value) : 0.0f;
 
                 float rValue = 0.1f * value;
@@ -123,40 +162,51 @@ QImage WaveformGenerator::calculateWaveform(const QSize &waveformSize, qreal sca
 
                 int alpha = CHOP255(64 * logValue);
                 int inv_alpha = 255 - alpha;
-                wave.setPixel(i + distBorder, int(scopeH + distBorder) - j - 1,
-                              qRgba(CHOP255((qRed(darkBackgroundRgb) * inv_alpha + 52 * logR * alpha) / 255),
-                                    CHOP255((qGreen(darkBackgroundRgb) * inv_alpha + 52 * logG * alpha) / 255),
-                                    CHOP255((qBlue(darkBackgroundRgb) * inv_alpha + 52 * logB * alpha) / 255), 255));
+                putPixel(i, j,
+                         qRgba(CHOP255((qRed(darkBackgroundRgb) * inv_alpha + 52 * logR * alpha) / 255),
+                               CHOP255((qGreen(darkBackgroundRgb) * inv_alpha + 52 * logG * alpha) / 255),
+                               CHOP255((qBlue(darkBackgroundRgb) * inv_alpha + 52 * logB * alpha) / 255), 255));
             }
         }
         break;
     case PaintMode_Yellow:
-        for (int i = 0; i < int(scopeW); ++i) {
-            for (int j = 0; j < int(scopeH); ++j) {
-                int alpha = CHOP255(gain * float(waveValues[size_t(i)][size_t(j)]));
+        for (int i = 0; i < iCount; ++i) {
+            for (int j = jBegin; j < jEnd; ++j) {
+                const uint count = waveValues[size_t(i) * scopeH + size_t(j)];
+                if (count == 0) {
+                    putPixel(i, j, darkBackgroundRgb);
+                    continue;
+                }
+                int alpha = CHOP255(gain * float(count));
                 int inv_alpha = 255 - alpha;
-                wave.setPixel(i + distBorder, int(scopeH + distBorder) - j - 1,
-                              qRgba(CHOP255((qRed(darkBackgroundRgb) * inv_alpha + 255 * alpha) / 255),
-                                    CHOP255((qGreen(darkBackgroundRgb) * inv_alpha + 242 * alpha) / 255),
-                                    CHOP255((qBlue(darkBackgroundRgb) * inv_alpha + 0 * alpha) / 255), 255));
+                putPixel(i, j,
+                         qRgba(CHOP255((qRed(darkBackgroundRgb) * inv_alpha + 255 * alpha) / 255),
+                               CHOP255((qGreen(darkBackgroundRgb) * inv_alpha + 242 * alpha) / 255),
+                               CHOP255((qBlue(darkBackgroundRgb) * inv_alpha + 0 * alpha) / 255), 255));
             }
         }
         break;
     default: // White mode
-        for (int i = 0; i < int(scopeW); ++i) {
-            for (int j = 0; j < int(scopeH); ++j) {
-                int alpha = CHOP255(2.f * gain * float(waveValues[size_t(i)][size_t(j)]));
+        for (int i = 0; i < iCount; ++i) {
+            for (int j = jBegin; j < jEnd; ++j) {
+                const uint count = waveValues[size_t(i) * scopeH + size_t(j)];
+                if (count == 0) {
+                    putPixel(i, j, darkBackgroundRgb);
+                    continue;
+                }
+                int alpha = CHOP255(2.f * gain * float(count));
                 int inv_alpha = 255 - alpha;
-                wave.setPixel(i + distBorder, int(scopeH + distBorder) - j - 1,
-                              qRgba(CHOP255((qRed(darkBackgroundRgb) * inv_alpha + 255 * alpha) / 255),
-                                    CHOP255((qGreen(darkBackgroundRgb) * inv_alpha + 255 * alpha) / 255),
-                                    CHOP255((qBlue(darkBackgroundRgb) * inv_alpha + 255 * alpha) / 255), 255));
+                putPixel(i, j,
+                         qRgba(CHOP255((qRed(darkBackgroundRgb) * inv_alpha + 255 * alpha) / 255),
+                               CHOP255((qGreen(darkBackgroundRgb) * inv_alpha + 255 * alpha) / 255),
+                               CHOP255((qBlue(darkBackgroundRgb) * inv_alpha + 255 * alpha) / 255), 255));
             }
         }
         break;
     }
 
     if (drawAxis) {
+        davinci.begin(&wave);
         if (paintMode != PaintMode_Green) {
             davinci.setPen(QPen(QColor(150, 255, 200, 32), 1));
         } else {

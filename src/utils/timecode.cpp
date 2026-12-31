@@ -80,8 +80,10 @@ Timecode::~Timecode() = default;
 
 void Timecode::setFormat(double framesPerSecond, Formats format)
 {
-    m_displayedFramesPerSecond = qRound(framesPerSecond);
-    m_dropFrameTimecode = qFuzzyCompare(framesPerSecond, 30000.0 / 1001.0);
+    m_displayedFramesPerSecond = qMax(1, qRound(framesPerSecond));
+    // Drop-frame counting exists for 29.97 (drop 2) and 59.94 (drop 4).
+    // 23.976 is non-drop at the nominal 24 count, like every other rate.
+    m_dropFrameTimecode = qFuzzyCompare(framesPerSecond, 30000.0 / 1001.0) || qFuzzyCompare(framesPerSecond, 60000.0 / 1001.0);
     m_format = format;
     m_realFps = framesPerSecond;
     if (m_dropFrameTimecode) {
@@ -128,47 +130,66 @@ const QString Timecode::mask(const GenTime &t) const
 
 QString Timecode::reformatSeparators(QString duration) const
 {
-    if (m_dropFrameTimecode) {
-        return duration.replace(8, 1, ';');
+    // Only the frame separator of a full HH:MM:SS?FF label may be
+    // rewritten; a shorter string (setting not yet migrated, partial
+    // input) must pass through untouched instead of being mangled.
+    if (duration.size() > 8 && (duration.at(8) == QLatin1Char(':') || duration.at(8) == QLatin1Char(';') || duration.at(8) == QLatin1Char(','))) {
+        duration.replace(8, 1, m_dropFrameTimecode ? QLatin1Char(';') : QLatin1Char(':'));
     }
-    return duration.replace(8, 1, ':');
+    return duration;
 }
 
 int Timecode::getFrameCount(const QString &duration) const
 {
-    if (duration.isEmpty()) {
+    // Parse HH:MM:SS[:;,FF] (FF optional, ';'/',' = drop-frame label,
+    // '.' accepted as written by getStringTimecode). Anything else is
+    // malformed and yields 0 -- the previous fixed-offset parsing
+    // silently turned "1" into 90001 frames at 25 fps and accepted
+    // "99:99:99:99", which matters because this also parses embedded
+    // camera timecode and pasted note text, not only masked input.
+    QString text = duration.trimmed();
+    bool negative = false;
+    if (text.startsWith(QLatin1Char('-'))) {
+        negative = true;
+        text = text.mid(1);
+    }
+    // Normalize the frame separator so a plain split works.
+    for (int i = 0; i < text.size(); ++i) {
+        const QChar c = text.at(i);
+        if (c == QLatin1Char(';') || c == QLatin1Char(',') || c == QLatin1Char('.')) {
+            text[i] = QLatin1Char(':');
+        }
+    }
+    const QStringList parts = text.split(QLatin1Char(':'));
+    if (parts.size() != 3 && parts.size() != 4) {
         return 0;
     }
-    int hours, minutes, seconds, frames;
-    int offset = 0;
-    bool negative = false;
-    if (duration.at(0) == '-') {
-        negative = true;
-        offset = 1;
+    int fields[4] = {0, 0, 0, 0};
+    for (int i = 0; i < parts.size(); ++i) {
+        bool ok = false;
+        fields[i] = parts.at(i).toInt(&ok);
+        if (!ok || fields[i] < 0 || parts.at(i).isEmpty()) {
+            return 0;
+        }
     }
-    hours = QStringView(duration).mid(offset, 2).toInt();
-    minutes = QStringView(duration).mid(3 + offset, 2).toInt();
-    seconds = QStringView(duration).mid(6 + offset, 2).toInt();
-    frames = QStringView(duration).right(duration.length() - 9 - offset).toInt();
-    int frameNumber = 0;
+    const int hours = fields[0];
+    const int minutes = fields[1];
+    const int seconds = fields[2];
+    const int frames = fields[3];
+    if (minutes > 59 || seconds > 59) {
+        return 0;
+    }
+    // Timecode labels count at the nominal (rounded) rate: a 23.976
+    // label advances 24 numbers per second, 59.94 drop-frame 60.
+    // Using the real rate here made format/parse disagree by up to
+    // seconds per hour at fractional rates.
+    const int nominal = qMax(1, m_displayedFramesPerSecond);
+    int frameNumber = ((hours * 60 + minutes) * 60 + seconds) * nominal + frames;
     if (m_dropFrameTimecode) {
-        // CONVERT DROP FRAME TIMECODE TO A FRAME NUMBER
-        // Code by David Heidelberger, adapted from Andrew Duncan
-        // Given ints called hours, minutes, seconds, frames, and a double called framerate
-
-        int totalMinutes = (60 * hours) + minutes; // Total number of minutes
-        frameNumber =
-            (m_displayedFramesPerSecond * 3600 * hours) + (m_displayedFramesPerSecond * 60 * minutes) + (m_displayedFramesPerSecond * seconds) + frames;
-        frameNumber -= m_dropFrames * (totalMinutes - floor(totalMinutes / 10));
-
-    } else {
-        frameNumber = qRound((hours * 3600.0 + minutes * 60.0 + seconds) * m_realFps + frames);
+        const int totalMinutes = 60 * hours + minutes;
+        frameNumber -= int(m_dropFrames) * (totalMinutes - totalMinutes / 10);
     }
-
-    if (negative) {
-        frameNumber *= -1;
-    }
-    return frameNumber;
+    return negative ? -frameNumber : frameNumber;
 }
 
 QString Timecode::getDisplayTimecode(const GenTime &time, bool frameDisplay) const
@@ -222,8 +243,12 @@ QString Timecode::getStringTimecode(int frames, const double &fps, bool showFram
         frames = qAbs(frames);
     }
 
-    auto seconds = (int)(frames / fps);
-    int frms = frames % qRound(fps);
+    // Count at the nominal rate, like the labels themselves: mixing
+    // real-rate seconds with nominal-rate frame remainder produced
+    // "00:01:00.29" at 29.97 and drifted at 23.976/59.94.
+    const int nominal = qMax(1, qRound(fps));
+    auto seconds = frames / nominal;
+    int frms = frames % nominal;
     int minutes = seconds / 60;
     seconds = seconds % 60;
     int hours = minutes / 60;
@@ -261,14 +286,16 @@ const QString Timecode::getTimecodeHH_MM_SS_FF(int frames) const
         frames = qAbs(frames);
     }
 
-    int hours = frames / (m_realFps * 3600);
-    frames -= floor(hours * 3600 * m_realFps);
-
-    int minutes = frames / (m_realFps * 60);
-    frames -= floor(minutes * 60 * m_realFps);
-
-    int seconds = frames / m_realFps;
-    frames -= ceil(seconds * m_realFps);
+    // Nominal-rate counting (see getFrameCount): the real-rate
+    // version emitted invalid labels such as "00:59:60:00" at 59.94
+    // and did not round-trip at 23.976/119.88.
+    const int nominal = qMax(1, m_displayedFramesPerSecond);
+    int hours = frames / (nominal * 3600);
+    frames -= hours * 3600 * nominal;
+    int minutes = frames / (nominal * 60);
+    frames -= minutes * 60 * nominal;
+    int seconds = frames / nominal;
+    frames -= seconds * nominal;
     QString text = QStringLiteral("%1:%2:%3:%4")
                        .arg(hours, 2, 10, QLatin1Char('0'))
                        .arg(minutes, 2, 10, QLatin1Char('0'))
@@ -341,7 +368,11 @@ const QString Timecode::getTimecodeDropFrame(int framenumber) const
     int m = framenumber % m_framesPer10Minutes;
 
     if (m > m_dropFrames) {
-        framenumber += (m_dropFrames * 9 * d) + m_dropFrames * (floor((m - m_dropFrames) / (round(m_realFps * 60) - m_dropFrames)));
+        // Frames per (dropped) minute: nominal*60 - drop. The old
+        // round(m_realFps * 60) - drop double-subtracted the drop
+        // (1796 instead of 1798 at 29.97), so labels near minute
+        // boundaries parsed back 2 frames late.
+        framenumber += (m_dropFrames * 9 * d) + m_dropFrames * (floor((m - m_dropFrames) / (m_displayedFramesPerSecond * 60 - m_dropFrames)));
     } else {
         framenumber += m_dropFrames * 9 * d;
     }
@@ -368,8 +399,9 @@ QString Timecode::formatMarkerDuration(int frames, double fps)
         frames = qAbs(frames);
     }
 
-    int totalSeconds = static_cast<int>(frames / fps);
-    int remainingFrames = frames % qRound(fps);
+    const int nominal = qMax(1, qRound(fps));
+    int totalSeconds = frames / nominal;
+    int remainingFrames = frames % nominal;
     int minutes = totalSeconds / 60;
     int seconds = totalSeconds % 60;
 
@@ -386,18 +418,35 @@ QString Timecode::formatMarkerDuration(int frames, double fps)
 // static
 QString Timecode::scaleTimecode(QString timecode, double sourceFps, double targetFps)
 {
-    if (qFuzzyCompare(sourceFps, targetFps)) {
-        // same fps, nothing todo
+    if (sourceFps <= 0 || targetFps <= 0 || qFuzzyCompare(sourceFps, targetFps)) {
+        // Nothing sane to scale (fps 0 used to produce INT_MIN as the
+        // frame field via int(inf)); keep the label as-is.
         return timecode;
     }
-
-    // Producer and project have a different fps
-    bool ok;
-    int frames = timecode.section(QLatin1Char(':'), -1).toInt(&ok);
-    if (ok) {
-        frames = int(frames * (targetFps / sourceFps));
-        timecode.chop(2);
-        timecode.append(QString::number(frames).rightJustified(2, QChar('0')));
+    // The HH:MM:SS part of a label is wall-clock and carries over;
+    // only the frame field rescales. The separator may be ':' (NDF),
+    // ';' or ',' (drop-frame camera timecode) -- the old code split
+    // on ':' only, so drop-frame labels were never scaled, and it
+    // chopped exactly 2 chars, corrupting 3-digit frame fields
+    // (>100 fps sources: "00:00:10:119" -> "00:00:10:124").
+    int sep = -1;
+    for (int i = timecode.size() - 1; i >= 0; --i) {
+        const QChar c = timecode.at(i);
+        if (c == QLatin1Char(':') || c == QLatin1Char(';') || c == QLatin1Char(',')) {
+            sep = i;
+            break;
+        }
     }
+    if (sep < 0) {
+        return timecode;
+    }
+    bool ok = false;
+    const int frames = QStringView(timecode).mid(sep + 1).toInt(&ok);
+    if (!ok || frames < 0) {
+        return timecode;
+    }
+    const int scaled = qRound(frames * (targetFps / sourceFps));
+    const int width = timecode.size() - sep - 1;
+    timecode = timecode.left(sep + 1) + QString::number(scaled).rightJustified(width, QLatin1Char('0'));
     return timecode;
 }

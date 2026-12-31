@@ -86,4 +86,14 @@ protected:
 
     static std::unique_ptr<TransitionsRepository> instance;
     static std::once_flag m_onceFlag; // flag to create the repository only once;
+
+    // Cache for getCompositingTransition(): it is resolved on every track
+    // compositing rebuild (track add/remove/reorder, sequence switch, ...),
+    // but its result only depends on these settings. compositingList has no
+    // in-app writer (static kcfg default), so it is not part of the key.
+    QString m_cachedCompositingTransition;
+    QString m_cachedPreferredComposite;
+    QString m_cachedAutoLabel;
+    bool m_cachedGpuAccel{false};
+    bool m_compositingCacheValid{false};
 };

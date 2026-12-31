@@ -1469,7 +1469,7 @@ QStringList TimelineFunctions::enableMultitrackView(const std::shared_ptr<Timeli
     }
     // First, dis/enable track compositing
     QScopedPointer<Mlt::Service> service(timeline->m_tractor->field());
-    Mlt::Field *field = timeline->m_tractor->field();
+    QScopedPointer<Mlt::Field> field(timeline->m_tractor->field());
     field->block();
     while ((service != nullptr) && service->is_valid()) {
         if (service->type() == mlt_service_transition_type) {
@@ -1687,6 +1687,8 @@ void TimelineFunctions::saveTimelineSelection(const std::shared_ptr<TimelineItem
                             qDebug() << "// Warning, this should not happen, transition without id: " << t->get("id") << " = " << t->get("mlt_service");
                             t->set("kdenlive_id", t->get("mlt_service"));
                         }
+                    } else {
+                        delete t;
                     }
                 }
             }
@@ -1818,6 +1820,9 @@ TimelineFunctions::TimelineTracksInfo TimelineFunctions::getAVTracksIds(const st
 
 QString TimelineFunctions::copyClips(const std::shared_ptr<TimelineItemModel> &timeline, const std::unordered_set<int> &itemIds, int mainClip)
 {
+    if (itemIds.empty()) {
+        return QString();
+    }
     int mainId = *(itemIds.begin());
     // We need to retrieve ALL the involved clips, ie those who are also grouped with the given clips
     std::unordered_set<int> allIds;
@@ -1894,7 +1899,7 @@ QString TimelineFunctions::copyClips(const std::shared_ptr<TimelineItemModel> &t
     // If a sequence is included, ensure we add all its clips
     for (const QString &id : std::as_const(binIds)) {
         std::shared_ptr<ProjectClip> clip = pCore->projectItemModel()->getClipByBinID(id);
-        if (clip->clipType() == ClipType::Timeline) {
+        if (clip && clip->clipType() == ClipType::Timeline) {
             includedItems << pCore->projectItemModel()->getAllSequenceBinIds(clip->getSequenceUuid(), &processedUuids);
         }
     }
@@ -1903,6 +1908,9 @@ QString TimelineFunctions::copyClips(const std::shared_ptr<TimelineItemModel> &t
 
     for (const QString &id : std::as_const(binIds)) {
         std::shared_ptr<ProjectClip> clip = pCore->projectItemModel()->getClipByBinID(id);
+        if (!clip) {
+            continue;
+        }
         QDomDocument tmp;
         container2.appendChild(clip->toXml(tmp));
     }
@@ -2001,7 +2009,7 @@ bool TimelineFunctions::getUsedTracks(const QDomNodeList &clips, const QDomNodeL
             if (!allTracks.audioIds.contains(trackPos)) {
                 allTracks.audioIds << trackPos;
             }
-            int videoMirror = clipProducer.attribute(QStringLiteral("mirrorTrack")).toInt();
+            int videoMirror = clipProducer.attribute(QStringLiteral("mirrorTrack"), QStringLiteral("-1")).toInt();
             if (videoMirror == -1 || sourceMasterTrack == -1) {
                 // The clip has no mirror track
                 if (!singleAudioTracks.contains(trackPos)) {
@@ -2030,12 +2038,17 @@ bool TimelineFunctions::getUsedTracks(const QDomNodeList &clips, const QDomNodeL
     max = compositions.count();
     for (int i = 0; i < max; i++) {
         QDomElement composition = compositions.at(i).toElement();
-        int trackPos = composition.attribute(QStringLiteral("track")).toInt();
+        int trackPos = composition.attribute(QStringLiteral("track"), QStringLiteral("-1")).toInt();
+        if (trackPos < 0) {
+            pCore->displayMessage(i18n("Not enough tracks to paste clipboard"), ErrorMessage, 500);
+            semaphore.release(1);
+            return false;
+        }
         if (!allTracks.videoIds.contains(trackPos)) {
             allTracks.videoIds << trackPos;
         }
         int atrackPos = composition.attribute(QStringLiteral("a_track")).toInt();
-        if (atrackPos != 0 && !allTracks.videoIds.contains(atrackPos)) {
+        if (atrackPos > 0 && !allTracks.videoIds.contains(atrackPos)) {
             allTracks.videoIds << atrackPos;
         }
     }
@@ -2069,8 +2082,7 @@ bool TimelineFunctions::pasteClips(const std::shared_ptr<TimelineItemModel> &tim
     waitingBinIds.clear();
     sequencesToInit.clear();
     QDomDocument copiedItems;
-    copiedItems.setContent(pasteString);
-    if (copiedItems.documentElement().tagName() == QLatin1String("kdenlive-scene")) {
+    if (copiedItems.setContent(pasteString) && copiedItems.documentElement().tagName() == QLatin1String("kdenlive-scene")) {
         qDebug() << " / / READING CLIPS FROM CLIPBOARD";
     } else {
         semaphore.release(1);
@@ -2109,8 +2121,12 @@ bool TimelineFunctions::pasteClips(const std::shared_ptr<TimelineItemModel> &tim
     std::sort(sourceTracks.audioIds.begin(), sourceTracks.audioIds.end());
     std::sort(singleAudioTracks.begin(), singleAudioTracks.end());
 
-    int requestedVideoTracks = sourceTracks.videoIds.isEmpty() ? 0 : sourceTracks.videoIds.last() - sourceTracks.videoIds.first() + 1;
-    int requestedAudioTracks = sourceTracks.audioIds.isEmpty() ? 0 : sourceTracks.audioIds.last() - sourceTracks.audioIds.first() + 1;
+    const qint64 requestedVideoTracks64 =
+        sourceTracks.videoIds.isEmpty() ? 0 : qint64(sourceTracks.videoIds.last()) - sourceTracks.videoIds.first() + 1;
+    const qint64 requestedAudioTracks64 =
+        sourceTracks.audioIds.isEmpty() ? 0 : qint64(sourceTracks.audioIds.last()) - sourceTracks.audioIds.first() + 1;
+    int requestedVideoTracks = int(qMin<qint64>(requestedVideoTracks64, INT_MAX));
+    int requestedAudioTracks = int(qMin<qint64>(requestedAudioTracks64, INT_MAX));
     if (requestedVideoTracks > timelineTracks.videoIds.size() || requestedAudioTracks > timelineTracks.audioIds.size()) {
         pCore->displayMessage(i18n("Not enough tracks to paste clipboard (requires %1 audio, %2 video tracks)", requestedAudioTracks, requestedVideoTracks),
                               ErrorMessage, 500);
@@ -2250,6 +2266,34 @@ bool TimelineFunctions::pasteClips(const std::shared_ptr<TimelineItemModel> &tim
     bool clipsImported = false;
     int updatedPosition = 0;
     int pasteDuration = copiedItems.documentElement().attribute(QStringLiteral("duration")).toInt();
+    // Validate source fps whatever the origin document is: a crafted or stale
+    // clipboard ("0", "-25", "abc") must not turn into an infinite/negative
+    // ratio, and a same-document copy made before a project fps change still
+    // needs scaling. A missing fps attribute (internal expand-clip data)
+    // keeps ratio 1.
+    const QString sourceFps = copiedItems.documentElement().attribute(QStringLiteral("fps"));
+    double ratio = 1.;
+    if (!sourceFps.isEmpty()) {
+        bool fpsOk = false;
+        const double sourceFpsValue = sourceFps.toDouble(&fpsOk);
+        if (!fpsOk || !qIsFinite(sourceFpsValue) || sourceFpsValue <= 0.) {
+            pCore->displayMessage(i18n("No valid data in clipboard"), ErrorMessage, 500);
+            semaphore.release(1);
+            return false;
+        }
+        if (!qFuzzyCompare(pCore->getCurrentFps(), sourceFpsValue)) {
+            if (KMessageBox::questionTwoActions(
+                    pCore->window(),
+                    i18n("The source project has a different framerate (%1fps) than your current project.<br/>Clips or keyframes might be messed up.",
+                         sourceFps),
+                    i18n("Pasting Warning"), KGuiItem(i18n("Paste")), KStandardGuiItem::cancel()) != KMessageBox::PrimaryAction) {
+                semaphore.release(1);
+                return false;
+            }
+            ratio = pCore->getCurrentFps() / sourceFpsValue;
+            copiedItems.documentElement().setAttribute(QStringLiteral("fps-ratio"), ratio);
+        }
+    }
     if (docId == pCore->currentDoc()->getDocumentProperty(QStringLiteral("documentid"))) {
         // Check that the bin clips exists in case we try to paste in a copy of original project
         QDomNode binNode = copiedItems.documentElement().firstChildElement(QStringLiteral("bin"));
@@ -2278,33 +2322,17 @@ bool TimelineFunctions::pasteClips(const std::shared_ptr<TimelineItemModel> &tim
                     folderId = QString::number(pCore->projectItemModel()->getFreeFolderId());
                     pCore->projectItemModel()->requestAddFolder(folderId, i18n("Pasted clips"), rootId, undo, redo);
                 }
-                waitingBinIds << updatedId;
-                clipsImported = true;
-                pCore->projectItemModel()->requestAddBinClip(updatedId, currentProd, folderId, undo, redo, callBack);
+                if (pCore->projectItemModel()->requestAddBinClip(updatedId, currentProd, folderId, undo, redo, callBack)) {
+                    waitingBinIds << updatedId;
+                    clipsImported = true;
+                }
             }
         }
-        updatedPosition = position + pasteDuration;
+        updatedPosition = position + int(pasteDuration * ratio);
     }
 
     if (!docId.isEmpty() && docId != pCore->currentDoc()->getDocumentProperty(QStringLiteral("documentid"))) {
         // paste from another document, import bin clips
-
-        // Check if the fps matches
-        QString currentFps = QString::number(pCore->getCurrentFps());
-        QString sourceFps = copiedItems.documentElement().attribute(QStringLiteral("fps"));
-        double ratio = 1.;
-        if (currentFps != sourceFps && !sourceFps.isEmpty()) {
-            if (KMessageBox::questionTwoActions(
-                    pCore->window(),
-                    i18n("The source project has a different framerate (%1fps) than your current project.<br/>Clips or keyframes might be messed up.",
-                         sourceFps),
-                    i18n("Pasting Warning"), KGuiItem(i18n("Paste")), KStandardGuiItem::cancel()) != KMessageBox::PrimaryAction) {
-                semaphore.release(1);
-                return false;
-            }
-            ratio = pCore->getCurrentFps() / sourceFps.toDouble();
-            copiedItems.documentElement().setAttribute(QStringLiteral("fps-ratio"), ratio);
-        }
 
         // Folder in the project for the pasted clips
         QString folderId = pCore->projectItemModel()->getFolderIdByName(i18n("Pasted clips"));
@@ -2544,6 +2572,7 @@ bool TimelineFunctions::pasteClips(const std::shared_ptr<TimelineItemModel> &tim
                     lock.unlock();
                     if (!xmlProd->is_valid()) {
                         qDebug() << ":::: CANNOT IMPORT SUB SEQUENCE: " << subClipId << " / " << subClipname;
+                        waitingBinIds.removeAll(subClipId);
                         continue;
                     }
                     xmlProd->set("kdenlive:id", subClipId.toUtf8().constData());
@@ -2573,6 +2602,7 @@ bool TimelineFunctions::pasteClips(const std::shared_ptr<TimelineItemModel> &tim
             lock.unlock();
             if (!xmlProd->is_valid()) {
                 qDebug() << ":::: CANNOT IMPORT SEQUENCE: " << clipId << " = " << clipname;
+                waitingBinIds.removeAll(clipId);
                 continue;
             }
             xmlProd->set("kdenlive:id", clipId.toUtf8().constData());
@@ -2591,8 +2621,9 @@ bool TimelineFunctions::pasteClips(const std::shared_ptr<TimelineItemModel> &tim
         }
     }
 
-    if (!clipsImported) {
-        // Clips from same document, directly proceed to pasting
+    if (!clipsImported || waitingBinIds.isEmpty()) {
+        // Clips from same document (or every bin import failed/was dropped, so
+        // no ready callback will ever fire), directly proceed to pasting
         bool result = TimelineFunctions::pasteTimelineClips(timeline, copiedItems, position, undo, redo, false, inPos, duration, select);
         if (result && updatedPosition > 0) {
             pCore->seekMonitor(Kdenlive::ProjectMonitor, updatedPosition);
@@ -2657,6 +2688,10 @@ bool TimelineFunctions::pasteTimelineClips(const std::shared_ptr<TimelineItemMod
             in = in * ratio;
             out = out * ratio;
             pos = pos * ratio;
+        }
+        if (in < 0 || out < in) {
+            pCore->displayMessage(i18n("Not all clips were copied successfully"), ErrorMessage, 500);
+            continue;
         }
         int newIn = in;
         int newOut = out;
@@ -2823,7 +2858,13 @@ bool TimelineFunctions::pasteTimelineClips(const std::shared_ptr<TimelineItemMod
             if (compoDuration2 <= 0) {
                 continue;
             }
-            int curTrackId = tracksMap.value(prod.attribute(QStringLiteral("track")).toInt());
+            int curTrackId = tracksMap.value(prod.attribute(QStringLiteral("track")).toInt(), -1);
+            if (!timeline->isTrack(curTrackId)) {
+                pCore->displayMessage(i18n("Not enough tracks to paste clipboard"), ErrorMessage, 500);
+                timeline_undo();
+                semaphore.release(1);
+                return false;
+            }
             int trackOffset = Xml::getXmlProperty(prod, QStringLiteral("b_track")).toInt() - Xml::getXmlProperty(prod, QStringLiteral("a_track")).toInt();
             // Add 1 to account for the black track
             int aTrackPos = timeline->getTrackPosition(curTrackId) - trackOffset + 1;
@@ -2868,6 +2909,9 @@ bool TimelineFunctions::pasteTimelineClips(const std::shared_ptr<TimelineItemMod
             int layer = prod.attribute(QStringLiteral("layer")).toInt();
             int in = prod.attribute(QStringLiteral("in")).toInt() * ratio - offset;
             int out = prod.attribute(QStringLiteral("out")).toInt() * ratio - offset;
+            if (layer < 0 || in < 0 || out < in) {
+                continue;
+            }
             QString text = prod.attribute(QStringLiteral("event_text"));
             SubtitleEvent event(text, pCore->getCurrentFps());
             event.setEndTime(GenTime(position + out, pCore->getCurrentFps()));

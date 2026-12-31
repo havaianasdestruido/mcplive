@@ -18,19 +18,23 @@ function scrollIfNeeded() {
 
 function scrollToPosIfNeeded(xpos) {
     if (!scrollView) return;
+    // Was using an undefined `x` here: depending on the importing
+    // component's scope that is a ReferenceError or an unrelated x.
     if (xpos > scrollView.contentX + scrollView.width - 50)
-        scrollView.contentX = x - scrollView.width + 50;
+        scrollView.contentX = xpos - scrollView.width + 50;
     else if (xpos < 50)
         scrollView.contentX = 0;
     else if (xpos < scrollView.contentX + 50)
-        scrollView.contentX = x - 50;
+        scrollView.contentX = xpos - 50;
 }
 
 function getTrackIndexFromPos(pos) {
     if (tracksRepeater.count > 0) {
         for (var i = 0; i < tracksRepeater.count; i++) {
-            var trackY = tracksRepeater.itemAt(i).y
-            var trackH = tracksRepeater.itemAt(i).height
+            var item = tracksRepeater.itemAt(i)
+            if (!item) continue
+            var trackY = item.y
+            var trackH = item.height
             if (pos >= trackY && (pos < trackY + trackH || i == tracksRepeater.count - 1)) {
                 return i
             }
@@ -42,7 +46,8 @@ function getTrackIndexFromPos(pos) {
 function getTrackIdFromPos(pos) {
     var index = getTrackIndexFromPos(pos);
     if (index !== -1) {
-        return tracksRepeater.itemAt(index).trackInternalId
+        var item = tracksRepeater.itemAt(index)
+        return item ? item.trackInternalId : -1
     }
     return -1
 }
@@ -50,10 +55,11 @@ function getTrackIdFromPos(pos) {
 function getTrackYFromId(id) {
     var result = 0
     for (var i = 0; i < trackHeaderRepeater.count; i++) {
-        if (trackHeaderRepeater.itemAt(i).trackId === id) {
+        var header = trackHeaderRepeater.itemAt(i)
+        if (!header || header.trackId === id) {
             break;
         }
-        result += trackHeaderRepeater.itemAt(i).height
+        result += header.height
     }
     return result
 }
@@ -61,7 +67,8 @@ function getTrackYFromId(id) {
 function getTrackIndexFromId(id) {
     var i = 0;
     for (; i < trackHeaderRepeater.count; i++) {
-        if (trackHeaderRepeater.itemAt(i).trackId === id) {
+        var header = trackHeaderRepeater.itemAt(i)
+        if (header && header.trackId === id) {
             break;
         }
     }
@@ -71,8 +78,9 @@ function getTrackIndexFromId(id) {
 function getTrackHeaderById(id) {
     var i = 0;
     for (; i < trackHeaderRepeater.count; i++) {
-        if (trackHeaderRepeater.itemAt(i).trackId === id) {
-            return trackHeaderRepeater.itemAt(i);
+        var header = trackHeaderRepeater.itemAt(i)
+        if (header && header.trackId === id) {
+            return header;
         }
     }
     return 0
@@ -81,8 +89,9 @@ function getTrackHeaderById(id) {
 function getTrackById(id) {
     var i = 0;
     for (; i < tracksRepeater.count; i++) {
-        if (tracksRepeater.itemAt(i).trackInternalId === id) {
-            return tracksRepeater.itemAt(i);
+        var item = tracksRepeater.itemAt(i)
+        if (item && item.trackInternalId === id) {
+            return item;
         }
     }
     return 0
@@ -90,7 +99,8 @@ function getTrackById(id) {
 
 function getTrackHeightByPos(pos) {
     if (pos >= 0 && pos < tracksRepeater.count) {
-        return tracksRepeater.itemAt(pos).height
+        var item = tracksRepeater.itemAt(pos)
+        return item ? item.height : 0
     }
     return 0
 }
@@ -101,7 +111,10 @@ function getTrackYFromMltIndex(id) {
     }
     var result = - scrollView.contentY
     for (var i = 0; i < trackHeaderRepeater.count - id; i++) {
-        result += trackHeaderRepeater.itemAt(i).height
+        var header = trackHeaderRepeater.itemAt(i)
+        if (header) {
+            result += header.height
+        }
     }
     return result
 }
@@ -111,7 +124,11 @@ function getTracksList() {
     var aTracks = 0
     var vTracks = 0
     for (var i = 0; i < trackHeaderRepeater.count; i++) {
-        if (trackHeaderRepeater.itemAt(i).isAudio) {
+        var header = trackHeaderRepeater.itemAt(i)
+        if (!header) {
+            continue
+        }
+        if (header.isAudio) {
             aTracks ++;
         } else {
             vTracks ++;

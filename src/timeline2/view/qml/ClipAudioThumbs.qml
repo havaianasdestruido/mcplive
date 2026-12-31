@@ -38,18 +38,28 @@ Row {
             waveform.offset = 0
             waveform.totalChunks = 0
             waveformRepeater.model = 0
+        } else if (reset === 2 && !waveform.usesOffset && waveformRepeater.count > 0) {
+            // Scroll-triggered reload: a non-windowed waveform already shows
+            // every chunk, so there is nothing to recompute while scrolling.
+            return
         }
-        waveTimer.start()
+        waveTimer.restart()
     }
 
     onTimeScaleChanged: {
-        processReload()
+        // Debounce like onHeightChanged: processReload() only fixes the chunk
+        // count/offset, and running it synchronously on every zoom step made
+        // every visible audio clip redo that work per zoom frame. The
+        // scaleFactor binding on each chunk still updates immediately.
+        waveTimer.restart()
     }
 
     function processReload() {
         // This is needed to make the model have the correct count.
         // Model as a property expression is not working in all cases.
-        if (!waveform.visible || !K.KdenliveSettings.audiothumbnails) {
+        if (!waveform.visible || !K.KdenliveSettings.audiothumbnails || !(waveform.width > 0)) {
+            // width 0/NaN before layout made total/chunks NaN and assigned
+            // a NaN Repeater model.
             return
         }
         var total = Math.ceil(waveform.width / waveform.maxWidth)
@@ -73,7 +83,9 @@ Row {
         }
         waveform.offset = updatedOffset
         waveform.totalChunks = total
-        if (waveformRepeater.model === undefined || chunks !== waveformRepeater.model.length) {
+        // model is an int count, so model.length was always undefined and the
+        // model was reassigned on every reload; compare against count instead.
+        if (waveformRepeater.count !== chunks) {
             waveformRepeater.model = chunks
         }
     }
@@ -97,9 +109,11 @@ Row {
             format: K.KdenliveSettings.displayallchannels
             normalize: K.KdenliveSettings.normalizechannels
             speed: waveform.parentClip.speed
-            property int aWaveInPoint: Math.round((waveform.parentClip.inPoint + ((index + waveform.offset) * waveform.maxWidth / scaleFactor)) * Math.abs(waveform.parentClip.speed))
+            // scaleFactor 0 made these Infinity, assigned to int properties
+            readonly property real safeScale: Math.max(scaleFactor, 0.0001)
+            property int aWaveInPoint: Math.round((waveform.parentClip.inPoint + ((index + waveform.offset) * waveform.maxWidth / safeScale)) * Math.abs(waveform.parentClip.speed))
             waveInPoint: aWaveInPoint
-            waveOutPoint: aWaveInPoint + Math.round(width / scaleFactor * Math.abs(waveform.parentClip.speed))
+            waveOutPoint: aWaveInPoint + Math.round(width / safeScale * Math.abs(waveform.parentClip.speed))
             bgColorEven: waveform.parentClip.selected ? waveform.audioColor : waveform.audioColor.darker(1.5) //K.KdenliveSettings.thumbColor1.darker(5)
             bgColorOdd: waveform.parentClip.selected ? waveform.audioColor : waveform.audioColor.darker(1.5)//K.KdenliveSettings.thumbColor2.darker(5)
             fgColorEven: waveform.parentClip.selected ? K.KdenliveSettings.thumbColor1 :  K.KdenliveSettings.thumbColor1.darker(1.5)

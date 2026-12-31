@@ -61,3 +61,27 @@ TEST_CASE("Missing project items", "[DocumentChecker]")
         CHECK(results.value(DocumentChecker::MissingType::Proxy) == 1);
     }
 }
+
+TEST_CASE("Nested XML properties can be removed", "[DocumentChecker]")
+{
+    // Regression: removeMetaProperties looped forever when a meta property
+    // was nested below the producer (e.g. inside a filter), because
+    // QDomNode::removeChild only removes direct children and the retry
+    // index never advanced. removeXmlProperty silently kept such
+    // properties for the same reason.
+    QDomDocument doc;
+    REQUIRE(doc.setContent(QStringLiteral("<mlt><producer id=\"p\">"
+                                          "<property name=\"resource\">clip.mp4</property>"
+                                          "<property name=\"meta.media.width\">1920</property>"
+                                          "<filter><property name=\"meta.media.height\">1080</property>"
+                                          "<property name=\"mute_on_pause\">1</property></filter>"
+                                          "</producer></mlt>")));
+    QDomElement producer = doc.elementsByTagName(QStringLiteral("producer")).at(0).toElement();
+    REQUIRE_FALSE(producer.isNull());
+    Xml::removeMetaProperties(producer);
+    CHECK_FALSE(Xml::hasXmlProperty(producer, QStringLiteral("meta.media.width")));
+    CHECK_FALSE(Xml::hasXmlProperty(producer, QStringLiteral("meta.media.height")));
+    CHECK(Xml::hasXmlProperty(producer, QStringLiteral("resource")));
+    Xml::removeXmlProperty(producer, QStringLiteral("mute_on_pause"));
+    CHECK_FALSE(Xml::hasXmlProperty(producer, QStringLiteral("mute_on_pause")));
+}

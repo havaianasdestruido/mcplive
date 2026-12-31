@@ -31,6 +31,9 @@ Rectangle
     signal seek(int position)
     signal blockAutoScroll(bool enabled)
 
+    // One palette for all delegates (was one SystemPalette per keyframe).
+    SystemPalette { id: activePalette }
+
     onKfrCountChanged: {
         keyframecanvas.requestPaint()
     }
@@ -128,6 +131,8 @@ Rectangle
                 keyframeContainerWidth: keyframeContainer.width
                 keyframeContainerHeight: keyframeContainer.height
                 mouseInsideView: kfViewHoverHandler.hovered
+                highlightColor: activePalette.highlight
+                textColor: activePalette.text
 
                 onRequestRepaint: {
                     keyframecanvas.requestPaint()
@@ -168,15 +173,16 @@ Rectangle
         width: keyframeContainer.kfrCount > 0 ? Math.min(parent.width, keyframeContainer.timelineScrollViewWidth) : 0
         height: keyframeContainer.kfrCount > 0 ? parent.height : 0
         opacity: keyframeContainer.selected ? 1 : 0.5
-        // Draw the curve directly, creating PathElement objects in each paint would leak them since they have a parent
-        function lineTo(ctx, p) {
-            ctx.lineTo(p.x, p.y)
+        // Draw the curve directly, creating PathElement objects in each paint would leak them since they have a parent.
+        // Scalar args: the old {x:..., y:...} literals allocated a JS object per segment per paint.
+        function lineTo(ctx, x, y) {
+            ctx.lineTo(x, y)
         }
-        function quadTo(ctx, p) {
-            ctx.quadraticCurveTo(p.controlX, p.controlY, p.x, p.y)
+        function quadTo(ctx, cx, cy, x, y) {
+            ctx.quadraticCurveTo(cx, cy, x, y)
         }
-        function cubicTo(ctx, p) {
-            ctx.bezierCurveTo(p.control1X, p.control1Y, p.control2X, p.control2Y, p.x, p.y)
+        function cubicTo(ctx, c1x, c1y, c2x, c2y, x, y) {
+            ctx.bezierCurveTo(c1x, c1y, c2x, c2y, x, y)
         }
 
         onPaint: {
@@ -188,21 +194,23 @@ Rectangle
             ctx.fillStyle = Qt.rgba(0,0,0.8, 0.5);
             ctx.moveTo(0, keyframeContainer.parent.height)
 
-            let firstKeyframe = keyframes.itemAt(0) as K.KeyframeDelegate
-            let xpos = firstKeyframe.pixelPos
-            let ypos = firstKeyframe.pixelValue
+            let previousKeyframe = keyframes.itemAt(0) as K.KeyframeDelegate
+            let currentKeyframe = keyframes.count > 1 ? keyframes.itemAt(1) as K.KeyframeDelegate : null
+            let xpos = previousKeyframe.pixelPos
+            let ypos = previousKeyframe.pixelValue
             // Add first curve point
-            lineTo(ctx, {"x": xpos, "y": ypos})
+            lineTo(ctx, xpos, ypos)
 
+            // Sliding window: one itemAt() per segment instead of 3-4.
+            let beforePreviousKeyframe = null
             for(let i = 1; i < keyframes.count; i++)
             {
-                let previousKeyframe = keyframes.itemAt(i - 1) as K.KeyframeDelegate
-                let currentKeyframe = keyframes.itemAt(i) as K.KeyframeDelegate
-                let nextKeyframe = keyframes.itemAt(i + 1) as K.KeyframeDelegate
-                if (i + 1 < keyframes.count) {
-                    if (nextKeyframe.pixelPos < offset) {
-                        continue;
-                    }
+                let nextKeyframe = i + 1 < keyframes.count ? keyframes.itemAt(i + 1) as K.KeyframeDelegate : null
+                if (nextKeyframe && nextKeyframe.pixelPos < offset) {
+                    beforePreviousKeyframe = previousKeyframe
+                    previousKeyframe = currentKeyframe
+                    currentKeyframe = nextKeyframe
+                    continue;
                 }
                 xpos = currentKeyframe.pixelPos - offset
                 let alpha = 0.5
@@ -220,7 +228,7 @@ Rectangle
                 switch (type) {
                     case KeyframeType.Discrete:
                         // discrete
-                        lineTo(ctx, {"x": xpos, "y": ypos})
+                        lineTo(ctx, xpos, ypos)
                         break;
                     case KeyframeType.Curve:
                     case KeyframeType.CurveSmooth:
@@ -235,7 +243,7 @@ Rectangle
                         let nextxpos = 0
                         let nextypos = 0
                         if (i == 0) {
-                            lineTo(ctx, {"x": xpos, "y": ypos})
+                            lineTo(ctx, xpos, ypos)
                             break;
                         }
                         let nextXOffset
@@ -259,21 +267,20 @@ Rectangle
                         let prevYOffset = 0
                         if (i == 1) {
                             // First point, only one control point
-                            quadTo(ctx, {"x": xpos, "y": ypos, "controlX": nextxpos, "controlY": nextypos})
+                            quadTo(ctx, nextxpos, nextypos, xpos, ypos)
                             break;
                         } else {
-                            let beforePreviousKeframe = keyframes.itemAt(i - 2) as K.KeyframeDelegate
-                            prevXOffset = (currentKeyframe.pixelPos - beforePreviousKeframe.pixelPos) / 6
-                            prevYOffset = (currentKeyframe.pixelValue - beforePreviousKeframe.pixelValue) / 6
+                            prevXOffset = (currentKeyframe.pixelPos - beforePreviousKeyframe.pixelPos) / 6
+                            prevYOffset = (currentKeyframe.pixelValue - beforePreviousKeyframe.pixelValue) / 6
                         }
                         let prevxpos = previousKeyframe.pixelPos - offset + prevXOffset * alpha
                         let prevypos = previousKeyframe.pixelValue + prevYOffset * alpha
                         if (i == keyframes.count - 1) {
                             // Last point
-                            quadTo(ctx, {"x": xpos, "y": ypos, "controlX": prevxpos, "controlY": prevypos})
+                            quadTo(ctx, prevxpos, prevypos, xpos, ypos)
                             break;
                         }
-                        cubicTo(ctx, {"x": xpos, "y": ypos, "control1X": prevxpos, "control1Y": prevypos, "control2X": nextxpos, "control2Y": nextypos})
+                        cubicTo(ctx, prevxpos, prevypos, nextxpos, nextypos, xpos, ypos)
                         break;
                     }
                     case KeyframeType.CubicIn:
@@ -281,13 +288,13 @@ Rectangle
                         ypos = currentKeyframe.pixelValue
                         prevX = previousKeyframe.pixelPos - offset
                         prevY = previousKeyframe.pixelValue
-                        quadTo(ctx, {"x": xpos, "y": ypos, "controlX": prevX + (xpos - prevX) *  0.75, "controlY": prevY})
+                        quadTo(ctx, prevX + (xpos - prevX) *  0.75, prevY, xpos, ypos)
                         break;
                     case KeyframeType.CubicOut:
                         // Simulate cubic with Bezier curve, based on empiric testing
                         ypos = currentKeyframe.pixelValue
                         prevX = previousKeyframe.pixelPos - offset
-                        quadTo(ctx, {"x": xpos, "y": ypos, "controlX": prevX, "controlY": prevY + (ypos - prevY) *  0.75})
+                        quadTo(ctx, prevX, prevY + (ypos - prevY) *  0.75, xpos, ypos)
                         prevY = previousKeyframe.pixelValue
                         break;
                     case KeyframeType.ExponentialIn:
@@ -295,28 +302,28 @@ Rectangle
                         ypos = currentKeyframe.pixelValue
                         prevX = previousKeyframe.pixelPos - offset
                         prevY = previousKeyframe.pixelValue
-                        cubicTo(ctx, {"x": xpos, "y": ypos, "control1X": prevX + (xpos - prevX) *  1, "control1Y": prevY, "control2X": xpos, "control2Y": ypos - (ypos - prevY) *  0.5})
+                        cubicTo(ctx, prevX + (xpos - prevX) *  1, prevY, xpos, ypos - (ypos - prevY) *  0.5, xpos, ypos)
                         break;
                     case KeyframeType.ExponentialOut:
                         // Simulate exponential with Bezier curve, based on empiric testing
                         ypos = currentKeyframe.pixelValue
                         prevX = previousKeyframe.pixelPos - offset
                         prevY = previousKeyframe.pixelValue
-                        cubicTo(ctx, {"x": xpos, "y": ypos, "control1X": prevX, "control1Y": prevY + (ypos - prevY) *  1, "control2X": xpos - (xpos - prevX) *  0.5, "control2Y": ypos})
+                        cubicTo(ctx, prevX, prevY + (ypos - prevY) *  1, xpos - (xpos - prevX) *  0.5, ypos, xpos, ypos)
                         break;
                     case KeyframeType.CircularIn:
                         // Simulate circular with Bezier curve
                         ypos = currentKeyframe.pixelValue
                         prevX = previousKeyframe.pixelPos - offset
                         prevY = previousKeyframe.pixelValue
-                        cubicTo(ctx, {"x": xpos, "y": ypos, "control1X": prevX + (xpos - prevX) *  0.5522, "control1Y": prevY, "control2X": xpos, "control2Y": ypos - (ypos - prevY) *  0.5522})
+                        cubicTo(ctx, prevX + (xpos - prevX) *  0.5522, prevY, xpos, ypos - (ypos - prevY) *  0.5522, xpos, ypos)
                         break;
                     case KeyframeType.CircularOut:
                         // Simulate circular with Bezier curve
                         ypos = currentKeyframe.pixelValue
                         prevX = previousKeyframe.pixelPos - offset
                         prevY = previousKeyframe.pixelValue
-                        cubicTo(ctx, {"x": xpos, "y": ypos, "control1X": prevX, "control1Y": prevY + (ypos - prevY) *  0.5522, "control2X": xpos - (xpos - prevX) *  0.5522, "control2Y": ypos})
+                        cubicTo(ctx, prevX, prevY + (ypos - prevY) *  0.5522, xpos - (xpos - prevX) *  0.5522, ypos, xpos, ypos)
                         break;
                     case KeyframeType.BounceIn:
                         // Simulate bounce with Bezier curve, based on empiric testing
@@ -334,22 +341,22 @@ Rectangle
                         lastX = prevX + step / 4
                         newX = prevX + step
                         newY = prevY + delta / 27
-                        cubicTo(ctx, {"x": newX, "y": prevY, "control1X": lastX, "control1Y": prevY, "control2X": newX, "control2Y": newY})
+                        cubicTo(ctx, lastX, prevY, newX, newY, newX, prevY)
                         // Second kf
                         lastX = newX
                         newX = prevX + 3 * step
                         newY = prevY + delta / 9
-                        cubicTo(ctx, {"x": newX, "y": prevY, "control1X": lastX, "control1Y": newY, "control2X": newX, "control2Y": newY})
+                        cubicTo(ctx, lastX, newY, newX, newY, newX, prevY)
                         // Third kf
                         lastX = newX
                         newX = prevX + 7 * step
                         newY = prevY + delta / 3
-                        cubicTo(ctx, {"x": newX, "y": prevY, "control1X": lastX, "control1Y": newY, "control2X": newX, "control2Y": newY})
+                        cubicTo(ctx, lastX, newY, newX, newY, newX, prevY)
                         // Last kf
                         lastX = newX
                         newX = xpos - step
                         newY = prevY + delta / 2
-                        cubicTo(ctx, {"x": xpos, "y": ypos, "control1X": lastX, "control1Y": newY, "control2X": newX, "control2Y": ypos})
+                        cubicTo(ctx, lastX, newY, newX, ypos, xpos, ypos)
                         break;
                     case KeyframeType.BounceOut:
                         // Simulate bounce with Bezier curve, based on empiric testing
@@ -368,22 +375,22 @@ Rectangle
                         lastX = prevX + step
                         newX = prevX + 4 * step
                         newY = ypos + delta / 2
-                        cubicTo(ctx, {"x": newX, "y": ypos, "control1X": lastX, "control1Y": prevY, "control2X": newX, "control2Y": newY})
+                        cubicTo(ctx, lastX, prevY, newX, newY, newX, ypos)
                         // Second kf
                         lastX = newX
                         newX = prevX + 8 * step
                         newY = ypos + delta / 3
-                        cubicTo(ctx, {"x": newX, "y": ypos, "control1X": lastX, "control1Y": newY, "control2X": newX, "control2Y": newY})
+                        cubicTo(ctx, lastX, newY, newX, newY, newX, ypos)
                         // Third kf
                         lastX = newX
                         newX = prevX + 10 * step
                         newY = ypos + delta / 9
-                        cubicTo(ctx, {"x": newX, "y": ypos, "control1X": lastX, "control1Y": newY, "control2X": newX, "control2Y": newY})
+                        cubicTo(ctx, lastX, newY, newX, newY, newX, ypos)
                         // Last kf
                         lastX = newX
                         newX = xpos
                         newY = ypos + delta / 27
-                        cubicTo(ctx, {"x": xpos, "y": ypos, "control1X": lastX, "control1Y": newY, "control2X": xpos, "control2Y": newY})
+                        cubicTo(ctx, lastX, newY, xpos, newY, xpos, ypos)
                         break;
                     case KeyframeType.ElasticIn:
                         // Simulate elastic with Bezier curve, based on empiric testing
@@ -395,22 +402,22 @@ Rectangle
                         delta = currentKeyframe.pixelValue - prevY
                         // first half is almost flat
                         newX = prevX + step / 2.4
-                        lineTo(ctx, {"x": newX, "y": prevY})
+                        lineTo(ctx, newX, prevY)
                         // Second kf
                         lastX = newX
                         newX = newX + step / 6
-                        cubicTo(ctx, {"x": newX, "y": prevY, "control1X": lastX + step / 20, "control1Y": prevY - Math.cbrt(delta), "control2X": newX - step / 20, "control2Y": prevY - 2 * Math.cbrt(delta)})
+                        cubicTo(ctx, lastX + step / 20, prevY - Math.cbrt(delta), newX - step / 20, prevY - 2 * Math.cbrt(delta), newX, prevY)
                         // Third kf
                         lastX = newX
                         newX = newX + step / 6
                         factor = delta < 0 ? -1 : 1
                         delta = Math.abs(delta)
                         maximum = factor * Math.sqrt(delta / 2)
-                        cubicTo(ctx, {"x": newX, "y": prevY, "control1X": lastX + step / 18, "control1Y": prevY + maximum , "control2X": newX - step / 18, "control2Y": prevY + 3 * maximum})
+                        cubicTo(ctx, lastX + step / 18, prevY + maximum , newX - step / 18, prevY + 3 * maximum, newX, prevY)
                         // Last kf
                         lastX = newX
                         maximum = 6 * (ypos - prevY) * Math.pow(2, 10 * ((lastX - prevX) / step - 1))
-                        cubicTo(ctx, {"x": xpos, "y": ypos, "control1X": lastX + (xpos - lastX) * 0.6, "control1Y": prevY - maximum, "control2X": xpos - (xpos - lastX) / 6, "control2Y": ypos - maximum})
+                        cubicTo(ctx, lastX + (xpos - lastX) * 0.6, prevY - maximum, xpos - (xpos - lastX) / 6, ypos - maximum, xpos, ypos)
                         break;
                     case KeyframeType.ElasticOut:
                         // Simulate elastic with Bezier curve, based on empiric testing
@@ -425,35 +432,38 @@ Rectangle
                         lastX = prevX
                         newX = prevX + step / 6
                         maximum = 6 * (prevY - ypos) * Math.pow(2, 10 * (.65 - 1))
-                        cubicTo(ctx, {"x": newX, "y": ypos, "control1X": lastX + (step / 6) / 6, "control1Y": prevY - maximum, "control2X": newX - (step / 6) * 0.6, "control2Y": ypos - maximum})
+                        cubicTo(ctx, lastX + (step / 6) / 6, prevY - maximum, newX - (step / 6) * 0.6, ypos - maximum, newX, ypos)
 
                         // Second kf
                         lastX = newX
                         newX = newX + step / 6
                         factor = delta < 0 ? -1 : 1
                         maximum = factor * Math.sqrt(Math.abs(delta) / 2)
-                        cubicTo(ctx, {"x": newX, "y": ypos, "control1X": lastX + step / 18, "control1Y": ypos - 3 * maximum , "control2X": newX - step / 18, "control2Y": ypos - maximum})
+                        cubicTo(ctx, lastX + step / 18, ypos - 3 * maximum , newX - step / 18, ypos - maximum, newX, ypos)
 
                         // Third kf
                         lastX = newX
                         newX = newX + step / 6
-                        cubicTo(ctx, {"x": newX, "y": ypos, "control1X": lastX + step / 20, "control1Y": ypos + 2 * Math.cbrt(delta), "control2X": newX - step / 20, "control2Y": ypos + Math.cbrt(delta)})
+                        cubicTo(ctx, lastX + step / 20, ypos + 2 * Math.cbrt(delta), newX - step / 20, ypos + Math.cbrt(delta), newX, ypos)
 
                         // Last half is almost flat
-                        lineTo(ctx, {"x": xpos, "y": ypos})
+                        lineTo(ctx, xpos, ypos)
                         break;
                     default:
                         // linear of others
                         ypos = currentKeyframe.pixelValue
-                        lineTo(ctx, {"x": xpos, "y": ypos})
+                        lineTo(ctx, xpos, ypos)
                         break;
                 }
                 if (xpos > keyframeContainer.timelineScrollViewWidth) {
                     break;
                 }
+                beforePreviousKeyframe = previousKeyframe
+                previousKeyframe = currentKeyframe
+                currentKeyframe = nextKeyframe
             }
-            lineTo(ctx, {"x": keyframecanvas.width, "y": ypos})
-            lineTo(ctx, {"x": keyframecanvas.width, "y": keyframecanvas.height})
+            lineTo(ctx, keyframecanvas.width, ypos)
+            lineTo(ctx, keyframecanvas.width, keyframecanvas.height)
             ctx.clearRect(0,0, width, height);
             ctx.closePath()
             ctx.fill()

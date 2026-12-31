@@ -13,7 +13,8 @@
  * Handles the conversion of a GenTime into a nicely formatted string, taking into account things such as drop frame if necessary.
  * Handles multiple formats, such as HH:MM:SS:FF, HH:MM:SS:F, All Frames, All Seconds, etc.
  *
- * For 29.97, 59.94, or 23.976 fps, the drop-frame timecode is used: For this frame rate, frames 0 and 1 are dropped every minute
+ * For 29.97 (drop 2) and 59.94 (drop 4) fps, the drop-frame timecode is used: frame numbers are skipped every minute
+ * (23.976 is non-drop, counted at the nominal 24)
  * but not every 10th to fix time shift; see https://en.wikipedia.org/wiki/SMPTE_timecode for details.
  *
  * To distinguish between normal and drop-frame timecode, they use a different format.

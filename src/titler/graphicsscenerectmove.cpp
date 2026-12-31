@@ -35,6 +35,26 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 
 static int TITLERVERSION = 0;
 
+// QTextOption has no operator==; compare every layout-affecting field.
+static bool sameTextOption(const QTextOption &a, const QTextOption &b)
+{
+    if (a.alignment() != b.alignment() || a.textDirection() != b.textDirection() || a.wrapMode() != b.wrapMode() || a.flags() != b.flags() ||
+        a.tabStopDistance() != b.tabStopDistance() || a.useDesignMetrics() != b.useDesignMetrics()) {
+        return false;
+    }
+    const QList<QTextOption::Tab> aTabs = a.tabs();
+    const QList<QTextOption::Tab> bTabs = b.tabs();
+    if (aTabs.size() != bTabs.size()) {
+        return false;
+    }
+    for (qsizetype i = 0; i < aTabs.size(); ++i) {
+        if (aTabs[i].position != bTabs[i].position || aTabs[i].type != bTabs[i].type || aTabs[i].delimiter != bTabs[i].delimiter) {
+            return false;
+        }
+    }
+    return true;
+}
+
 MyQGraphicsEffect::MyQGraphicsEffect(QObject *parent)
     : QGraphicsEffect(parent)
 
@@ -68,13 +88,6 @@ QRectF MyQGraphicsEffect::boundingRectFor(const QRectF &sourceRect) const
     return sourceRect.united(QRectF(m_shadowOrigin + QPointF(m_xOffset - 2 * m_blur, m_yOffset - 2 * m_blur), m_shadow.size()));
 }
 
-namespace {
-void paintTitleOutline(QPainter *painter, QTextDocument *document, const QPen &pen)
-{
-    TitlerOutline::paint(painter, document, pen);
-}
-} // namespace
-
 MyTextItem::MyTextItem(const QString &txt, QGraphicsItem *parent)
     : QGraphicsTextItem(txt, parent)
     , m_alignment(QFlags<Qt::AlignmentFlag>())
@@ -99,8 +112,12 @@ Qt::Alignment MyTextItem::alignment() const
 void MyTextItem::updateShadow(bool enabled, int blur, int xoffset, int yoffset, QColor color)
 {
     prepareGeometryChange();
-    m_shadowOffset = QPoint(xoffset, yoffset);
-    m_shadowBlur = blur;
+    // Clamp: these come from title XML ("shadow" attribute); an extreme
+    // offset/blur overflowed 2*m_shadowBlur and allocated a gigantic QImage.
+    m_shadowOffset = QPoint(qBound(-10000, xoffset, 10000), qBound(-10000, yoffset, 10000));
+    // Blur comes from title XML; clamp so 2*blur cannot overflow and the
+    // shadow image stays allocatable.
+    m_shadowBlur = qBound(0, blur, 512);
     m_shadowColor = std::move(color);
     m_shadowEnabled = enabled;
     updateShadow();
@@ -141,7 +158,12 @@ void MyTextItem::loadShadow(const QStringList &info)
     if (info.count() < 5) {
         return;
     }
-    updateShadow((static_cast<bool>(info.at(0).toInt())), info.at(2).toInt(), info.at(3).toInt(), info.at(4).toInt(), QColor(info.at(1)));
+    // Clamp to the titler UI ranges (blur_radius max 99, offsets
+    // -100..100): blur drives a QImage allocation of (size + 4*blur) in
+    // updateShadow(), and a crafted title XML with blur=10000 OOM-killed
+    // melt in testing. Legit UI-authored titles never exceed these.
+    updateShadow((static_cast<bool>(info.at(0).toInt())), qBound(0, info.at(2).toInt(), 99), qBound(-100, info.at(3).toInt(), 100),
+                 qBound(-100, info.at(4).toInt(), 100), QColor(info.at(1)));
 }
 
 void MyTextItem::setAlignment(Qt::Alignment alignment)
@@ -234,6 +256,9 @@ void MyTextItem::refreshFormat()
 
 void MyTextItem::doUpdateGeometry()
 {
+    // contentsChanged (text, format, undo/redo) reaches here; drop cached
+    // outline strokes even if the layout recursion guard below returns.
+    m_outlineStrokesValid = false;
     if (m_richTextLayoutBusy) {
         return;
     }
@@ -284,12 +309,35 @@ void MyTextItem::mouseReleaseEvent(QGraphicsSceneMouseEvent *event)
     Q_EMIT cursorFormatChanged(this);
 }
 
+const QVector<TitlerOutline::Stroke> &MyTextItem::outlineStrokes()
+{
+    QTextDocument *doc = document();
+    // revision() is monotonic and bumps on text/format/undo changes, but not
+    // on setTextWidth()/setDefaultFont(); those layout inputs are in the key.
+    if (m_outlineStrokesValid && m_outlineCacheRevision == doc->revision() && m_outlineCachePen == m_outlinePen && m_outlineCacheTextWidth == textWidth() &&
+        m_outlineCacheMargin == doc->documentMargin() && m_outlineCacheIndentWidth == doc->indentWidth() && m_outlineCacheFont == font() &&
+        m_outlineCacheDefaultFont == doc->defaultFont() && sameTextOption(m_outlineCacheTextOption, doc->defaultTextOption())) {
+        return m_outlineStrokes;
+    }
+    m_outlineStrokes = TitlerOutline::buildStrokes(doc, m_outlinePen);
+    m_outlineCacheRevision = doc->revision();
+    m_outlineCachePen = m_outlinePen;
+    m_outlineCacheTextWidth = textWidth();
+    m_outlineCacheMargin = doc->documentMargin();
+    m_outlineCacheIndentWidth = doc->indentWidth();
+    m_outlineCacheFont = font();
+    m_outlineCacheDefaultFont = doc->defaultFont();
+    m_outlineCacheTextOption = doc->defaultTextOption();
+    m_outlineStrokesValid = true;
+    return m_outlineStrokes;
+}
+
 void MyTextItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *option, QWidget *w)
 {
     painter->save();
     painter->setRenderHint(QPainter::Antialiasing);
     TitlerShadowV1::paint(painter, m_selectiveShadows);
-    paintTitleOutline(painter, document(), m_outlinePen);
+    TitlerOutline::paintStrokes(painter, outlineStrokes());
     // Qt paints the rich fill, selection and blinking caret only once.
     QGraphicsTextItem::paint(painter, option, w);
     if (!textInteractionFlags().testFlag(Qt::TextEditable) && (isSelected() || toPlainText().isEmpty())) {
@@ -297,18 +345,26 @@ void MyTextItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *option
         pen.setStyle(Qt::DashLine);
         painter->setPen(pen);
         painter->setBrush(Qt::NoBrush);
-        painter->drawRect(boundingRect());
+        // Inset by half the pen width so the dash stays inside boundingRect():
+        // the view now repaints only dirty bounding rects, and anything painted
+        // outside them would leave artifacts behind.
+        painter->drawRect(boundingRect().adjusted(0.5, 0.5, -0.5, -0.5));
     }
     painter->restore();
 }
 
 void MyTextItem::updateTW(bool enabled, int step, int mode, int sigma, int seed)
 {
+    // These values come from title XML and are handed to the MLT
+    // kdenlivetitle producer / typewriter filter. Keep them inside the
+    // ranges the titler UI and data/effects/typewriter.xml can produce:
+    // a step of 0 or negative, an unknown mode, or a negative sigma/seed
+    // is not a valid animation and must not reach the render.
     m_tw_enabled = enabled;
-    m_tw_step = step;
-    m_tw_mode = mode;
-    m_tw_sigma = sigma;
-    m_tw_seed = seed;
+    m_tw_step = qBound(1, step, 240);
+    m_tw_mode = qBound(0, mode, 3);
+    m_tw_sigma = qBound(0, sigma, 240);
+    m_tw_seed = qBound(0, seed, 9999);
 }
 
 void MyTextItem::loadTW(const QStringList &info)
@@ -316,7 +372,8 @@ void MyTextItem::loadTW(const QStringList &info)
     if (info.count() < 5) {
         return;
     }
-    updateTW((static_cast<bool>(info.at(0).toInt())), info.at(1).toInt(), info.at(2).toInt(), info.at(3).toInt(), info.at(4).toInt());
+    updateTW((static_cast<bool>(info.at(0).toInt())), qBound(0, info.at(1).toInt(), 100000), qBound(0, info.at(2).toInt(), 100),
+             qBound(0, info.at(3).toInt(), 100000), info.at(4).toInt());
 }
 
 QStringList MyTextItem::twInfo() const
@@ -329,7 +386,51 @@ QStringList MyTextItem::twInfo() const
 
 void MyTextItem::updateShadow()
 {
+    QTextDocument *doc = document();
+    if (m_shadowEffect && m_shadowCacheValid && m_shadowCacheRevision == doc->revision() && m_shadowCachePen == m_outlinePen &&
+        m_shadowCacheTextWidth == textWidth() && m_shadowCacheMargin == doc->documentMargin() && m_shadowCacheIndentWidth == doc->indentWidth() &&
+        m_shadowCacheFont == font() && m_shadowCacheDefaultFont == doc->defaultFont() &&
+        sameTextOption(m_shadowCacheTextOption, doc->defaultTextOption()) && m_shadowCachePageSize == doc->pageSize() &&
+        m_shadowCacheBaseRect == baseBoundingRect() && m_shadowCacheInkBounds == m_inkBounds && m_shadowCacheOutlineMargin == m_outlineMargin &&
+        m_shadowCacheEnabled == m_shadowEnabled && m_shadowCacheBlur == m_shadowBlur && m_shadowCacheOffset == m_shadowOffset &&
+        m_shadowCacheColor == m_shadowColor && m_shadowCacheTextColor == defaultTextColor() &&
+        m_shadowCacheGradient == data(TitleDocument::Gradient).toString()) {
+        // Identical inputs (a11): stored shadow image/layers and effect
+        // state already match. Still announce a possible geometry
+        // change, as callers may have moved other bounds. The
+        // m_shadowEffect guard keeps the recreate-if-replaced path
+        // below reachable.
+        prepareGeometryChange();
+        return;
+    }
+    m_shadowCacheRevision = doc->revision();
+    m_shadowCachePen = m_outlinePen;
+    m_shadowCacheTextWidth = textWidth();
+    m_shadowCacheMargin = doc->documentMargin();
+    m_shadowCacheIndentWidth = doc->indentWidth();
+    m_shadowCacheFont = font();
+    m_shadowCacheDefaultFont = doc->defaultFont();
+    m_shadowCacheTextOption = doc->defaultTextOption();
+    m_shadowCachePageSize = doc->pageSize();
+    m_shadowCacheBaseRect = baseBoundingRect();
+    m_shadowCacheInkBounds = m_inkBounds;
+    m_shadowCacheOutlineMargin = m_outlineMargin;
+    m_shadowCacheEnabled = m_shadowEnabled;
+    m_shadowCacheBlur = m_shadowBlur;
+    m_shadowCacheOffset = m_shadowOffset;
+    m_shadowCacheColor = m_shadowColor;
+    m_shadowCacheTextColor = defaultTextColor();
+    m_shadowCacheGradient = data(TitleDocument::Gradient).toString();
+    m_shadowCacheValid = true;
     prepareGeometryChange();
+    if (!m_shadowEffect) {
+        // The effect was replaced/deleted externally; recreate the
+        // modeled shadow effect instead of dereferencing a dangling
+        // pointer (see m_shadowEffect in the header).
+        m_shadowEffect = new MyQGraphicsEffect(this);
+        m_shadowEffect->setEnabled(false);
+        setGraphicsEffect(m_shadowEffect);
+    }
     if (TitlerShadowV1::hasOverrides(document())) {
         m_shadowEffect->setEnabled(false);
         m_selectiveShadows = TitlerShadowV1::render(document(), defaultShadow(), m_outlinePen, -1, defaultTextColor());
@@ -346,14 +447,19 @@ void MyTextItem::updateShadow()
     const qreal margin = m_outlineMargin;
     const QRectF sourceRect = baseBoundingRect().united(m_inkBounds).adjusted(-margin, -margin, margin, margin);
     const int pad = qMax(0, 2 * m_shadowBlur);
-    QImage shadow(qMax(1, int(std::ceil(sourceRect.width())) + 2 * pad), qMax(1, int(std::ceil(sourceRect.height())) + 2 * pad),
-                  QImage::Format_ARGB32_Premultiplied);
+    const double shadowWidth = std::ceil(sourceRect.width()) + 2.0 * pad;
+    const double shadowHeight = std::ceil(sourceRect.height()) + 2.0 * pad;
+    if (!qIsFinite(shadowWidth) || !qIsFinite(shadowHeight) || shadowWidth > 16384 || shadowHeight > 16384) {
+        m_shadowEffect->setShadow(QImage());
+        return;
+    }
+    QImage shadow(qMax(1, int(shadowWidth)), qMax(1, int(shadowHeight)), QImage::Format_ARGB32_Premultiplied);
     shadow.fill(Qt::transparent);
     {
         QPainter painter(&shadow);
         painter.setRenderHints(QPainter::Antialiasing | QPainter::TextAntialiasing);
         painter.translate(pad - sourceRect.left(), pad - sourceRect.top());
-        paintTitleOutline(&painter, document(), m_outlinePen);
+        TitlerOutline::paintStrokes(&painter, outlineStrokes());
         QAbstractTextDocumentLayout::PaintContext context;
         context.palette.setColor(QPalette::Text, defaultTextColor());
         document()->documentLayout()->draw(&painter, context);
@@ -480,10 +586,10 @@ QRectF MyTextItem::boundingRect() const
     QRectF base = baseBoundingRect().united(m_inkBounds).adjusted(-margin, -margin, margin, margin);
     for (const auto &layer : m_selectiveShadows)
         base = base.united(QRectF(layer.origin, layer.image.size()));
-    if (m_shadowEffect->isEnabled() && m_shadowOffset.x() > 0) {
+    if (m_shadowEffect && m_shadowEffect->isEnabled() && m_shadowOffset.x() > 0) {
         base.setRight(base.right() + m_shadowOffset.x());
     }
-    if (m_shadowEffect->isEnabled() && m_shadowOffset.y() > 0) {
+    if (m_shadowEffect && m_shadowEffect->isEnabled() && m_shadowOffset.y() > 0) {
         base.setBottom(base.bottom() + m_shadowOffset.y());
     }
     return base;
@@ -613,7 +719,7 @@ int MyRectItem::cornerRadius() const
 
 int MyRectItem::normalizedCornerRadius() const
 {
-    return qMin(m_cornerRadius, (int)qMin(rect().width(), rect().height()) / 2);
+    return qMax(0, qMin(m_cornerRadius, (int)qMin(rect().width(), rect().height()) / 2));
 }
 
 void MyRectItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *option, QWidget *widget)
@@ -638,7 +744,12 @@ void MyRectItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *option
             painter->setBrush(QColor(128, 128, 128, 200));
             painter->setPen(QPen(QColor(255, 255, 255, 200), 5));
             int ellipseSize = 24;
-            painter->drawEllipse(radius - ellipseSize / 2, ellipseSize / -2, ellipseSize, ellipseSize);
+            // Keep the handle fully inside boundingRect() (it used to straddle
+            // the top edge): with bounding-rect viewport updates, the part
+            // outside would not be erased when the item moves or deselects.
+            // The RadiusAdjust hit test in mouseMoveEvent() mirrors this.
+            const qreal handleX = qMax<qreal>(radius, ellipseSize / 2 + 2.5);
+            painter->drawEllipse(QRectF(handleX - ellipseSize / 2, 2.5, ellipseSize, ellipseSize));
         }
     }
 }
@@ -954,12 +1065,23 @@ GraphicsSceneRectMove::resizeModes GraphicsSceneRectMove::resizeMode() const
     return m_resizeMode;
 }
 
+void GraphicsSceneRectMove::clearSnapPreviews()
+{
+    if (m_snapLineXValid) {
+        update(QRectF(m_snapLineX.p1(), m_snapLineX.p2()).normalized().adjusted(-2, -2, 2, 2));
+        m_snapLineXValid = false;
+    }
+    if (m_snapLineYValid) {
+        update(QRectF(m_snapLineY.p1(), m_snapLineY.p2()).normalized().adjusted(-2, -2, 2, 2));
+        m_snapLineYValid = false;
+    }
+}
+
 void GraphicsSceneRectMove::mouseReleaseEvent(QGraphicsSceneMouseEvent *e)
 {
     m_pan = false;
 
-    qDeleteAll(m_lastSnapPreviews);
-    m_lastSnapPreviews.clear();
+    clearSnapPreviews();
 
     if (m_selectedItem && (m_tool == TITLE_RECTANGLE || m_tool == TITLE_ELLIPSE)) {
         setSelectedItem(m_selectedItem);
@@ -1365,6 +1487,8 @@ QPointF GraphicsSceneRectMove::getSnappedGraphicsItem(QGraphicsItem *moveItem, Q
         }
     }
 
+    // Record the guide lines for drawForeground() instead of adding
+    // QGraphicsLineItems to the scene on every mouse move.
     if (bestXDistance <= edgeDistance) {
         moveDestination.setX(bestX);
 
@@ -1376,10 +1500,10 @@ QPointF GraphicsSceneRectMove::getSnappedGraphicsItem(QGraphicsItem *moveItem, Q
             end = bestXItem->y() + bestXItem->boundingRect().height() + 100;
         }
 
-        auto line =
-            addLine(bestXHappened, start, bestXHappened, end, bestXItem != nullptr ? QPen(Qt::yellow, 3, Qt::DotLine) : QPen(Qt::yellow, 2, Qt::SolidLine));
-        line->setZValue(10000);
-        m_lastSnapPreviews.append(line);
+        m_snapLineX = QLineF(bestXHappened, start, bestXHappened, end);
+        m_snapLineXDotted = bestXItem != nullptr;
+        m_snapLineXValid = true;
+        update(QRectF(m_snapLineX.p1(), m_snapLineX.p2()).normalized().adjusted(-2, -2, 2, 2));
     }
 
     if (bestYDistance <= edgeDistance) {
@@ -1393,10 +1517,10 @@ QPointF GraphicsSceneRectMove::getSnappedGraphicsItem(QGraphicsItem *moveItem, Q
             end = bestYItem->x() + bestYItem->boundingRect().width() + 100;
         }
 
-        auto line =
-            addLine(start, bestYHappened, end, bestYHappened, bestYItem != nullptr ? QPen(Qt::yellow, 3, Qt::DotLine) : QPen(Qt::yellow, 2, Qt::SolidLine));
-        line->setZValue(10000);
-        m_lastSnapPreviews.append(line);
+        m_snapLineY = QLineF(start, bestYHappened, end, bestYHappened);
+        m_snapLineYDotted = bestYItem != nullptr;
+        m_snapLineYValid = true;
+        update(QRectF(m_snapLineY.p1(), m_snapLineY.p2()).normalized().adjusted(-2, -2, 2, 2));
     }
 
     return moveDestination;
@@ -1427,8 +1551,7 @@ void GraphicsSceneRectMove::mouseMoveEvent(QGraphicsSceneMouseEvent *e)
     }
 
     if ((m_selectedItem != nullptr) && (m_selectedItem->flags() & QGraphicsItem::ItemIsMovable) && ((e->buttons() & Qt::LeftButton) != 0u)) {
-        qDeleteAll(m_lastSnapPreviews);
-        m_lastSnapPreviews.clear();
+        clearSnapPreviews();
 
         int objectType = m_selectedItem->type();
         if (objectType == QGraphicsRectItem::Type || objectType == QGraphicsEllipseItem::Type || objectType == QGraphicsSvgItem::Type ||
@@ -1542,10 +1665,8 @@ void GraphicsSceneRectMove::mouseMoveEvent(QGraphicsSceneMouseEvent *e)
             }
             m_selectedItem->setPos(newpoint);
         } else if (objectType == QGraphicsTextItem::Type) {
-            qDebug() << "///// MOVING AN ITEM WITH TEXT\nXXXXXXXXXXXXXXXXXXXXXX";
             auto *t = static_cast<MyTextItem *>(m_selectedItem);
             if (t->textInteractionFlags() & static_cast<int>((Qt::TextEditorInteraction) != 0)) {
-                qDebug() << "!!!!! YOP YOP INTERACTION FLAGS READY\n\nYYYYYYYYYYYYY";
                 QGraphicsScene::mouseMoveEvent(e);
                 return;
             }
@@ -1621,8 +1742,10 @@ void GraphicsSceneRectMove::mouseMoveEvent(QGraphicsSceneMouseEvent *e)
             if (TITLERVERSION >= 600 && m_selectedItem->type() == QGraphicsRectItem::Type) {
                 int radius = static_cast<MyRectItem *>(m_selectedItem)->normalizedCornerRadius();
                 qreal ellipseSize = 24;
-                QRectF radiusAdjustRect(m_selectedItem->sceneBoundingRect().left() + radius - ellipseSize / 2,
-                                        m_selectedItem->sceneBoundingRect().top() + ellipseSize / -2, ellipseSize, ellipseSize);
+                // Mirrors the handle position painted by MyRectItem::paint().
+                const qreal handleX = qMax<qreal>(radius, ellipseSize / 2 + 2.5);
+                QRectF radiusAdjustRect(m_selectedItem->sceneBoundingRect().left() + handleX - ellipseSize / 2,
+                                        m_selectedItem->sceneBoundingRect().top() + 2.5, ellipseSize, ellipseSize);
                 if (mouseArea.intersects(radiusAdjustRect)) {
                     setCursor(Qt::PointingHandCursor);
                     m_possibleAction = RadiusAdjust;
@@ -1733,6 +1856,12 @@ void GraphicsSceneRectMove::setZoom(double s)
 
 void GraphicsSceneRectMove::setCursor(const QCursor &c)
 {
+    // Called on every hover mouse-move; only push to the views on change.
+    if (m_lastCursorValid && m_lastCursorShape == c.shape()) {
+        return;
+    }
+    m_lastCursorShape = c.shape();
+    m_lastCursorValid = true;
     const QList<QGraphicsView *> l = views();
     for (QGraphicsView *v : l) {
         v->setCursor(c);
@@ -1747,22 +1876,32 @@ void GraphicsSceneRectMove::slotUpdateFontSize(int s)
 void GraphicsSceneRectMove::drawForeground(QPainter *painter, const QRectF &rect)
 {
     // draw the grid if needed
-    if (m_gridSize <= 1 || m_gridSize * m_zoom < 5) {
-        return;
-    }
+    if (m_gridSize > 1 && m_gridSize * m_zoom >= 5) {
+        QPen pen(QColor(255, 0, 0, 200));
+        painter->setPen(pen);
 
-    QPen pen(QColor(255, 0, 0, 200));
-    painter->setPen(pen);
-
-    qreal left = int(rect.left()) - (int(rect.left()) % m_gridSize);
-    qreal top = int(rect.top()) - (int(rect.top()) % m_gridSize);
-    QVector<QPointF> points;
-    for (qreal x = left; x < rect.right(); x += m_gridSize) {
-        for (qreal y = top; y < rect.bottom(); y += m_gridSize) {
-            points.append(QPointF(x, y));
+        qreal left = int(rect.left()) - (int(rect.left()) % m_gridSize);
+        qreal top = int(rect.top()) - (int(rect.top()) % m_gridSize);
+        QVector<QPointF> points;
+        points.reserve(int(rect.width() / m_gridSize + 1) * int(rect.height() / m_gridSize + 1));
+        for (qreal x = left; x < rect.right(); x += m_gridSize) {
+            for (qreal y = top; y < rect.bottom(); y += m_gridSize) {
+                points.append(QPointF(x, y));
+            }
         }
+        painter->drawPoints(points.data(), points.size());
     }
-    painter->drawPoints(points.data(), points.size());
+
+    // Snap guide lines (previously QGraphicsLineItems added/removed per
+    // mouse move; foreground drawing has the same z-order effect here).
+    if (m_snapLineXValid) {
+        painter->setPen(m_snapLineXDotted ? QPen(Qt::yellow, 3, Qt::DotLine) : QPen(Qt::yellow, 2, Qt::SolidLine));
+        painter->drawLine(m_snapLineX);
+    }
+    if (m_snapLineYValid) {
+        painter->setPen(m_snapLineYDotted ? QPen(Qt::yellow, 3, Qt::DotLine) : QPen(Qt::yellow, 2, Qt::SolidLine));
+        painter->drawLine(m_snapLineY);
+    }
 }
 
 int GraphicsSceneRectMove::gridSize() const

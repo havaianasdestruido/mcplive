@@ -95,7 +95,6 @@ Rectangle {
             }
         }
         onClicked: mouse => {
-            console.log('TRACK ID: ', trackHeadRoot.trackId)
             parent.forceActiveFocus()
             nameEdit.visible = false
             if (mouse.button === Qt.LeftButton) {
@@ -609,7 +608,6 @@ Rectangle {
             drag.acceptProposedAction()
         }
         onDropped: drag => {
-            console.log("Add effect: ", dropData)
             if (dropSource == '') {
                 // drop from effects list
                 trackHeadRoot.controller.addTrackEffect(trackHeadRoot.trackId, dropData);

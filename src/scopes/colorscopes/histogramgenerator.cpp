@@ -13,6 +13,7 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include <QPainter>
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 
 HistogramGenerator::HistogramGenerator() = default;
 
@@ -21,6 +22,10 @@ QImage HistogramGenerator::calculateHistogram(const QSize &paradeSize, qreal sca
 {
     if (paradeSize.height() <= 0 || paradeSize.width() <= 0 || image.width() <= 0 || image.height() <= 0) {
         return QImage();
+    }
+    // accelFactor==0 made the sampling loop below spin forever (X += 0).
+    if (accelFactor < 1) {
+        accelFactor = 1;
     }
 
     bool drawY = (components & HistogramGenerator::ComponentY) != 0;
@@ -41,28 +46,39 @@ QImage HistogramGenerator::calculateHistogram(const QSize &paradeSize, qreal sca
     const int wh = paradeSize.height();
 
     // Read the stats from the input image
+    const ScopePixelReader reader(image);
     for (int Y = 0; Y < image.height(); ++Y) {
+        const uchar *line = reader.scanLine(Y);
         for (int X = 0; X < image.width(); X += accelFactor) {
-
-            QRgb col = image.pixel(X, Y);
-            r[qRed(col)]++;
-            g[qGreen(col)]++;
-            b[qBlue(col)]++;
+            int red, green, blue;
+            reader.rgb(line, X, Y, red, green, blue);
+            // Only count the components that will actually be drawn
+            // (the default view is Y only, so this skips 3 bin updates
+            // per pixel there). Sum uses its own bins below.
+            if (drawR) {
+                r[red]++;
+            }
+            if (drawG) {
+                g[green]++;
+            }
+            if (drawB) {
+                b[blue]++;
+            }
 
             if (drawY) {
                 // Use if branch to avoid expensive multiplication if Y disabled
                 if (rec == ITURec::Rec_601) {
-                    y[int(REC_601_R * qRed(col) + REC_601_G * qGreen(col) + REC_601_B * qBlue(col))]++;
+                    y[int(REC_601_R * red + REC_601_G * green + REC_601_B * blue)]++;
                 } else {
-                    y[int(REC_709_R * qRed(col) + REC_709_G * qGreen(col) + REC_709_B * qBlue(col))]++;
+                    y[int(REC_709_R * red + REC_709_G * green + REC_709_B * blue)]++;
                 }
             }
 
             if (drawSum) {
                 // Use an if branch here because the sum takes more operations than rgb
-                s[qRed(col)]++;
-                s[qGreen(col)]++;
-                s[qBlue(col)]++;
+                s[red]++;
+                s[green]++;
+                s[blue]++;
             }
         }
     }
@@ -153,6 +169,12 @@ QImage HistogramGenerator::drawComponent(const int *y, const QSize &size, const 
     const int maxBinSize = *std::max_element(&y[0], &y[max]);
     const float logScaling = float(size.height()) / log10f(float(maxBinSize + 1));
 
+    // Direct scan-line writes instead of QImage::setPixel per pixel
+    // (component is a fresh Format_ARGB32 image owned by us).
+    uchar *const bits = component.bits();
+    const qsizetype bytesPerLine = component.bytesPerLine();
+    const QRgb colorRgba = color.rgba();
+
     for (int x = 0; x < max; ++x) {
 
         // Calculate the height of the curve at position x
@@ -170,7 +192,7 @@ QImage HistogramGenerator::drawComponent(const int *y, const QSize &size, const 
         partY = partH - 1 - partY;
 
         for (int k = partH - 1; k >= partY; --k) {
-            component.setPixel(x, k, color.rgba());
+            std::memcpy(bits + k * bytesPerLine + 4 * x, &colorRgba, sizeof(colorRgba));
         }
     }
     if (unscaled && size.width() >= component.width()) {

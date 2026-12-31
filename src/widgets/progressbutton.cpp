@@ -43,6 +43,17 @@ void ProgressButton::defineDefaultAction(QAction *action, QAction *actionInProgr
 
 void ProgressButton::setProgress(int progress)
 {
+    // Fast path for repeated identical values (preview progress can tick far
+    // more often than the painted bar/remaining text actually change). The
+    // remaining-time text is second/minute granular, so re-checking it at
+    // most once per second keeps it fresh without repaint churn.
+    if (progress == m_lastProgress && progress > 0 && progress < m_max && m_timer.isValid() && m_lastCheckTimer.isValid() &&
+        m_lastCheckTimer.elapsed() < 1000) {
+        return;
+    }
+    const int previousProgress = m_lastProgress;
+    m_lastProgress = progress;
+    m_lastCheckTimer.restart();
     int prog = m_iconSize * progress / m_max;
     QString remaining;
     if (m_timer.isValid() && progress > 0) {
@@ -61,7 +72,9 @@ void ProgressButton::setProgress(int progress)
         }
     }
     if (progress < 0) {
-        setDefaultAction(m_defaultAction);
+        if (defaultAction() != m_defaultAction) {
+            setDefaultAction(m_defaultAction);
+        }
         m_remainingTime.clear();
         m_timer.invalidate();
         m_progress = -1;
@@ -69,21 +82,28 @@ void ProgressButton::setProgress(int progress)
         return;
     }
     if (!m_timer.isValid() || progress == 0) {
-        setDefaultAction(m_dummyAction);
-        m_timer.start();
+        // Repeated progress==0 ticks must not restart the ETA timer or
+        // re-install the same action (repaint + relayout each time)
+        if (defaultAction() != m_dummyAction) {
+            setDefaultAction(m_dummyAction);
+        }
+        if (!m_timer.isValid() || previousProgress != 0) {
+            m_timer.start();
+        }
     }
     if (progress == m_max) {
-        setDefaultAction(m_defaultAction);
+        if (defaultAction() != m_defaultAction) {
+            setDefaultAction(m_defaultAction);
+        }
         m_remainingTime.clear();
         m_timer.invalidate();
     }
     if (remaining != m_remainingTime || m_progress != prog) {
         m_progress = prog;
         m_remainingTime = remaining;
-        update();
-    } else {
-        m_progress = prog;
-        m_remainingTime = remaining;
+        // Only the icon-sized progress area changes; don't repaint the
+        // whole toolbar button (text, menu arrow, frame)
+        update(QRect(2, (height() - m_iconSize) / 2 - 1, m_iconSize + 2, m_iconSize + 2));
     }
 }
 

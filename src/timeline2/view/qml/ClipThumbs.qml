@@ -6,6 +6,7 @@
 pragma ComponentBehavior: Bound
 
 import QtQuick 2.15
+import QtQuick.Window 2.15
 
 import org.kde.kdenlive as K
 
@@ -22,7 +23,10 @@ Row {
     required property real timeScale
     required property int timelineScrollViewWidth
     readonly property bool fixedThumbs: parentClip.itemType === K.ClipType.Image || parentClip.itemType === K.ClipType.Text || parentClip.itemType === K.ClipType.TextTemplate
-    readonly property int thumbWidth: parent.height * K.Core.getCurrentDar()
+    // At least 1: height 0 before layout (or DAR 0 with no profile) made
+    // the case-1 model Math.ceil(width / 0) = Infinity, and a Repeater
+    // with an infinite model tries to create delegates forever.
+    readonly property int thumbWidth: Math.max(1, parent.height * K.Core.getCurrentDar())
     readonly property bool enableCache: parentClip.itemType === K.ClipType.Video || parentClip.itemType === K.ClipType.AV
 
     Repeater {
@@ -53,7 +57,7 @@ Row {
         }
         property int startFrame: thumbRow.parentClip.inPoint
         property int endFrame: thumbRow.parentClip.outPoint
-        property real imageWidth: Math.max(thumbRow.thumbWidth, parent.width / thumbRepeater.count)
+        property real imageWidth: Math.max(thumbRow.thumbWidth, parent.width / Math.max(1, thumbRepeater.count))
         property int thumbStartFrame: thumbRow.fixedThumbs ? 0 :
                                                     (thumbRow.parentClip.speed >= 0)
                                                     ? Math.round(thumbRow.parentClip.inPoint * thumbRow.parentClip.speed)
@@ -71,19 +75,25 @@ Row {
             fillMode: Image.PreserveAspectFit
             asynchronous: true
             cache: thumbRow.enableCache
-            //sourceSize.width: width
-            //sourceSize.height: height
+            // The provider always returns a 144px-high image; decode/scale to
+            // the painted size (times DPR) instead of uploading the full
+            // thumbnail as a texture for every visible thumb.
+            sourceSize.width: Math.max(1, Math.round(thumbRow.thumbWidth * Screen.devicePixelRatio))
+            sourceSize.height: Math.max(1, Math.round(thumbRow.height * Screen.devicePixelRatio))
             readonly property string thumbPath: thumbRow.parentClip.baseThumbPath + currentThumbFrame
             property int currentThumbFrame: thumbRow.fixedThumbs
                                        ? 0
                                        : thumbRepeater.count < 3
                                          ? (index === 0 ? thumbRepeater.thumbStartFrame : thumbRepeater.thumbEndFrame)
-                                         : Math.floor((thumbRow.parentClip.inPoint + Math.round(index * width / thumbRow.timeScale))* thumbRow.parentClip.speed)
+                                         : Math.floor((thumbRow.parentClip.inPoint + Math.round(index * width / Math.max(thumbRow.timeScale, 0.0001)))* thumbRow.parentClip.speed)
             horizontalAlignment: thumbRepeater.count < 3
                                  ? (index === 0 ? Image.AlignLeft : Image.AlignRight)
                                  : Image.AlignLeft
+            // Keep a two-thumb margin past each viewport edge so scrolling
+            // back and forth over the boundary does not repeatedly clear and
+            // reload the edge thumbnail.
             source: thumbRepeater.count < 3 ? thumbPath
-                                            : (index * width < thumbRow.parentClip.scrollStart - width || index * width > thumbRow.parentClip.scrollStart + thumbRow.timelineScrollViewWidth) ? '' : thumbPath
+                                            : (index * width < thumbRow.parentClip.scrollStart - 2 * width || index * width > thumbRow.parentClip.scrollStart + thumbRow.timelineScrollViewWidth + width) ? '' : thumbPath
             onStatusChanged: {
                 if (status === Image.Ready && (index === 0  || index === thumbRepeater.count - 1)) {
                     thumbPlaceholder.source = source
@@ -99,6 +109,9 @@ Row {
                 horizontalAlignment: Image.AlignLeft
                 fillMode: Image.PreserveAspectFit
                 asynchronous: true
+                cache: thumbRow.enableCache
+                sourceSize.width: Math.max(1, Math.round(thumbRow.thumbWidth * Screen.devicePixelRatio))
+                sourceSize.height: Math.max(1, Math.round(thumbRow.height * Screen.devicePixelRatio))
             }
             Rectangle {
                 visible: thumbRepeater.count < 3

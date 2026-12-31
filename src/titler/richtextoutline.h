@@ -262,22 +262,29 @@ inline QRectF inkBounds(QTextDocument *document)
     return bounds.isEmpty() ? bounds : bounds.adjusted(-1, -1, 1, 1);
 }
 
-inline void paint(QPainter *painter, QTextDocument *document, const QPen &fallback, int visible = -1)
+// One stroked outline run in document coordinates. Building these is the
+// expensive part of outline painting (a QPainterPath per glyph via
+// QRawFont::pathForGlyph), while stroking them is comparatively cheap and
+// depends only on the painter transform. Callers that repaint an unchanged
+// document (caret blink, drag, selection, zoom) can therefore cache the
+// strokes and replay them with paintStrokes() for identical pixels.
+struct Stroke
+{
+    QPen pen;
+    QPainterPath path;
+    QRectF clip;
+    bool partialLigature;
+};
+
+inline QVector<Stroke> buildStrokes(QTextDocument *document, const QPen &fallback, int visible = -1)
 {
     const int total = document->characterCount() - 1;
     visible = visible < 0 ? total : qBound(0, visible, total);
+    QVector<Stroke> strokes;
     if (visible == 0) {
-        return;
+        return strokes;
     }
     (void)document->documentLayout()->documentSize();
-    struct Stroke
-    {
-        QPen pen;
-        QPainterPath path;
-        QRectF clip;
-        bool partialLigature;
-    };
-    QVector<Stroke> strokes;
     for (QTextBlock block = document->begin(); block.isValid() && block.position() < visible; block = block.next()) {
         const QTextLayout *layout = block.layout();
         if (!layout) {
@@ -318,6 +325,11 @@ inline void paint(QPainter *painter, QTextDocument *document, const QPen &fallba
             }
         }
     }
+    return strokes;
+}
+
+inline void paintStrokes(QPainter *painter, const QVector<Stroke> &strokes)
+{
     painter->save();
     for (const auto &stroke : strokes) {
         painter->save();
@@ -328,5 +340,10 @@ inline void paint(QPainter *painter, QTextDocument *document, const QPen &fallba
         painter->restore();
     }
     painter->restore();
+}
+
+inline void paint(QPainter *painter, QTextDocument *document, const QPen &fallback, int visible = -1)
+{
+    paintStrokes(painter, buildStrokes(document, fallback, visible));
 }
 } // namespace TitlerOutline

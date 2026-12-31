@@ -61,7 +61,9 @@ TimelineWidget::TimelineWidget(const QUuid uuid, QWidget *parent)
 TimelineWidget::~TimelineWidget()
 {
     QObject::disconnect(m_addMenuConnection);
-    rootObject()->blockSignals(true);
+    if (rootObject()) {
+        rootObject()->blockSignals(true);
+    }
     timelineController.prepareClose();
     setSource(QUrl());
 }
@@ -140,6 +142,7 @@ void TimelineWidget::populateActions(KActionCollection *actions)
     m_timelineClipMenu->addAction(actions->action(QStringLiteral("group_clip")));
     m_timelineClipMenu->addAction(actions->action(QStringLiteral("ungroup_clip")));
     m_timelineClipMenu->addAction(actions->action(QStringLiteral("edit_item_duration")));
+    m_timelineClipMenu->addAction(actions->action(QStringLiteral("edit_timeline_clip_artcraft")));
     m_timelineClipMenu->addAction(actions->action(QStringLiteral("clip_split")));
     m_timelineClipMenu->addAction(actions->action(QStringLiteral("clip_enable_all")));
     m_timelineClipMenu->addAction(actions->action(QStringLiteral("clip_disable_all")));
@@ -339,6 +342,11 @@ void TimelineWidget::setModel(const std::shared_ptr<TimelineItemModel> &model, M
                           {"proxy", QVariant::fromValue(proxy)},
                           {"subtitleModel", QVariant::fromValue(model->getSubtitleModel().get())}});
     loadFromModule(QStringLiteral("org.kde.kdenlive"), QStringLiteral("Timeline"));
+    if (!rootObject()) {
+        qWarning() << "Timeline QML failed to load";
+        loading = false;
+        return;
+    }
 
     connect(rootObject(), SIGNAL(zoomIn(bool)), this, SIGNAL(zoomIn(bool)));
     connect(rootObject(), SIGNAL(zoomOut(bool)), this, SIGNAL(zoomOut(bool)));

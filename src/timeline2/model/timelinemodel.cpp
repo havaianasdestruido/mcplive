@@ -38,6 +38,8 @@
 #include <mlt++/MltField.h>
 #include <mlt++/MltProfile.h>
 #include <mlt++/MltTransition.h>
+#include <cmath>
+#include <limits>
 #include <queue>
 #include <set>
 
@@ -800,6 +802,9 @@ bool TimelineModel::requestFakeClipMove(int clipId, int trackId, int position, b
     Q_UNUSED(undo);
     Q_UNUSED(redo);
     Q_ASSERT(isClip(clipId));
+    if (!isClip(clipId)) {
+        return false; // stale id: m_allClips[clipId] inserted a null entry then dereferenced it
+    }
     m_allClips[clipId]->setFakePosition(position);
     bool trackChanged = false;
     if (trackId > -1) {
@@ -808,7 +813,8 @@ bool TimelineModel::requestFakeClipMove(int clipId, int trackId, int position, b
             fakeCurrentTid = m_allClips[clipId]->getCurrentTrackId();
         }
         if (trackId != fakeCurrentTid) {
-            if (getTrackById_const(trackId)->trackType() == m_allClips[clipId]->clipState()) {
+            const std::shared_ptr<TrackModel> track = getTrackById_const(trackId);
+            if (track && track->trackType() == m_allClips[clipId]->clipState()) {
                 m_allClips[clipId]->setFakeTrackId(trackId);
                 trackChanged = true;
             }
@@ -828,12 +834,14 @@ bool TimelineModel::requestFakeClipMove(int clipId, int trackId, int position, b
 
 int TimelineModel::getPreviousBlank(int trackId, int pos)
 {
-    return getTrackById_const(trackId)->getPreviousBlankEnd(pos);
+    const std::shared_ptr<TrackModel> track = getTrackById_const(trackId);
+    return track ? track->getPreviousBlankEnd(pos) : pos;
 }
 
 int TimelineModel::getNextBlank(int trackId, int pos)
 {
-    return getTrackById_const(trackId)->getNextBlankStart(pos, false);
+    const std::shared_ptr<TrackModel> track = getTrackById_const(trackId);
+    return track ? track->getNextBlankStart(pos, false) : pos;
 }
 
 TimelineModel::MoveResult TimelineModel::requestClipMove(int clipId, int trackId, int position, bool moveMirrorTracks, bool updateView, bool invalidateTimeline,
@@ -846,6 +854,9 @@ TimelineModel::MoveResult TimelineModel::requestClipMove(int clipId, int trackId
         return MoveErrorOther;
     }
     Q_ASSERT(isClip(clipId));
+    if (!isClip(clipId) || !isTrack(trackId)) {
+        return MoveErrorOther; // stale id (see requestFakeClipMove)
+    }
     if (m_allClips[clipId]->clipState() == PlaylistState::Disabled) {
         // A disabled clip keeps the type of its track (it gets it back when enabled again)
         int sourceTrack = m_allClips[clipId]->getCurrentTrackId();
@@ -3769,7 +3780,9 @@ const QVariantList TimelineModel::getGroupData(int itemId)
 
 void TimelineModel::processGroupResize(QVariantList startPosList, QVariantList endPosList, bool right)
 {
-    Q_ASSERT(startPosList.size() == endPosList.size());
+    if (startPosList.size() != endPosList.size() || startPosList.size() % 3 != 0) {
+        return;
+    }
     QMap<int, QPair<int, int>> startData;
     QMap<int, QPair<int, int>> endData;
     while (!startPosList.isEmpty()) {
@@ -3825,6 +3838,12 @@ const std::vector<int> TimelineModel::getBoundaries(int itemId)
 int TimelineModel::requestClipResizeAndTimeWarp(int itemId, int size, bool right, int snapDistance, bool allowSingleResize, double speed)
 {
     Q_UNUSED(snapDistance)
+    if (speed == 0. || !std::isfinite(speed)) {
+        // QML derives speed from a duration ratio; a zero/invalid duration
+        // would make the itemSize computation below inf/NaN and the cast to
+        // int undefined behaviour.
+        return -1;
+    }
     QWriteLocker locker(&m_lock);
     TRACE(itemId, size, right, true, snapDistance, allowSingleResize);
     Q_ASSERT(isClip(itemId));
@@ -3878,7 +3897,8 @@ int TimelineModel::requestClipResizeAndTimeWarp(int itemId, int size, bool right
         // calculate size of each item
         int itemSize = size;
         if (selectionOnlyItems.find(id) != selectionOnlyItems.end()) {
-            itemSize = getItemPlaytime(id) * qAbs(getClipSpeed(id)) / qAbs(speed);
+            const double scaledSize = getItemPlaytime(id) * qAbs(getClipSpeed(id)) / qAbs(speed);
+            itemSize = int(qBound(0., scaledSize, double(std::numeric_limits<int>::max())));
         }
 
         int tid = getItemTrackId(id);
@@ -5564,14 +5584,20 @@ void TimelineModel::deregisterGroup(int id)
 
 std::shared_ptr<TrackModel> TimelineModel::getTrackById(int trackId)
 {
-    Q_ASSERT(m_iteratorTable.count(trackId) > 0);
-    return *m_iteratorTable[trackId];
+    // mcplive perf: one hash find (was count() + operator[], which also
+    // default-inserted on a miss in release builds)
+    auto it = m_iteratorTable.find(trackId);
+    Q_ASSERT(it != m_iteratorTable.end());
+    // Dereferencing end() in release builds was UB on stale track ids
+    // (deleted track, clip with trackId -1 via parent()).
+    return it == m_iteratorTable.end() ? nullptr : *it->second;
 }
 
 const std::shared_ptr<TrackModel> TimelineModel::getTrackById_const(int trackId) const
 {
-    Q_ASSERT(m_iteratorTable.count(trackId) > 0);
-    return *m_iteratorTable.at(trackId);
+    auto it = m_iteratorTable.find(trackId);
+    Q_ASSERT(it != m_iteratorTable.end());
+    return it == m_iteratorTable.end() ? nullptr : *it->second;
 }
 
 bool TimelineModel::addTrackEffect(int trackId, const QString &effectId)
@@ -5622,8 +5648,9 @@ bool TimelineModel::copyTrackEffect(int trackId, const QString &sourceId)
 
 std::shared_ptr<ClipModel> TimelineModel::getClipPtr(int clipId) const
 {
-    Q_ASSERT(m_allClips.count(clipId) > 0);
-    return m_allClips.at(clipId);
+    auto it = m_allClips.find(clipId);
+    Q_ASSERT(it != m_allClips.end());
+    return it == m_allClips.end() ? nullptr : it->second;
 }
 
 QVariantList TimelineModel::addClipEffect(int clipId, const QString &effectId, bool notify)
@@ -5692,8 +5719,9 @@ bool TimelineModel::adjustEffectLength(int clipId, const QString &effectId, int 
 
 std::shared_ptr<CompositionModel> TimelineModel::getCompositionPtr(int compoId) const
 {
-    Q_ASSERT(m_allCompositions.count(compoId) > 0);
-    return m_allCompositions.at(compoId);
+    auto it = m_allCompositions.find(compoId);
+    Q_ASSERT(it != m_allCompositions.end());
+    return it == m_allCompositions.end() ? nullptr : it->second;
 }
 
 int TimelineModel::getNextId()
@@ -6073,7 +6101,11 @@ bool TimelineModel::requestCompositionCreation(const QString &transitionId, int 
     int compositionId = TimelineModel::getNextId();
     id = compositionId;
     Fun local_undo = deregisterComposition_lambda(compositionId);
-    CompositionModel::construct(shared_from_this(), transitionId, originalDecimalPoint, length, compositionId, std::move(transProps));
+    if (CompositionModel::construct(shared_from_this(), transitionId, originalDecimalPoint, length, compositionId, std::move(transProps)) < 0 ||
+        m_allCompositions.count(compositionId) == 0) {
+        id = -1;
+        return false;
+    }
     auto composition = m_allCompositions[compositionId];
     Fun local_redo = [composition, this]() {
         // We capture a shared_ptr to the composition, which means that as long as this undo object lives, the composition object is not deleted. To insert it
@@ -6092,7 +6124,11 @@ bool TimelineModel::requestCompositionInsertion(const QString &transitionId, int
     int compositionId = TimelineModel::getNextId();
     id = compositionId;
     Fun local_undo = deregisterComposition_lambda(compositionId);
-    CompositionModel::construct(shared_from_this(), transitionId, originalDecimalPoint, length, compositionId, std::move(transProps));
+    if (CompositionModel::construct(shared_from_this(), transitionId, originalDecimalPoint, length, compositionId, std::move(transProps)) < 0 ||
+        m_allCompositions.count(compositionId) == 0) {
+        id = -1;
+        return false;
+    }
     auto composition = m_allCompositions[compositionId];
     Fun local_redo = [composition, this]() {
         // We capture a shared_ptr to the composition, which means that as long as this undo object lives, the composition object is not deleted. To insert it
@@ -6546,6 +6582,8 @@ bool TimelineModel::replantCompositions(int currentCompo, bool updateView)
         mlt_service consumer = mlt_service_consumer(transition.get_service());
         Q_ASSERT(consumer != nullptr);
         if (ret != 0) {
+            qDeleteAll(trackCompositions);
+            qDeleteAll(audioCompositions);
             field->unlock();
             return false;
         }
@@ -6587,6 +6625,7 @@ bool TimelineModel::replantCompositions(int currentCompo, bool updateView)
             mlt_service consumer = mlt_service_consumer(transition.get_service());
             Q_ASSERT(consumer != nullptr);
             if (ret != 0) {
+                qDeleteAll(audioCompositions);
                 field->unlock();
                 return false;
             }

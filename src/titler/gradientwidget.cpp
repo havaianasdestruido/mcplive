@@ -87,9 +87,14 @@ QLinearGradient GradientWidget::gradientFromString(const QString &str, int width
     }
     const QColor startColor(values.at(0));
     const QColor endColor(values.at(1));
-    gr.setColorAt(values.at(2).toDouble() / 100, startColor);
-    gr.setColorAt(values.at(3).toDouble() / 100, endColor);
+    const double stop1 = values.at(2).toDouble() / 100;
+    const double stop2 = values.at(3).toDouble() / 100;
+    gr.setColorAt(qIsFinite(stop1) ? qBound(0.0, stop1, 1.0) : 0.0, startColor);
+    gr.setColorAt(qIsFinite(stop2) ? qBound(0.0, stop2, 1.0) : 1.0, endColor);
     double angle = values.at(4).toDouble();
+    if (!qIsFinite(angle)) {
+        angle = 0;
+    }
     if (angle <= 90) {
         gr.setStart(0, 0);
         gr.setFinalStop(width * qCos(qDegreesToRadians(angle)), height * qSin(qDegreesToRadians(angle)));
@@ -157,7 +162,7 @@ void GradientWidget::saveGradient(const QString &name)
     painter.end();
     QIcon icon(pix);
     QListWidgetItem *item = nullptr;
-    if (!name.isEmpty()) {
+    if (!name.isEmpty() && gradient_list->currentItem()) {
         item = gradient_list->currentItem();
         item->setIcon(icon);
     } else {

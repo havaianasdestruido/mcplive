@@ -86,6 +86,13 @@ AbstractScopeWidget::AbstractScopeWidget(bool trackMouse, QWidget *parent)
 
 AbstractScopeWidget::~AbstractScopeWidget()
 {
+    // Render workers run member functions on this; destroying the widget
+    // (dock close / shutdown) while one is in flight freed the object
+    // under the thread. Workers only emit queued finished signals, so
+    // waiting here cannot deadlock.
+    m_threadHUD.waitForFinished();
+    m_threadScope.waitForFinished();
+    m_threadBackground.waitForFinished();
     writeConfig();
 
     delete m_menu;
@@ -390,7 +397,9 @@ void AbstractScopeWidget::slotHUDRenderingFinished(uint mseconds, uint oldFactor
     if (m_aRealtime->isChecked()) {
         int accel;
         accel = int(calculateAccelFactorHUD(mseconds, oldFactor));
-        if (m_accelFactorHUD < 1) {
+        if (accel < 1) {
+            // If mseconds happens to be 0 (checking the member instead of
+            // accel let a 0 factor through to the next render).
             accel = 1;
         }
         m_accelFactorHUD = accel;
@@ -457,7 +466,9 @@ void AbstractScopeWidget::slotBackgroundRenderingFinished(uint mseconds, uint ol
     if (m_aRealtime->isChecked()) {
         int accel;
         accel = int(calculateAccelFactorBackground(mseconds, oldFactor));
-        if (m_accelFactorBackground < 1) {
+        if (accel < 1) {
+            // If mseconds happens to be 0 (checking the member instead of
+            // accel let a 0 factor through to the next render).
             accel = 1;
         }
         m_accelFactorBackground = accel;

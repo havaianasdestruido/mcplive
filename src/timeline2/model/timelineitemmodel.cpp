@@ -79,11 +79,18 @@ QModelIndex TimelineItemModel::index(int row, int column, const QModelIndex &par
     if (parent.isValid()) {
         auto trackId = int(parent.internalId());
         Q_ASSERT(isTrack(trackId));
-        int clipId = getTrackById_const(trackId)->getClipByRow(row);
+        // mcplive perf: index() is called by QML for every delegate; resolve the
+        // track once instead of 2-4 hash lookups + nested locks via the
+        // getTrack{Clips,Compositions}Count() wrappers.
+        const std::shared_ptr<TrackModel> track = getTrackById_const(trackId);
+        if (!track) {
+            return result; // stale parent index (track deleted)
+        }
+        int clipId = track->getClipByRow(row);
         if (clipId != -1) {
             result = createIndex(row, 0, quintptr(clipId));
-        } else if (row < getTrackClipsCount(trackId) + getTrackCompositionsCount(trackId)) {
-            int compoId = getTrackById_const(trackId)->getCompositionByRow(row);
+        } else if (row < track->getClipsCountFast() + track->getCompositionsCount()) {
+            int compoId = track->getCompositionByRow(row);
             if (compoId != -1) {
                 result = createIndex(row, 0, quintptr(compoId));
             }
@@ -165,22 +172,40 @@ bool TimelineItemModel::addTracksAtPosition(int position, int tracksCount, QStri
 
 QModelIndex TimelineItemModel::makeClipIndexFromID(int clipId) const
 {
-    Q_ASSERT(m_allClips.count(clipId) > 0);
-    int trackId = m_allClips.at(clipId)->getCurrentTrackId();
+    auto clipIt = m_allClips.find(clipId);
+    if (clipIt == m_allClips.end()) {
+        return {};
+    }
+    int trackId = clipIt->second->getCurrentTrackId();
     if (trackId == -1) {
         // Clip is not inserted in a track
         qDebug() << "/// WARNING; INVALID CLIP INDEX REQUESTED: " << clipId << "\n________________";
         return {};
     }
-    int row = getTrackById_const(trackId)->getRowfromClip(clipId);
-    return index(row, 0, makeTrackIndexFromID(trackId));
+    const std::shared_ptr<TrackModel> track = getTrackById_const(trackId);
+    if (!track) {
+        return {};
+    }
+    int row = track->getRowfromClip(clipId);
+    return row < 0 ? QModelIndex() : index(row, 0, makeTrackIndexFromID(trackId));
 }
 
 QModelIndex TimelineItemModel::makeCompositionIndexFromID(int compoId) const
 {
-    Q_ASSERT(m_allCompositions.count(compoId) > 0);
-    int trackId = m_allCompositions.at(compoId)->getCurrentTrackId();
-    return index(getTrackById_const(trackId)->getRowfromComposition(compoId), 0, makeTrackIndexFromID(trackId));
+    auto compoIt = m_allCompositions.find(compoId);
+    if (compoIt == m_allCompositions.end()) {
+        return {};
+    }
+    int trackId = compoIt->second->getCurrentTrackId();
+    if (trackId == -1) {
+        return {};
+    }
+    const std::shared_ptr<TrackModel> track = getTrackById_const(trackId);
+    if (!track) {
+        return {};
+    }
+    int row = track->getRowfromComposition(compoId);
+    return row < 0 ? QModelIndex() : index(row, 0, makeTrackIndexFromID(trackId));
 }
 
 void TimelineItemModel::subtitleChanged(int subId, const QVector<int> &roles)
@@ -196,12 +221,17 @@ void TimelineItemModel::subtitleChanged(int subId, const QVector<int> &roles)
 QModelIndex TimelineItemModel::makeTrackIndexFromID(int trackId) const
 {
     // we retrieve iterator
-    Q_ASSERT(m_iteratorTable.count(trackId) > 0);
-    auto it = m_iteratorTable.at(trackId);
-    int ind = int(std::distance<decltype(m_allTracks.cbegin())>(m_allTracks.begin(), it));
+    auto tableIt = m_iteratorTable.find(trackId);
+    if (tableIt == m_iteratorTable.end()) {
+        return {};
+    }
+    auto it = tableIt->second;
+    int ind = int(std::distance<decltype(m_allTracks.cbegin())>(m_allTracks.cbegin(), it));
     // Get sort order
     // ind = getTracksCount() - 1 - ind;
-    return index(ind);
+    // mcplive perf: was index(ind), which re-walked m_allTracks from begin()
+    // (second O(tracks) walk) under a nested READ_LOCK. Same index, directly.
+    return createIndex(ind, 0, quintptr(trackId));
 }
 
 QModelIndex TimelineItemModel::parent(const QModelIndex &index) const
@@ -214,13 +244,13 @@ QModelIndex TimelineItemModel::parent(const QModelIndex &index) const
     if (!index.isValid() || isTrack(id)) {
         return QModelIndex();
     }
-    if (isClip(id)) {
-        const int trackId = getClipTrackId(id);
-        return makeTrackIndexFromID(trackId);
+    // mcplive perf: parent() is queried constantly by the QML view; one hash
+    // find per map instead of isClip()+getClipTrackId() (2 finds + nested lock).
+    if (auto clipIt = m_allClips.find(id); clipIt != m_allClips.end()) {
+        return makeTrackIndexFromID(clipIt->second->getCurrentTrackId());
     }
-    if (isComposition(id)) {
-        const int trackId = getCompositionTrackId(id);
-        return makeTrackIndexFromID(trackId);
+    if (auto compoIt = m_allCompositions.find(id); compoIt != m_allCompositions.end()) {
+        return makeTrackIndexFromID(compoIt->second->getCurrentTrackId());
     }
     return {};
 }
@@ -235,7 +265,8 @@ int TimelineItemModel::rowCount(const QModelIndex &parent) const
             // if it is not a track, it is something invalid
             return 0;
         }
-        return getTrackClipsCount(id) + getTrackCompositionsCount(id);
+        const std::shared_ptr<TrackModel> track = getTrackById_const(id);
+        return track ? track->getClipsCountFast() + track->getCompositionsCount() : 0;
     }
     return int(m_allTracks.size());
 }
@@ -248,66 +279,71 @@ int TimelineItemModel::columnCount(const QModelIndex &parent) const
 
 QHash<int, QByteArray> TimelineItemModel::roleNames() const
 {
-    QHash<int, QByteArray> roles;
-    roles[NameRole] = "name";
-    roles[ResourceRole] = "resource";
-    roles[ServiceRole] = "mlt_service";
-    roles[BinIdRole] = "binId";
-    roles[TrackIdRole] = "trackId";
-    roles[TagRole] = "tag";
-    roles[FakeTrackIdRole] = "fakeTrackId";
-    roles[FakePositionRole] = "fakePosition";
-    roles[StartRole] = "start";
-    roles[MixRole] = "mixDuration";
-    roles[MixCutRole] = "mixCut";
-    roles[MixEndDurationRole] = "mixEndDuration";
-    roles[DurationRole] = "duration";
-    roles[MaxDurationRole] = "maxDuration";
-    roles[MarkersRole] = "markers";
-    roles[KeyframesRole] = "keyframeModel";
-    roles[KeyframesListRole] = "keyframeModelList";
-    roles[ShowKeyframesRole] = "showKeyframes";
-    roles[PlaylistStateRole] = "clipState";
-    roles[StatusRole] = "clipStatus";
-    roles[TypeRole] = "clipType";
-    roles[InPointRole] = "in";
-    roles[OutPointRole] = "out";
-    roles[FramerateRole] = "fps";
-    roles[GroupedRole] = "grouped";
-    roles[IsDisabledRole] = "disabled";
-    roles[IsAudioRole] = "audio";
-    roles[AudioChannelsRole] = "audioChannels";
-    roles[AudioStreamRole] = "audioStream";
-    roles[AudioMultiStreamRole] = "multiStream";
-    roles[AudioStreamIndexRole] = "audioStreamIndex";
-    roles[IsCompositeRole] = "composite";
-    roles[IsLockedRole] = "locked";
-    roles[IsHiddenRole] = "hideItem";
-    roles[FadeInRole] = "fadeIn";
-    roles[FadeOutRole] = "fadeOut";
-    roles[FadeInMethodRole] = "fadeInMethod";
-    roles[FadeOutMethodRole] = "fadeOutMethod";
-    roles[FileHashRole] = "hash";
-    roles[SpeedRole] = "speed";
-    roles[TimeRemapRole] = "timeremap";
-    roles[HeightRole] = "trackHeight";
-    roles[TrackTagRole] = "trackTag";
-    roles[ItemIdRole] = "item";
-    roles[ItemATrack] = "a_track";
-    roles[HasAudio] = "hasAudio";
-    roles[CanBeAudioRole] = "canBeAudio";
-    roles[CanBeVideoRole] = "canBeVideo";
-    roles[ClipThumbRole] = "clipThumbId";
-    roles[ReloadAudioThumbRole] = "reloadAudioThumb";
-    roles[PositionOffsetRole] = "positionOffset";
-    roles[ThumbsFormatRole] = "thumbsFormat";
-    roles[AudioRecordRole] = "audioRecord";
-    roles[TrackActiveRole] = "trackActive";
-    roles[EffectNamesRole] = "effectNames";
-    roles[EffectsEnabledRole] = "isStackEnabled";
-    roles[EffectZonesRole] = "effectZones";
-    roles[GrabbedRole] = "isGrabbed";
-    roles[SelectedRole] = "selected";
+    // mcplive perf: was rebuilt (57 hash inserts + QByteArray allocs) on every
+    // call. Build once; returning the hash is an implicit-sharing refcount bump.
+    static const QHash<int, QByteArray> roles = [] {
+        QHash<int, QByteArray> roles;
+        roles[NameRole] = "name";
+        roles[ResourceRole] = "resource";
+        roles[ServiceRole] = "mlt_service";
+        roles[BinIdRole] = "binId";
+        roles[TrackIdRole] = "trackId";
+        roles[TagRole] = "tag";
+        roles[FakeTrackIdRole] = "fakeTrackId";
+        roles[FakePositionRole] = "fakePosition";
+        roles[StartRole] = "start";
+        roles[MixRole] = "mixDuration";
+        roles[MixCutRole] = "mixCut";
+        roles[MixEndDurationRole] = "mixEndDuration";
+        roles[DurationRole] = "duration";
+        roles[MaxDurationRole] = "maxDuration";
+        roles[MarkersRole] = "markers";
+        roles[KeyframesRole] = "keyframeModel";
+        roles[KeyframesListRole] = "keyframeModelList";
+        roles[ShowKeyframesRole] = "showKeyframes";
+        roles[PlaylistStateRole] = "clipState";
+        roles[StatusRole] = "clipStatus";
+        roles[TypeRole] = "clipType";
+        roles[InPointRole] = "in";
+        roles[OutPointRole] = "out";
+        roles[FramerateRole] = "fps";
+        roles[GroupedRole] = "grouped";
+        roles[IsDisabledRole] = "disabled";
+        roles[IsAudioRole] = "audio";
+        roles[AudioChannelsRole] = "audioChannels";
+        roles[AudioStreamRole] = "audioStream";
+        roles[AudioMultiStreamRole] = "multiStream";
+        roles[AudioStreamIndexRole] = "audioStreamIndex";
+        roles[IsCompositeRole] = "composite";
+        roles[IsLockedRole] = "locked";
+        roles[IsHiddenRole] = "hideItem";
+        roles[FadeInRole] = "fadeIn";
+        roles[FadeOutRole] = "fadeOut";
+        roles[FadeInMethodRole] = "fadeInMethod";
+        roles[FadeOutMethodRole] = "fadeOutMethod";
+        roles[FileHashRole] = "hash";
+        roles[SpeedRole] = "speed";
+        roles[TimeRemapRole] = "timeremap";
+        roles[HeightRole] = "trackHeight";
+        roles[TrackTagRole] = "trackTag";
+        roles[ItemIdRole] = "item";
+        roles[ItemATrack] = "a_track";
+        roles[HasAudio] = "hasAudio";
+        roles[CanBeAudioRole] = "canBeAudio";
+        roles[CanBeVideoRole] = "canBeVideo";
+        roles[ClipThumbRole] = "clipThumbId";
+        roles[ReloadAudioThumbRole] = "reloadAudioThumb";
+        roles[PositionOffsetRole] = "positionOffset";
+        roles[ThumbsFormatRole] = "thumbsFormat";
+        roles[AudioRecordRole] = "audioRecord";
+        roles[TrackActiveRole] = "trackActive";
+        roles[EffectNamesRole] = "effectNames";
+        roles[EffectsEnabledRole] = "isStackEnabled";
+        roles[EffectZonesRole] = "effectZones";
+        roles[GrabbedRole] = "isGrabbed";
+        roles[SelectedRole] = "selected";
+        return roles;
+    }();
     return roles;
 }
 
@@ -327,8 +363,14 @@ QVariant TimelineItemModel::data(const QModelIndex &index, int role) const
         }
         return QVariant();
     }
-    if (isClip(id)) {
-        std::shared_ptr<ClipModel> clip = m_allClips.at(id);
+    // Single hash lookup per branch, bound by const reference: data() is
+    // called once per role for every delegate on dataChanged (e.g. each
+    // mouse-move while dragging a clip), so avoid the previous
+    // isClip()/isTrack()/isComposition() probe + at() re-lookup and the
+    // atomic shared_ptr refcount copy. READ_LOCK() above is held for the
+    // whole call, so the referenced entries cannot be erased meanwhile.
+    if (const auto clipIt = m_allClips.find(id); clipIt != m_allClips.cend()) {
+        const std::shared_ptr<ClipModel> &clip = clipIt->second;
         // Get data for a clip
         switch (role) {
         // TODO
@@ -437,55 +479,56 @@ QVariant TimelineItemModel::data(const QModelIndex &index, int role) const
         default:
             break;
         }
-    } else if (isTrack(id)) {
+    } else if (const auto trackIt = m_iteratorTable.find(id); trackIt != m_iteratorTable.cend()) {
+        const std::shared_ptr<TrackModel> &track = *trackIt->second;
         switch (role) {
         case NameRole:
         case Qt::DisplayRole: {
-            return getTrackById_const(id)->getProperty("kdenlive:track_name").toString();
+            return track->getProperty("kdenlive:track_name").toString();
         }
         case TypeRole:
             return QVariant::fromValue(ClipType::ProducerType::Track);
         case DurationRole:
-            return getTrackById_const(id)->trackDuration();
+            return track->trackDuration();
         case IsDisabledRole:
-            return getTrackById_const(id)->isAudioTrack() ? getTrackById_const(id)->isMute() : getTrackById_const(id)->isHidden();
+            return track->isAudioTrack() ? track->isMute() : track->isHidden();
         case IsAudioRole:
-            return getTrackById_const(id)->isAudioTrack();
+            return track->isAudioTrack();
         case TrackTagRole:
             return getTrackTagById(id);
         case IsLockedRole:
-            return getTrackById_const(id)->isLocked();
+            return track->isLocked();
         case HeightRole: {
-            int collapsed = getTrackById_const(id)->getProperty("kdenlive:collapsed").toInt();
+            int collapsed = track->getProperty("kdenlive:collapsed").toInt();
             if (collapsed > 0) {
                 return collapsed;
             }
-            int height = getTrackById_const(id)->getProperty("kdenlive:trackheight").toInt();
+            int height = track->getProperty("kdenlive:trackheight").toInt();
             return (height > 0 ? height : KdenliveSettings::trackheight());
         }
         case ThumbsFormatRole:
-            return getTrackById_const(id)->getProperty("kdenlive:thumbs_format").toInt();
+            return track->getProperty("kdenlive:thumbs_format").toInt();
         case IsCompositeRole: {
         case AudioRecordRole:
-            return getTrackById_const(id)->getProperty("kdenlive:audio_rec").toInt();
+            return track->getProperty("kdenlive:audio_rec").toInt();
         }
         case TrackActiveRole: {
-            return getTrackById_const(id)->isTimelineActive();
+            return track->isTimelineActive();
         }
         case EffectNamesRole: {
-            return getTrackById_const(id)->effectNames();
+            return track->effectNames();
         }
         case EffectsEnabledRole: {
-            return getTrackById_const(id)->stackEnabled();
+            return track->stackEnabled();
         }
         case EffectZonesRole: {
-            return getTrackById_const(id)->stackZones();
+            return track->stackZones();
         }
         default:
             break;
         }
-    } else if (isComposition(id)) {
-        std::shared_ptr<CompositionModel> compo = m_allCompositions.at(id);
+    } else if (const auto compoIt = m_allCompositions.find(id); compoIt != m_allCompositions.cend()) {
+        const std::shared_ptr<CompositionModel> &compo = compoIt->second;
         switch (role) {
         case NameRole:
         case Qt::DisplayRole:
@@ -534,7 +577,7 @@ QVariant TimelineItemModel::data(const QModelIndex &index, int role) const
             break;
         }
     } else {
-        qDebug() << "UNKNOWN DATA requested " << index << roleNames().value(role);
+        qDebug() << "UNKNOWN DATA requested " << index << role;
     }
     return QVariant();
 }
@@ -738,7 +781,9 @@ void TimelineItemModel::rebuildMixer()
 bool TimelineItemModel::copyClipEffect(int clipId, const QString sourceId)
 {
     QStringList source = sourceId.split(QLatin1Char(','));
-    Q_ASSERT(m_allClips.count(clipId) && source.count() == 5);
+    if (m_allClips.count(clipId) == 0 || source.count() != 5) {
+        return false;
+    }
     int itemType = source.at(0).toInt();
     int itemId = source.at(1).toInt();
     int itemRow = source.at(2).toInt();
@@ -1212,19 +1257,22 @@ QList<std::shared_ptr<KeyframeModelList>> TimelineItemModel::getGroupKeyframeMod
 
 int TimelineItemModel::getEndMixDuration(int cid) const
 {
-    Q_ASSERT(isClip(cid));
-    int tid = m_allClips.at(cid)->getCurrentTrackId();
-    qDebug() << ":::: CHECKING MIX  FOR: " << cid;
-    if (tid > -1) {
-        MixInfo mixData = getTrackById_const(tid)->getMixInfo(cid).second;
+    auto clipIt = m_allClips.find(cid);
+    Q_ASSERT(clipIt != m_allClips.end());
+    if (clipIt == m_allClips.end()) {
+        return 0;
+    }
+    const int tid = clipIt->second->getCurrentTrackId();
+    if (tid > -1 && getTrackById_const(tid)) {
+        // mcplive perf: MixEndDurationRole is queried per clip delegate on
+        // repaint. Was: 2-4 unconditional qDebug() lines (string formatting +
+        // IO) and up to 3 getMixInfo() calls (each copying a MixInfo pair and
+        // doing a linear QMap::key() scan). The end-mix half of one call
+        // already carries both clips' in/out, identical to what the second
+        // call's start-mix half recomputed.
+        const MixInfo mixData = getTrackById_const(tid)->getMixInfo(cid).second;
         if (mixData.secondClipId > -1) {
-            qDebug() << ":::: CLIP HAS END MIX WITH: " << mixData.secondClipId;
-            MixInfo mixData2 = getTrackById_const(tid)->getMixInfo(mixData.secondClipId).first;
-            qDebug() << ":::: GOT OFFSET DATA FOR CLIP: " << cid << " = " << mixData2.mixOffset;
-            return mixData2.firstClipInOut.second - mixData2.secondClipInOut.first;
-            // return {mixData.secondClipInOut.first, mixData.firstClipInOut.second};
-        } else {
-            qDebug() << ":::: CLIP HAS NO END MIX... FIRST MIX:" << getTrackById_const(tid)->getMixInfo(cid).first.firstClipId;
+            return mixData.firstClipInOut.second - mixData.secondClipInOut.first;
         }
     }
     return 0;

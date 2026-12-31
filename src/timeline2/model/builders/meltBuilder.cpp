@@ -666,8 +666,9 @@ bool constructTrackFromMelt(const std::shared_ptr<TimelineItemModel> &timeline, 
     }
     for (int i = 0; i < track.count(); i++) {
         std::unique_ptr<Mlt::Producer> sub_track(track.track(i));
-        if (sub_track->type() != mlt_service_playlist_type) {
+        if (!sub_track || sub_track->type() != mlt_service_playlist_type) {
             qWarning() << "subtrack must be playlist";
+            qDeleteAll(compositions);
             return false;
         }
         Mlt::Playlist playlist(*sub_track);
@@ -726,6 +727,9 @@ bool constructTrackFromMelt(const std::shared_ptr<TimelineItemModel> &timeline, 
                     timeline->requestItemDeletion(cid2, false);
                 }
             }
+            // plantMix/loadMix only take ownership of the wrapper on success;
+            // on failure it is still ours to free.
+            delete compo;
         }
     }
     std::shared_ptr<Mlt::Service> serv = std::make_shared<Mlt::Service>(track.get_service());

@@ -280,6 +280,8 @@ public Q_SLOTS:
 
     /** @brief Sets up the tools (toolbars etc.) according to the selected item. */
     void selectionChanged();
+    /** @brief Lightweight position/size refresh while dragging (itemMoved). */
+    void slotItemMoved();
     void rectChanged();
     void zIndexChanged(int);
     void itemScaled(int);

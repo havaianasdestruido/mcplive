@@ -48,14 +48,18 @@ QImage ThumbnailProvider::requestImage(const QString &id, QSize *size, const QSi
         std::shared_ptr<ProjectClip> binClip = pCore->projectItemModel()->getClipByBinID(binId);
         if (binClip) {
             int duration = binClip->frameDuration();
-            if (frameNumber > duration && duration > 0) {
+            if (frameNumber < 0) {
+                frameNumber = 0;
+            }
+            if (frameNumber >= duration && duration > 0) {
                 // for endless loopable clips, we rewrite the position
                 frameNumber = frameNumber - ((frameNumber / duration) * duration);
             }
             result = ThumbnailCache::get()->getThumbnail(binClip->hashForThumbs(), binId, frameNumber);
             if (!result.isNull()) {
-
-                *size = result.size();
+                if (size) {
+                    *size = result.size();
+                }
                 return result;
             }
             std::unique_ptr<Mlt::Producer> prod = binClip->getThumbProducer();
@@ -70,7 +74,9 @@ QImage ThumbnailProvider::requestImage(const QString &id, QSize *size, const QSi
                     prod->attach(converter);
                 }
                 result = makeThumbnail(std::move(prod), frameNumber, requestedSize);
-                ThumbnailCache::get()->storeThumbnail(binId, frameNumber, result, false);
+                if (!result.isNull()) {
+                    ThumbnailCache::get()->storeThumbnail(binId, frameNumber, result, false);
+                }
             }
         }
     }

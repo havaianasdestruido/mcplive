@@ -34,7 +34,7 @@ Item {
     required property int draggedItemId
     required property bool isDragProxyAreaPressed
     required property bool isDragProxyAreaDragActive
-    required property int playheadPos
+    required property K.MonitorProxy monitorProxy
     required property var timelineScrollView
     required property int minClipWidthForViews
     required property int mainItemId
@@ -81,6 +81,12 @@ Item {
             }
             speedController.x = clip.x + clip.border.width
             newDuration = trackRoot.controller.requestItemSpeedChange(clip.clipId, newDuration, right, trackRoot.snapping)
+            // requestItemSpeedChange returns -1 on failure (size <= 0 etc.);
+            // continuing set clip.width negative and clip.speed to
+            // originalDuration * originalSpeed / -1.
+            if (newDuration <= 0) {
+                return
+            }
             if (!right) {
                 clip.x += clip.width - (newDuration * trackRoot.timeline.scaleFactor)
             }
@@ -102,7 +108,6 @@ Item {
         }
         var new_duration = 0;
         if (K.Core.activeTool === K.ToolType.RippleTool) {
-            console.log("Trimming request for " + newDuration + " right: " + right)
             new_duration = trackRoot.timeline.requestItemRippleResize(clip.clipId, newDuration, right, false, trackRoot.snapping, shiftTrim)
             trackRoot.timeline.requestStartTrimmingMode(clip.clipId, false, right);
             trackRoot.timeline.ripplePosChanged(new_duration, right);
@@ -150,7 +155,9 @@ Item {
             if (K.Core.activeTool === K.ToolType.SelectTool && controlTrim) {
                 // Update speed
                 speedController.visible = false
-                trackRoot.controller.requestClipResizeAndTimeWarp(clip.clipId, speedController.lastValidDuration, right, trackRoot.snapping, shiftTrim, clip.originalDuration * speedController.originalSpeed / speedController.lastValidDuration)
+                if (speedController.lastValidDuration > 0) {
+                    trackRoot.controller.requestClipResizeAndTimeWarp(clip.clipId, speedController.lastValidDuration, right, trackRoot.snapping, shiftTrim, clip.originalDuration * speedController.originalSpeed / speedController.lastValidDuration)
+                }
                 speedController.originalSpeed = 1
             } else {
                 if (K.Core.activeTool === K.ToolType.RippleTool) {
@@ -213,7 +220,18 @@ Item {
 
                     clipId: itemOnTrack.model.item
                     speed: itemOnTrack.model.speed
-                    timeScale: trackRoot.timeline.scaleFactor
+                    // Gate zoom fan-out by visibility (same pattern as
+                    // scrollStart below): an off-screen clip must not read
+                    // scaleFactor, otherwise every zoom step re-evaluates
+                    // its onTimeScaleChanged handler and all timeScale/
+                    // width-dependent bindings in every clip of the
+                    // project, visible or not. When the clip enters the
+                    // viewport this binding re-evaluates (visible is a
+                    // dependency) and geometry is rebuilt from the
+                    // current scaleFactor in one cascade. Dragged clips
+                    // have fakeTid > -1, which forces visible above, so
+                    // they always track zoom live.
+                    timeScale: visible ? trackRoot.timeline.scaleFactor : 0
                     fakeTid: itemOnTrack.model.fakeTrackId
                     tagColor: itemOnTrack.model.tag
                     fakePosition: itemOnTrack.model.fakePosition
@@ -269,7 +287,7 @@ Item {
                     dragContainer: trackRoot.timelineDragContainer
                     dragProxyCursorShape: trackRoot.dragProxyCursorShape
                     isDragProxyAreaPressed: trackRoot.isDragProxyAreaPressed
-                    isTimlineCursorOnClip: trackRoot.playheadPos > clipItem.modelStart && trackRoot.playheadPos < clipItem.modelStart + clipItem.clipDuration
+                    monitorProxy: trackRoot.monitorProxy
                     timelineScrollViewWidth: trackRoot.timelineScrollView.width
                     minClipWidthForViews: trackRoot.minClipWidthForViews
                     scrollStart: visible ? trackRoot.timelineScrollView.contentX - (modelStart * timeScale) : 0
@@ -313,10 +331,6 @@ Item {
 
                     onRegainFocus: (x, y) => { trackRoot.regainFocus(x, y) }
                 }
-                onLoaded: {
-                    console.log('loaded clip: ', itemOnTrack.model.start, ', ID: ', itemOnTrack.model.item, ', index: ', trackRoot.DelegateModel.itemsIndex,', TYPE:', itemOnTrack.model.clipType)
-                    console.log('loaded clip with Astream: ', itemOnTrack.model.audioStream)
-                }
             }
             Loader {
                 id: compositionLoader
@@ -327,7 +341,10 @@ Item {
                     enabled: !trackRoot.isItemDragInProgress
 
                     parentTrack: trackRoot
-                    timeScale: trackRoot.timeline.scaleFactor
+                    // Same zoom fan-out gate as clips above: off-screen
+                    // compositions do not track scaleFactor; geometry is
+                    // rebuilt when they enter the viewport.
+                    timeScale: visible ? trackRoot.timeline.scaleFactor : 0
                     displayHeight: Math.max(trackRoot.height / 2, trackRoot.height - (K.UiUtils.baseSizeMedium * 2))
 
                     timeline: trackRoot.timeline
@@ -416,9 +433,6 @@ Item {
                     }
                     onEndDragIfFocused: (itemId) => { trackRoot.endDragIfFocused(itemId) }
                 }
-                onLoaded: {
-                    console.log('loaded composition: ', itemOnTrack.model.start, ', ID: ', itemOnTrack.model.item, ', index: ', trackRoot.DelegateModel.itemsIndex)
-                }
             }
         }
     }
@@ -456,10 +470,13 @@ Item {
     Repeater {
         model: trackRoot.effectZones
         Rectangle {
-            required property int index
-            x: trackRoot.effectZones[index].x * trackRoot.timeline.scaleFactor
+            // modelData, not effectZones[index]: the index lookup bound to
+            // the whole array and errored (undefined.x) while the model
+            // shrank before delegates were destroyed.
+            required property var modelData
+            x: modelData.x * trackRoot.timeline.scaleFactor
             height: 2
-            width: (trackRoot.effectZones[index].y - trackRoot.effectZones[index].x) * trackRoot.timeline.scaleFactor
+            width: (modelData.y - modelData.x) * trackRoot.timeline.scaleFactor
             color: 'blueviolet'
             opacity: 1
             anchors.top: parent.top

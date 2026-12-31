@@ -7,6 +7,7 @@
 */
 
 #pragma once
+#include <QLineF>
 #include <QtQuick/QQuickPaintedItem>
 
 class TimelineWaveform : public QQuickPaintedItem
@@ -48,6 +49,9 @@ Q_SIGNALS:
 
 private:
     QVector<int16_t> m_audioLevels;
+    // Reused across paints so drawWaveformLines() can batch its lines into a
+    // single QPainter::drawLines() call without allocating per repaint.
+    QVector<QLineF> m_lineBuffer;
     double m_inPoint{0};
     double m_outPoint{0};
     QString m_binId;

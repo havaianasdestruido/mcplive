@@ -49,6 +49,12 @@ Item {
     readonly property var effectZones: timeline.masterEffectZones
     readonly property int guideLabelHeight: K.KdenliveSettings.showmarkers ? fontMetrics.height : 0
     readonly property int previewHeight: Math.ceil(timecodeContainer.height / 5)
+    // Viewport-width-quantized scroll window used to cull off-screen guides and
+    // preview chunks. It only changes once per viewport width of scrolling, so
+    // the per-delegate `visible` bindings below are not re-evaluated on every
+    // scroll frame, while the covered range [(w-1)*width, (w+2)*width] always
+    // contains the actual viewport: nothing pops in or out while scrolling.
+    readonly property int cullWindow: Math.floor(scrollViewContentX / Math.max(1, rulercontainerWidth))
     property color dimmedColor: (activePalette.text.r + activePalette.text.g + activePalette.text.b > 1.5) ? Qt.darker(activePalette.text, 1.3) : Qt.lighter(activePalette.text, 1.3)
     property color dimmedColor2: (activePalette.text.r + activePalette.text.g + activePalette.text.b > 1.5) ? Qt.darker(activePalette.text, 2.2) : Qt.lighter(activePalette.text, 2.2)
     
@@ -67,8 +73,10 @@ Item {
             rulerRoot.labelSpacing = (Math.floor(rulerRoot.labelSize/rulerRoot.tickSpacing) + 1) * rulerRoot.tickSpacing
         }
         rulerRoot.labelMod = Math.max(1, Math.ceil((rulerRoot.labelSize + K.UiUtils.baseSizeMedium) / rulerRoot.tickSpacing))
-        //console.log('LABELMOD: ', Math.ceil((rulerRoot.labelSize + root.fontUnit) / rulerRoot.tickSpacing)))
-        tickRepeater.model = Math.ceil(rulercontainerWidth / rulerRoot.tickSpacing) + 2
+        const tickCount = Math.ceil(rulercontainerWidth / rulerRoot.tickSpacing) + 2
+        if (tickRepeater.model !== tickCount) {
+            tickRepeater.model = tickCount
+        }
     }
 
     function adjustFormat() {
@@ -89,12 +97,16 @@ Item {
         anchors.fill: parent
         delegate: Rectangle {
             required property var modelData
-            x: modelData * rulerRoot.timeline.scaleFactor
+            // Gate scaleFactor on visibility (see guides below): culled
+            // chunks must not re-evaluate x/width on every zoom step.
+            property real gatedScale: visible ? rulerRoot.timeline.scaleFactor : 0
+            x: modelData * gatedScale
             anchors.bottom: parent.bottom
             anchors.bottomMargin: rulerRoot.zoneHeight
-            width: 25 * rulerRoot.timeline.scaleFactor
+            width: 25 * gatedScale
             height: rulerRoot.previewHeight
             color: 'darkred'
+            visible: (modelData + 25) * rulerRoot.timeline.scaleFactor > (rulerRoot.cullWindow - 1) * rulerRoot.rulercontainerWidth && modelData * rulerRoot.timeline.scaleFactor < (rulerRoot.cullWindow + 2) * rulerRoot.rulercontainerWidth
         }
     }
 
@@ -103,12 +115,14 @@ Item {
         anchors.fill: parent
         delegate: Rectangle {
             required property var modelData
-            x: modelData * rulerRoot.timeline.scaleFactor
+            property real gatedScale: visible ? rulerRoot.timeline.scaleFactor : 0
+            x: modelData * gatedScale
             anchors.bottom: parent.bottom
             anchors.bottomMargin: rulerRoot.zoneHeight
-            width: 25 * rulerRoot.timeline.scaleFactor
+            width: 25 * gatedScale
             height: rulerRoot.previewHeight
             color: rulerRoot.timeline.previewDisabled ? 'gray' : 'darkgreen'
+            visible: (modelData + 25) * rulerRoot.timeline.scaleFactor > (rulerRoot.cullWindow - 1) * rulerRoot.rulercontainerWidth && modelData * rulerRoot.timeline.scaleFactor < (rulerRoot.cullWindow + 2) * rulerRoot.rulercontainerWidth
         }
     }
     Rectangle {
@@ -132,7 +146,23 @@ Item {
             id: guideRoot
             anchors.fill: parent
             required property var model
-            property bool activated : rulerRoot.monitorProxy.position === model.frame
+            // Cull guides far outside the viewport (see cullWindow). The extra
+            // margin covers the label extending right of the guide line.
+            visible: Math.max(model.endPos, model.frame) * rulerRoot.timeline.scaleFactor > (rulerRoot.cullWindow - 1) * rulerRoot.rulercontainerWidth - 256
+                     && model.frame * rulerRoot.timeline.scaleFactor < (rulerRoot.cullWindow + 2) * rulerRoot.rulercontainerWidth + 256
+            // Short-circuit: while culled, monitorProxy.position is not even
+            // captured as a binding dependency, so off-screen guides cost
+            // nothing per playback frame instead of re-evaluating every guide.
+            // While culled, scaleFactor is not captured as a dependency
+            // (dynamic capture, same trick as `activated` below and the
+            // clip timeScale gate in Track.qml), so a zoom step costs one
+            // `visible` re-evaluation per off-screen guide instead of the
+            // whole child cascade (rangeSpan x/width, taper, label and
+            // resize-handle visibility, markerBase x). Children must use
+            // gatedScale, never timeline.scaleFactor directly, including
+            // the Qt.binding() restorations after a resize drag.
+            property real gatedScale: visible ? rulerRoot.timeline.scaleFactor : 0
+            property bool activated : visible && rulerRoot.monitorProxy.position === model.frame
             property bool isRangeMarker: model.hasRange
             property real markerDuration: model.duration
             property real markerEndPos: model.endPos
@@ -142,8 +172,8 @@ Item {
             Rectangle {
                 id: rangeSpan
                 visible: guideRoot.isRangeMarker
-                x: Math.round(guideRoot.model.frame * rulerRoot.timeline.scaleFactor)
-                width: Math.max(1, Math.round(guideRoot.markerDuration * rulerRoot.timeline.scaleFactor))
+                x: Math.round(guideRoot.model.frame * guideRoot.gatedScale)
+                width: Math.max(1, Math.round(guideRoot.markerDuration * guideRoot.gatedScale))
                 height: rulerRoot.guideLabelHeight
                 anchors.top: parent.top
                 anchors.topMargin: 0
@@ -157,7 +187,7 @@ Item {
                     anchors.right: parent.right
                     anchors.top: parent.top
                     anchors.bottom: parent.bottom
-                    width: Math.min(parent.width / 8, 20 * rulerRoot.timeline.scaleFactor)
+                    width: Math.min(parent.width / 8, 20 * guideRoot.gatedScale)
                     gradient: Gradient {
                         orientation: Gradient.Horizontal
                         GradientStop { position: 0.0; color: Qt.rgba(guideRoot.model.color.r, guideRoot.model.color.g, guideRoot.model.color.b, 0.3) }
@@ -325,9 +355,9 @@ Item {
                             if (isResizing) {
                                 rulerRoot.timeline.resizeGuide(startPosition, currentNewDuration, true, currentNewStartPosition)
                                 isResizing = false
-                                rangeSpan.x = Qt.binding(function() { return guideRoot.model.frame * rulerRoot.timeline.scaleFactor })
-                                rangeSpan.width = Qt.binding(function() { return Math.max(1, guideRoot.markerDuration * rulerRoot.timeline.scaleFactor) })
-                                markerBase.x = Qt.binding(function() { return guideRoot.model.frame * rulerRoot.timeline.scaleFactor })
+                                rangeSpan.x = Qt.binding(function() { return guideRoot.model.frame * guideRoot.gatedScale })
+                                rangeSpan.width = Qt.binding(function() { return Math.max(1, guideRoot.markerDuration * guideRoot.gatedScale) })
+                                markerBase.x = Qt.binding(function() { return guideRoot.model.frame * guideRoot.gatedScale })
                             }
                             rulerRoot.timeline.pauseGuideSorting(false)
                         }
@@ -335,9 +365,9 @@ Item {
                         onCanceled: {
                             if (isResizing) {
                                 isResizing = false
-                                rangeSpan.x = Qt.binding(function() { return guideRoot.model.frame * rulerRoot.timeline.scaleFactor })
-                                rangeSpan.width = Qt.binding(function() { return Math.max(1, guideRoot.markerDuration * rulerRoot.timeline.scaleFactor) })
-                                markerBase.x = Qt.binding(function() { return guideRoot.model.frame * rulerRoot.timeline.scaleFactor })
+                                rangeSpan.x = Qt.binding(function() { return guideRoot.model.frame * guideRoot.gatedScale })
+                                rangeSpan.width = Qt.binding(function() { return Math.max(1, guideRoot.markerDuration * guideRoot.gatedScale) })
+                                markerBase.x = Qt.binding(function() { return guideRoot.model.frame * guideRoot.gatedScale })
                             }
                         }
                         
@@ -406,14 +436,14 @@ Item {
                             if (isResizing) {
                                 rulerRoot.timeline.resizeGuide(startPosition, rangeSpan.width / rulerRoot.timeline.scaleFactor, false)
                                 isResizing = false
-                                rangeSpan.width = Qt.binding(function() { return Math.max(1, guideRoot.markerDuration * rulerRoot.timeline.scaleFactor) })
+                                rangeSpan.width = Qt.binding(function() { return Math.max(1, guideRoot.markerDuration * guideRoot.gatedScale) })
                             }
                         }
                         
                         onCanceled: {
                             if (isResizing) {
                                 isResizing = false
-                                rangeSpan.width = Qt.binding(function() { return Math.max(1, guideRoot.markerDuration * rulerRoot.timeline.scaleFactor) })
+                                rangeSpan.width = Qt.binding(function() { return Math.max(1, guideRoot.markerDuration * guideRoot.gatedScale) })
                             }
                         }
                         
@@ -433,7 +463,7 @@ Item {
                 id: markerBase
                 width: 1
                 height: rulerRoot.height
-                x: Math.round(guideRoot.model.frame * rulerRoot.timeline.scaleFactor)
+                x: Math.round(guideRoot.model.frame * guideRoot.gatedScale)
                 color: guideRoot.activated ? Qt.lighter(guideRoot.model.color, 1.3) : guideRoot.model.color
                 property int markerId: guideRoot.model.id
                 visible: !guideRoot.isRangeMarker || K.KdenliveSettings.showmarkers
@@ -564,7 +594,7 @@ Item {
         Item {
             required property int index
             property int realPos: (tickRepeater.offset + index) * rulerRoot.tickSpacing / rulerRoot.timeline.scaleFactor
-            x: Math.round(realPos * rulerRoot.timeline.scaleFactor)
+            x: Math.round((tickRepeater.offset + index) * rulerRoot.tickSpacing)
             height: parent.height
             property bool showText: (tickRepeater.offset + index)%rulerRoot.labelMod == 0
             Rectangle {
@@ -576,7 +606,10 @@ Item {
             Label {
                 visible: parent.showText
                 anchors.top: parent.top
-                text: rulerRoot.timeline.timecode(parent.realPos + rulerRoot.timecodeOffset)
+                // Gate the C++ timecode() call on visibility: this binding
+                // re-evaluates for every tick on every scroll frame, and most
+                // ticks show no label.
+                text: parent.showText ? rulerRoot.timeline.timecode(parent.realPos + rulerRoot.timecodeOffset) : ""
                 font: K.UiUtils.smallestReadableFont
                 color: rulerRoot.dimmedColor
             }
@@ -647,9 +680,15 @@ Item {
         model: rulerRoot.effectZones
         Rectangle {
             required property int index
-            x: rulerRoot.effectZones[index].x * rulerRoot.timeline.scaleFactor
+            // Cull + gate like guides/chunks: master effect zones had no
+            // culling at all, so every zone re-evaluated x/width (and kept
+            // a scene-graph node) on every zoom step, on-screen or not.
+            visible: rulerRoot.effectZones[index].y * rulerRoot.timeline.scaleFactor > (rulerRoot.cullWindow - 1) * rulerRoot.rulercontainerWidth
+                     && rulerRoot.effectZones[index].x * rulerRoot.timeline.scaleFactor < (rulerRoot.cullWindow + 2) * rulerRoot.rulercontainerWidth
+            property real gatedScale: visible ? rulerRoot.timeline.scaleFactor : 0
+            x: rulerRoot.effectZones[index].x * gatedScale
             height: rulerRoot.zoneHeight - 1
-            width: (rulerRoot.effectZones[index].y - rulerRoot.effectZones[index].x) * rulerRoot.timeline.scaleFactor
+            width: (rulerRoot.effectZones[index].y - rulerRoot.effectZones[index].x) * gatedScale
             color: "blueviolet"
             anchors.bottom: parent.bottom
             opacity: 0.4

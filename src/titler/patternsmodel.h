@@ -8,6 +8,7 @@
 #pragma once
 
 #include <QAbstractListModel>
+#include <QPixmap>
 #include <QSize>
 
 class QGraphicsItem;
@@ -31,7 +32,13 @@ public:
      * @brief Change size of the image to be displayed in the list
      * @param size tile size
      */
-    virtual void setTileSize(const QSize & size) { m_tileSize = size; }
+    virtual void setTileSize(const QSize & size)
+    {
+        if (m_tileSize != size) {
+            m_tileSize = size;
+            scaledPixmaps.clear();
+        }
+    }
 
     /**
      * @brief Set background for the list tiles. Should be called with TitleWidget::m_frameImage as parameter.
@@ -90,6 +97,11 @@ public Q_SLOTS:
 private:
     QVector<QString> patterns;
     QVector<QPixmap> pixmaps;
+    // Cache of pixmaps scaled to m_tileSize: data() is called on every
+    // delegate paint and smooth-scaling the full-frame pixmap each time
+    // was pure waste. Mutable because data() is const; cleared whenever
+    // the source pixmaps or the tile size change.
+    mutable QVector<QPixmap> scaledPixmaps;
     QGraphicsPixmapItem * bkg{nullptr};
     int modified_counter{0};
 

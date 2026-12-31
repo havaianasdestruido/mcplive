@@ -89,4 +89,36 @@ if(_mcptest_enabled
       LINK_LIBRARIES kdenliveTestSupport kdenliveLib
   )
   set_property(TARGET mcptest PROPERTY CXX_STANDARD 17)
+  # Phase 19 (agentic live mode) substrate contract tests (a12-tests).
+  ecm_add_test(
+      mcp/test_agentic.cpp
+      TEST_NAME test_agentic
+      LINK_LIBRARIES kdenliveTestSupport kdenliveLib
+  )
+  set_property(TARGET test_agentic PROPERTY CXX_STANDARD 17)
+endif()
+
+# Phase 18 editor-script tests (pure Python; see tests/scripts/README.md).
+add_subdirectory(scripts)
+# Fase 14 (a13): AI-model download/deps Python scripts. No network
+# (local HTTP server), no whisper/transformers needed (stubbed).
+find_package(Python3 COMPONENTS Interpreter QUIET)
+if(Python3_Interpreter_FOUND)
+  add_test(NAME model-scripts
+    COMMAND Python3::Interpreter -m unittest discover -s ${CMAKE_CURRENT_SOURCE_DIR}/python -v)
+  set_tests_properties(model-scripts PROPERTIES TIMEOUT 300)
+endif()
+
+# Fase 17 online-media contract test (a14). Registered only once the
+# src/onlineresources/ pure cores (a01-a09, a16) are integrated, so a
+# tree without them still configures. C++17: the cores use std::optional.
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../src/onlineresources/licensepolicy.hpp"
+   AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../src/onlineresources/mediadownload.hpp"
+   AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../src/onlineresources/credits.hpp")
+  ecm_add_test(
+      onlineresourcestest.cpp
+      TEST_NAME onlineresourcestest
+      LINK_LIBRARIES kdenliveTestSupport kdenliveLib
+  )
+  set_property(TARGET onlineresourcestest PROPERTY CXX_STANDARD 17)
 endif()

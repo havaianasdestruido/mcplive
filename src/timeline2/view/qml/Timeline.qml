@@ -234,13 +234,16 @@ Rectangle {
             }
         } else if (wheel.modifiers & Qt.ControlModifier) {
             root.wheelAccumulatedDelta += wheel.angleDelta.y;
-            // Zoom
-            if (root.wheelAccumulatedDelta >= defaultDeltasPerStep) {
+            // Zoom: one step per defaultDeltasPerStep, keeping the remainder.
+            // Resetting to 0 dropped the excess of high-resolution wheels /
+            // trackpads, making zoom feel unresponsive and non-proportional.
+            while (root.wheelAccumulatedDelta >= defaultDeltasPerStep) {
                 root.zoomIn(true);
-                root.wheelAccumulatedDelta = 0;
-            } else if (root.wheelAccumulatedDelta <= -defaultDeltasPerStep) {
+                root.wheelAccumulatedDelta -= defaultDeltasPerStep;
+            }
+            while (root.wheelAccumulatedDelta <= -defaultDeltasPerStep) {
                 root.zoomOut(true);
-                root.wheelAccumulatedDelta = 0;
+                root.wheelAccumulatedDelta += defaultDeltasPerStep;
             }
         } else if (wheel.modifiers & Qt.ShiftModifier) {
             if (K.KdenliveSettings.scrollvertically || rubberSelect.visible) {
@@ -260,11 +263,16 @@ Rectangle {
 
     function horizontalScroll(wheel) {
         var initialX = scrollView.contentX
+        var newX
         if (wheel.angleDelta.y < 0) {
-            scrollView.contentX = Math.max(0, Math.min(scrollView.contentX - wheel.angleDelta.y, root.timeline.fullDuration * root.timeScale - scrollView.width))
+            newX = Math.max(0, Math.min(scrollView.contentX - wheel.angleDelta.y, root.timeline.fullDuration * root.timeScale - scrollView.width))
         } else {
-            scrollView.contentX = Math.max(scrollView.contentX - wheel.angleDelta.y, 0)
+            newX = Math.max(scrollView.contentX - wheel.angleDelta.y, 0)
         }
+        if (newX === initialX) {
+            return
+        }
+        scrollView.contentX = newX
         if (dragProxyArea.pressed && dragProxy.draggedItem > -1) {
             dragProxy.x += scrollView.contentX - initialX
             dragProxyArea.moveItem()
@@ -282,11 +290,18 @@ Rectangle {
 
     function verticalScroll(wheel) {
         var initialY = scrollView.contentY
+        var newY
         if (wheel.angleDelta.y < 0) {
-            scrollView.contentY = Math.max(0, Math.min(scrollView.contentY - wheel.angleDelta.y, trackHeaders.height + subtitleTrackHeader.height - tracksArea.height + horZoomBar.height + ruler.height))
+            newY = Math.max(0, Math.min(scrollView.contentY - wheel.angleDelta.y, trackHeaders.height + subtitleTrackHeader.height - tracksArea.height + horZoomBar.height + ruler.height))
         } else {
-            scrollView.contentY = Math.max(scrollView.contentY - wheel.angleDelta.y, 0)
+            newY = Math.max(scrollView.contentY - wheel.angleDelta.y, 0)
         }
+        if (newY === initialY) {
+            // At the bound: skip the assignment and the expensive moveItem()
+            // re-suggestion below.
+            return
+        }
+        scrollView.contentY = newY
         if (dragProxyArea.pressed && dragProxy.draggedItem > -1) {
             dragProxyArea.moveItem()
         }
@@ -294,13 +309,16 @@ Rectangle {
 
     function continuousScrolling(x, y, upMove = 10) {
         // This provides continuous scrolling at the left/right edges.
+        // Note: Timer.start() on a running timer restarts it, so only start
+        // when stopped -- otherwise mouse-move events at the edge keep
+        // postponing the scroll tick and edge scrolling feels stuck.
         var maxScroll = trackHeaders.height + subtitleTrack.height
         y = Math.min(y, maxScroll)
         y += ruler.height
         if (x > scrollView.contentX + scrollView.width - K.UiUtils.baseSizeMedium * 3) {
             scrollTimer.horizontal = K.UiUtils.baseSizeMedium
             scrollTimer.interval = 80
-            scrollTimer.start()
+            if (!scrollTimer.running) scrollTimer.start()
         } else if (x < 50) {
             scrollView.contentX = 0;
             scrollTimer.horizontal = 0
@@ -308,18 +326,18 @@ Rectangle {
         } else if (x < scrollView.contentX + K.UiUtils.baseSizeMedium * 3) {
             scrollTimer.horizontal = -K.UiUtils.baseSizeMedium
             scrollTimer.interval = 80
-            scrollTimer.start()
+            if (!scrollTimer.running) scrollTimer.start()
         } else {
             if (y > scrollView.contentY + scrollView.height + ruler.height - K.UiUtils.baseSizeMedium) {
                 scrollTimer.vertical = K.UiUtils.baseSizeMedium
                 scrollTimer.horizontal = 0
                 scrollTimer.interval = 200
-                scrollTimer.start()
+                if (!scrollTimer.running) scrollTimer.start()
             } else if (upMove > 6 && scrollView.contentY > 0 && (y - (scrollView.contentY + ruler.height ) < K.UiUtils.baseSizeMedium)) {
                 scrollTimer.vertical = -K.UiUtils.baseSizeMedium
                 scrollTimer.horizontal = 0
                 scrollTimer.interval = 200
-                scrollTimer.start()
+                if (!scrollTimer.running) scrollTimer.start()
             } else {
                 scrollTimer.vertical = 0
                 scrollTimer.horizontal = 0
@@ -458,9 +476,8 @@ function getTrackColor(audio, header) {
             dragProxy.sourceFrame = tentativeClip.modelStart
             dragProxy.isComposition = tentativeClip.isComposition
             dragProxy.verticalOffset = tentativeClip.isComposition ? tentativeClip.displayHeight : 0
-            //console.log('missing item', tentativeClip.clipId, ', COORDS: ', dragProxy.x, 'x', dragProxy.y,'-',dragProxy.width,'x',dragProxy.height, ', TK id: ', tk, ', TKY: ', Logic.getTrackYFromId(tk),' STARTFRAME: ', dragProxy.sourceFrame)
         } else {
-            console.log('item not found')
+            console.warn('item not found')
             if (dragProxy.draggedItem > -1) {
                 root.endDrag()
             }
@@ -564,8 +581,10 @@ function getTrackColor(audio, header) {
     property int wheelAccumulatedDelta: 0
     readonly property int defaultDeltasPerStep: 120
     property bool seekingFinished : proxy ? proxy.seekFinished : true
-    property int scrollMin: scrollView.contentX / root.timeScale
-    property int scrollMax: scrollMin + scrollView.contentItem.width / root.timeScale
+    // Viewport-width-quantized scroll window for culling guide lines (same
+    // scheme as Ruler.cullWindow): changes once per viewport width scrolled,
+    // and [(w-1)*width, (w+2)*width] always covers the visible viewport.
+    readonly property int guideCullWindow: Math.floor(scrollView.contentX / Math.max(1, scrollView.width))
     property double dar: 16/9
     property bool paletteUnchanged: true
     property bool showSubtitles: K.KdenliveSettings.showSubtitles
@@ -662,7 +681,13 @@ function getTrackColor(audio, header) {
     onConsumerPositionChanged: {
         if (!root.blockAutoScroll && root.consumerPosition > -1) {
             if (K.KdenliveSettings.centeredplayhead) {
-                scrollView.contentX = Math.max(0, root.consumerPosition * root.timeScale - (scrollView.width / 2))
+                // Integer contentX (the Flickable is pixelAligned anyway): at
+                // timeScale < 1 this turns a scroll cascade per playback frame
+                // into one every few frames; playhead stays within 0.5px.
+                const centeredX = Math.max(0, Math.round(root.consumerPosition * root.timeScale - (scrollView.width / 2)))
+                if (centeredX !== scrollView.contentX) {
+                    scrollView.contentX = centeredX
+                }
             } else if (root.timeline.autoScroll) {
                 Logic.scrollIfNeeded()
             }
@@ -983,7 +1008,7 @@ function getTrackColor(audio, header) {
                         root.timeline.insertClips(track, frame, binIds, true, true)
                     } else {
                         // TODO
-                        console.log('multiple clips insert/overwrite not supported yet')
+                        console.warn('multiple clips insert/overwrite not supported yet')
                     }
                 }
                 fakeTrack = -1
@@ -1037,7 +1062,7 @@ function getTrackColor(audio, header) {
                             drag.accepted=true
                         } else {
                             drag.accepted=false
-                            console.log('FAILED CLIP INSERT AND GROUP')
+                            console.warn('FAILED CLIP INSERT AND GROUP')
                         }
                     }
                     root.continuousScrolling(drag.x + scrollView.contentX, drag.y + scrollView.contentY, upMove)
@@ -1102,7 +1127,7 @@ function getTrackColor(audio, header) {
                                     fakeTrack = moveData[1]
                                     root.timeline.activeTrack = fakeTrack
                                 } else {
-                                    console.log('FAILED INSERT.......', frame,', ON TRACK: ', targetTrack)
+                                    console.warn('FAILED INSERT.......', frame,', ON TRACK: ', targetTrack)
                                 }
                             }
                             lastCheckedFrame = frame
@@ -1224,7 +1249,6 @@ function getTrackColor(audio, header) {
                             drag.acceptProposedAction()
                         }
                         onDropped: drag => {
-                            console.log("Add effect: ", trackEffectDrop.dropData)
                             if (dropSource == '') {
                                 // drop from effects list
                                 root.controller.addTrackEffect(-1, trackEffectDrop.dropData);
@@ -1783,7 +1807,6 @@ function getTrackColor(audio, header) {
                     const bottomTrackIx = Logic.getTrackIndexFromPos(Math.max(0, rubberY) + selectionHeight)
                     const bottomTrack = tracksRepeater.itemAt(bottomTrackIx) as K.Track
                     // Check if bottom of rubber selection covers the last track compositions
-                    console.log('Got rubber bottom: ', rubberY, ' - height: ', selectionHeight, ', TK y: ', Logic.getTrackYFromId(bottomTrack.trackInternalId), ', SCROLLVIEW: ', scrollView.contentY)
                     const selectBottomCompositions = ((rubberY + selectionHeight) - Logic.getTrackYFromId(bottomTrack.trackInternalId)) > (Logic.getTrackHeightByPos(bottomTrackIx) * 0.6)
                     if (bottomTrackIx >= topTrackIx) {
                         let t = []
@@ -1947,7 +1970,9 @@ function getTrackColor(audio, header) {
                     // It is important that these are not part of the track visual hierarchy;
                     // otherwise, the clips will be obscured by the Track's background.
                     Column {
-                        topPadding: -scrollView.contentY
+                        // y offset, not topPadding: padding changes relayout
+                        // every track background on each scroll frame.
+                        y: -scrollView.contentY
                         Repeater {
                             model: root.maxSubLayer + 1
                             Rectangle {
@@ -1962,8 +1987,7 @@ function getTrackColor(audio, header) {
                         }
                     }
                     Column {
-                        y: subtitleTrack.height
-                        topPadding: -scrollView.contentY
+                        y: subtitleTrack.height - scrollView.contentY
                         Repeater {
                             model: root.multitrack
                             id: trackBaseRepeater
@@ -2106,11 +2130,11 @@ function getTrackColor(audio, header) {
                                             let clickAccepted = true
                                             const currentMouseTrack = Logic.getTrackIdFromPos(parent.y)
                                             if (root.controller.normalEdit() && (tk !== currentMouseTrack || x !== posx)) {
-                                                console.log('incorrect drag, Trying to recover item', parent.y,'xpos',x,'=',posx,'track',tk)
+                                                console.warn('incorrect drag, Trying to recover item', parent.y,'xpos',x,'=',posx,'track',tk)
                                                 // Try to find correct item
                                                 const tentativeClip = root.getItemAtPos(currentMouseTrack, mouseX + parent.x, dragProxy.isComposition)
                                                 if (tentativeClip && tentativeClip.clipId) {
-                                                    console.log('missing item', tentativeClip.clipId)
+                                                    console.warn('missing item', tentativeClip.clipId)
                                                     clickAccepted = true
                                                     dragProxy.draggedItem = tentativeClip.clipId
                                                     dragProxy.x = tentativeClip.x
@@ -2122,7 +2146,7 @@ function getTrackColor(audio, header) {
                                                     dragProxy.isComposition = tentativeClip.isComposition
                                                     dragProxy.verticalOffset = tentativeClip.isComposition ? tentativeClip.displayHeight : 0
                                                 } else {
-                                                    console.log('item not found')
+                                                    console.warn('item not found')
                                                     clickAccepted = false
                                                     mouse.accepted = false
                                                     dragProxy.draggedItem = -1
@@ -2450,7 +2474,7 @@ function getTrackColor(audio, header) {
                         }
                         height: Math.round(K.UiUtils.baseSizeMedium * 0.7)
                         barMinWidth: K.UiUtils.baseSizeMedium
-                        fitsZoom: root.timeline.scaleFactor === root.fitZoom() && root.scrollPos() === 0
+                        fitsZoom: root.timeline.scaleFactor === scrollView.width / (root.timeline.duration * 1.1) && scrollView.contentX === 0
                         zoomFactor: scrollView.visibleArea.widthRatio
                         onProposeZoomFactor: (proposedValue) => {
                             root.timeline.scaleFactor = scrollView.width / Math.round(proposedValue * scrollView.contentWidth / root.timeScale)
@@ -2499,7 +2523,7 @@ function getTrackColor(audio, header) {
                 width: 3
                 opacity: 1
                 height: tracksContainerArea.height
-                x: root.timeline.multicamIn * root.timeScale - scrollView.contentX
+                x: visible ? root.timeline.multicamIn * root.timeScale - scrollView.contentX : 0
                 y: ruler.height
                 Rectangle {
                     // multicam in label
@@ -2607,7 +2631,7 @@ function getTrackColor(audio, header) {
             draggedItemId: dragProxy.draggedItem
             isDragProxyAreaPressed: dragProxyArea.pressed
             isDragProxyAreaDragActive: dragProxyArea.drag.active
-            playheadPos: root.proxy.position
+            monitorProxy: root.proxy
             timelineScrollView: scrollView
             minClipWidthForViews: root.minClipWidthForViews
             mainItemId: root.mainItemId
@@ -2658,11 +2682,15 @@ function getTrackColor(audio, header) {
             id: guideRoot
             z: 20
             required property var model
+            visible: Math.max(model.endPos, model.frame) * root.timeScale > (root.guideCullWindow - 1) * scrollView.width
+                     && model.frame * root.timeScale < (root.guideCullWindow + 2) * scrollView.width
             Rectangle {
                 id: guideBase
                 width: 1
                 height: tracksContainerArea.height
-                x: Math.round(guideRoot.model.frame * root.timeScale);
+                // Gate timeScale on the culling `visible` above: culled
+                // guide lines cost only that one binding per zoom step.
+                x: guideRoot.visible ? Math.round(guideRoot.model.frame * root.timeScale) : 0
                 color: guideRoot.model.color
             }
         }
@@ -2689,7 +2717,7 @@ function getTrackColor(audio, header) {
             controller: root.controller
             isPanning: root.isPanning
             timeScale: root.timeScale
-            consumerPosition: root.consumerPosition
+            monitorProxy: root.proxy
             groupTrimData: root.groupTrimData
             timelineScrollView: scrollView
             snapping: root.snapping
