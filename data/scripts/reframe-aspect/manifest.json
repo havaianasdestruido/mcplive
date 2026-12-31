@@ -1,0 +1,278 @@
+{
+  "ai": false,
+  "category": "framing",
+  "dependencies": [
+    {
+      "name": "ffprobe",
+      "required": false,
+      "why": {
+        "en": "reads source width/height when --source-width/--source-height are not given",
+        "pt-BR": "lê largura/altura da fonte quando --source-width/--source-height não são passados"
+      }
+    }
+  ],
+  "description": {
+    "en": "Reframes to 16:9, 9:16 or 1:1 without AI: crop with manual focus, pad with bars, or blur-pad. Computes the crop rectangle, an effect_edit set_transform transform, and the equivalent ffmpeg filter. Native selector, parameters one at a time, final confirmation.",
+    "pt-BR": "Reenquadra para 16:9, 9:16 ou 1:1 sem IA: crop com foco manual, pad com barras ou blur-pad. Calcula retângulo de corte, transform para effect_edit set_transform e filtro ffmpeg equivalente. Seletor nativo, parâmetros um por vez, confirmação final."
+  },
+  "dry_run": {
+    "default": true,
+    "note": {
+      "en": "Default is plan-only: nothing changes without final confirmation using this exact plan's confirm_token.",
+      "pt-BR": "Padrão é só plano: nada muda sem a confirmação final com o confirm_token deste plano exato."
+    },
+    "output": "plan-json",
+    "supported": true
+  },
+  "entry": "script.py",
+  "examples": [
+    {
+      "command": "python3 script.py --clips-json selecao.json --target-aspect 9:16 --mode crop --focus-x 0.3",
+      "title": {
+        "en": "Vertical crop focused left",
+        "pt-BR": "Vertical cortando com foco à esquerda"
+      }
+    },
+    {
+      "command": "python3 script.py --input video.mp4 --target-aspect 1:1 --mode blur-pad",
+      "title": {
+        "en": "Square with blurred background",
+        "pt-BR": "Quadrado com fundo desfocado"
+      }
+    },
+    {
+      "command": "python3 script.py --self-test",
+      "title": {
+        "en": "Synthetic self-test",
+        "pt-BR": "Teste sintético"
+      }
+    }
+  ],
+  "id": "reframe-aspect",
+  "input": {
+    "description": {
+      "en": "Clips from the native selector (--clips-json with clip_id/width/height) or a media file (--input, size via ffprobe or flags).",
+      "pt-BR": "Clips do seletor nativo (--clips-json com clip_id/width/height) ou um arquivo de mídia (--input, dimensões via ffprobe ou flags)."
+    },
+    "kind": "clips-json-or-media-file"
+  },
+  "mcp_equivalent": {
+    "action": "set_transform",
+    "parameter_mapping": {
+      "target_aspect+mode+focus": "x/y/width/height calculados por clip no plano"
+    },
+    "tool": "effect_edit"
+  },
+  "name": {
+    "en": "Resize / reframe",
+    "pt-BR": "Redimensionar / reframe"
+  },
+  "output": {
+    "description": {
+      "en": "Per clip: crop_rect, output_size, transform (x/y/width/height) and ffmpeg filter. Once confirmed, the runner applies via effect_edit set_transform (crop/pad) as one undo step.",
+      "pt-BR": "Por clip: crop_rect, output_size, transform (x/y/width/height) e filtro ffmpeg. Confirmado, o runner aplica via effect_edit set_transform (crop/pad) num passo de undo."
+    },
+    "fields": [
+      "summary",
+      "items",
+      "warnings",
+      "confirm_token",
+      "mcp_equivalent"
+    ],
+    "kind": "plan-json",
+    "schema_version": 1
+  },
+  "parameters": [
+    {
+      "choices": [
+        "16:9",
+        "9:16",
+        "1:1"
+      ],
+      "cli": "--target-aspect",
+      "default": "9:16",
+      "description": {
+        "en": "Output aspect: 16:9 (YouTube/TV), 9:16 (Reels/Shorts/TikTok) or 1:1 (square feed).",
+        "pt-BR": "Proporção de saída: 16:9 (YouTube/TV), 9:16 (Reels/Shorts/TikTok) ou 1:1 (feed quadrado)."
+      },
+      "label": {
+        "en": "Target aspect",
+        "pt-BR": "Proporção alvo"
+      },
+      "name": "target_aspect",
+      "type": "enum"
+    },
+    {
+      "choices": [
+        "crop",
+        "pad",
+        "blur-pad"
+      ],
+      "cli": "--mode",
+      "default": "crop",
+      "description": {
+        "en": "crop cuts edges to fill (no bars, may cut the subject); pad keeps everything with black bars; blur-pad fills bars with blurred, scaled video.",
+        "pt-BR": "crop corta as bordas para preencher (sem barras, pode cortar sujeito); pad mantém tudo com barras pretas; blur-pad preenche as barras com o próprio vídeo desfocado e ampliado."
+      },
+      "label": {
+        "en": "Mode",
+        "pt-BR": "Modo"
+      },
+      "name": "mode",
+      "type": "enum"
+    },
+    {
+      "cli": "--output-height",
+      "default": 1920,
+      "description": {
+        "en": "Output frame height; width follows the aspect (always even, codec requirement). 1920 for full-HD vertical 9:16, 1080 for 16:9/1:1.",
+        "pt-BR": "Altura do quadro de saída; a largura sai da proporção (sempre par, exigência de codec). 1920 para 9:16 full HD vertical, 1080 para 16:9/1:1."
+      },
+      "label": {
+        "en": "Output height (px)",
+        "pt-BR": "Altura de saída (px)"
+      },
+      "max": 4320,
+      "min": 144,
+      "name": "output_height",
+      "step": 2,
+      "type": "integer",
+      "unit": "px"
+    },
+    {
+      "cli": "--focus-x",
+      "default": 0.5,
+      "description": {
+        "en": "Where the crop anchors horizontally: 0 = left, 0.5 = center, 1 = right. Keeps the subject framed without AI — you point, it crops.",
+        "pt-BR": "Onde o corte crop ancora na horizontal: 0 = esquerda, 0.5 = centro, 1 = direita. Use para manter o sujeito no quadro sem IA — você aponta, o applet corta."
+      },
+      "label": {
+        "en": "Horizontal focus (0-1)",
+        "pt-BR": "Foco horizontal (0-1)"
+      },
+      "max": 1.0,
+      "min": 0.0,
+      "name": "focus_x",
+      "step": 0.05,
+      "type": "number"
+    },
+    {
+      "cli": "--focus-y",
+      "default": 0.5,
+      "description": {
+        "en": "Where the crop anchors vertically: 0 = top (heads), 0.5 = center, 1 = bottom (burned captions).",
+        "pt-BR": "Onde o corte crop ancora na vertical: 0 = topo (cabeças), 0.5 = centro, 1 = base (legendas queimadas)."
+      },
+      "label": {
+        "en": "Vertical focus (0-1)",
+        "pt-BR": "Foco vertical (0-1)"
+      },
+      "max": 1.0,
+      "min": 0.0,
+      "name": "focus_y",
+      "step": 0.05,
+      "type": "number"
+    },
+    {
+      "cli": "--pad-color",
+      "default": "#000000",
+      "description": {
+        "en": "Bar color in pad mode, as #RRGGBB. Ignored in crop/blur-pad.",
+        "pt-BR": "Cor das barras no modo pad, em #RRGGBB. Ignorada em crop/blur-pad."
+      },
+      "label": {
+        "en": "Bar color (pad)",
+        "pt-BR": "Cor das barras (pad)"
+      },
+      "name": "pad_color",
+      "type": "string"
+    }
+  ],
+  "permissions": [
+    "read-media-file"
+  ],
+  "runtime": "python3",
+  "schema_version": 1,
+  "version": "1.0.0",
+  "wizard": {
+    "confirmation": {
+      "required": true,
+      "shows": [
+        "summary",
+        "warnings",
+        "crop_rect",
+        "output_size",
+        "mcp_calls"
+      ],
+      "token": "confirm_token (sha256 do plano, 16 hex)"
+    },
+    "one_parameter_at_a_time": true,
+    "selector": {
+      "kind": "native",
+      "scopes": [
+        "selected-clips",
+        "track",
+        "all-clips",
+        "bin-clip",
+        "file"
+      ]
+    },
+    "steps": [
+      {
+        "kind": "native-selector",
+        "label": {
+          "en": "Pick clip(s)",
+          "pt-BR": "Escolher clip(s)"
+        },
+        "parameter": null,
+        "step": "selector"
+      },
+      {
+        "kind": "parameter",
+        "parameter": "target_aspect",
+        "step": "target_aspect"
+      },
+      {
+        "kind": "parameter",
+        "parameter": "mode",
+        "step": "mode"
+      },
+      {
+        "kind": "parameter",
+        "parameter": "output_height",
+        "step": "output_height"
+      },
+      {
+        "kind": "parameter",
+        "parameter": "focus_x",
+        "step": "focus_x"
+      },
+      {
+        "kind": "parameter",
+        "parameter": "focus_y",
+        "step": "focus_y"
+      },
+      {
+        "kind": "parameter",
+        "parameter": "pad_color",
+        "step": "pad_color"
+      },
+      {
+        "kind": "confirmation",
+        "label": {
+          "en": "Confirm reframe",
+          "pt-BR": "Confirmar reframe"
+        },
+        "parameter": null,
+        "shows": [
+          "summary",
+          "warnings",
+          "crop_rect",
+          "output_size",
+          "mcp_calls"
+        ],
+        "step": "confirmation"
+      }
+    ]
+  }
+}

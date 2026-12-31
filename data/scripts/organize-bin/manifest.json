@@ -1,0 +1,333 @@
+{
+  "schema_version": 1,
+  "id": "organize-bin",
+  "name": "Organizar o bin",
+  "version": "1.0.0",
+  "description": "Plano de organização/renomeação do bin por tipo, data e/ou duração. Dry-run em JSON por padrão; nunca move arquivo sem confirmação explícita (--apply --confirm <plan_id>).",
+  "category": "bin",
+  "entry": "organize_bin.py",
+  "runtime": {
+    "language": "python3",
+    "min_version": "3.9",
+    "dependencies": [],
+    "optional_dependencies": [
+      "ffprobe (só p/ sondar duração ao varrer pasta)"
+    ]
+  },
+  "input": {
+    "modes": [
+      "clips-json",
+      "scan-dir"
+    ],
+    "clips_json": "Lista de clips ou {\"clips\": [...]}. Campos aceitos por clip: id/clip_id, name, path/file/resource, type/kind, duration_seconds/duration (segundos, '1m30s' ou 'HH:MM:SS'), recorded_at/created_at/modified_at (ISO-8601 ou epoch), bin_folder/folder, width, height, fps.",
+    "scan_dir": "Pasta de mídia varrida no disco (só extensões de mídia conhecidas)."
+  },
+  "output": {
+    "kind": "plan-json",
+    "description": "Plano dry-run determinístico: plan_id (sha256 de parâmetros+ações), summary, actions[] (current/proposed name, bin folder e path, reasons), skipped[], warnings[]."
+  },
+  "safety": {
+    "dry_run_default": true,
+    "moves_files_without_confirmation": false,
+    "confirmation": "--apply --plan <plano.json> --confirm <plan_id> (token = hash do conteúdo do plano; plano adulterado é recusado)",
+    "overwrites_existing_files": false,
+    "undo_log": "JSON com origem/destino gravado antes de mover qualquer arquivo",
+    "edits_project_file": false,
+    "virtual_bin_changes": "Devolvidas em JSON no resultado do --apply para o editor/MCP aplicarem com undo transacional."
+  },
+  "parameters": {
+    "group_by": {
+      "type": "array",
+      "description": "Níveis de pasta do bin, na ordem. Valores: type, date, duration. Lista vazia = não agrupar.",
+      "default": [
+        "type",
+        "date"
+      ],
+      "items": {
+        "type": "string",
+        "enum": [
+          "type",
+          "date",
+          "duration"
+        ]
+      },
+      "uniqueItems": true
+    },
+    "root_folder": {
+      "type": "string",
+      "description": "Pasta virtual raiz sob a qual os grupos são criados ('' = raiz do bin).",
+      "default": ""
+    },
+    "keep_current_folder": {
+      "type": "boolean",
+      "description": "Manter a pasta atual de cada clip como prefixo em vez de root_folder.",
+      "default": false
+    },
+    "type_labels": {
+      "type": "object",
+      "description": "Rótulo da pasta de cada tipo (video, audio, image, title, subtitle, sequence, other). Mesclado com os padrões.",
+      "default": {
+        "video": "Vídeo",
+        "audio": "Áudio",
+        "image": "Imagem",
+        "title": "Título",
+        "subtitle": "Legenda",
+        "sequence": "Sequência",
+        "other": "Outros"
+      },
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "date_granularity": {
+      "type": "string",
+      "description": "Granularidade da pasta de data: day (2026-12-29), month (2026-12) ou year (2026).",
+      "default": "month",
+      "enum": [
+        "day",
+        "month",
+        "year"
+      ]
+    },
+    "date_source": {
+      "type": "string",
+      "description": "De onde vem a data: auto (recorded_at, depois created_at, modified_at, mtime do arquivo), recorded, created, modified ou file_mtime.",
+      "default": "auto",
+      "enum": [
+        "auto",
+        "recorded",
+        "created",
+        "modified",
+        "file_mtime"
+      ]
+    },
+    "unknown_date_label": {
+      "type": "string",
+      "description": "Pasta para clips sem data conhecida.",
+      "default": "sem-data"
+    },
+    "duration_thresholds": {
+      "type": "array",
+      "description": "Limites das faixas de duração em segundos, crescentes. Ex.: [10, 60, 300].",
+      "default": [
+        10,
+        60,
+        300
+      ],
+      "items": {
+        "type": "number",
+        "exclusiveMinimum": 0
+      }
+    },
+    "duration_labels": {
+      "type": "array",
+      "description": "Rótulo de cada faixa de duração; precisa ter len(duration_thresholds) + 1 itens.",
+      "default": [
+        "curta (<10s)",
+        "média (10s–1min)",
+        "longa (1–5min)",
+        "muito longa (>5min)"
+      ],
+      "items": {
+        "type": "string"
+      }
+    },
+    "unknown_duration_label": {
+      "type": "string",
+      "description": "Pasta para clips sem duração conhecida.",
+      "default": "sem-duração"
+    },
+    "rename_template": {
+      "type": "string",
+      "description": "Template do novo nome ('' = não renomear). Placeholders: {name} {type} {date} {duration} {index} {ext} {width} {height} {fps}; {index:03d} aceita formato numérico.",
+      "default": ""
+    },
+    "duration_format": {
+      "type": "string",
+      "description": "Formato de {duration}: compact (1m30s), seconds (90s) ou clock (01:30).",
+      "default": "compact",
+      "enum": [
+        "compact",
+        "seconds",
+        "clock"
+      ]
+    },
+    "sort_by": {
+      "type": "string",
+      "description": "Ordenação que define {index}: name, date, duration, type ou path.",
+      "default": "date",
+      "enum": [
+        "name",
+        "date",
+        "duration",
+        "type",
+        "path"
+      ]
+    },
+    "sort_reverse": {
+      "type": "boolean",
+      "description": "Inverter a ordenação de sort_by.",
+      "default": false
+    },
+    "index_start": {
+      "type": "integer",
+      "description": "Primeiro valor de {index}.",
+      "default": 1,
+      "minimum": 0
+    },
+    "index_padding": {
+      "type": "integer",
+      "description": "Zeros à esquerda de {index} sem formato explícito (0 = sem padding).",
+      "default": 3,
+      "minimum": 0,
+      "maximum": 10
+    },
+    "name_case": {
+      "type": "string",
+      "description": "Caixa do nome proposto: keep, lower, upper ou title.",
+      "default": "keep",
+      "enum": [
+        "keep",
+        "lower",
+        "upper",
+        "title"
+      ]
+    },
+    "name_separator": {
+      "type": "string",
+      "description": "Separador que substitui espaços no nome proposto: ' ' (manter), '_' ou '-'.",
+      "default": " ",
+      "enum": [
+        " ",
+        "_",
+        "-"
+      ]
+    },
+    "strip_accents": {
+      "type": "boolean",
+      "description": "Remover acentos do nome proposto.",
+      "default": false
+    },
+    "max_name_length": {
+      "type": "integer",
+      "description": "Tamanho máximo do nome proposto, sem a extensão (0 = sem limite).",
+      "default": 0,
+      "minimum": 0
+    },
+    "include_types": {
+      "type": "array",
+      "description": "Só organizar estes tipos (vazio = todos).",
+      "default": [],
+      "items": {
+        "type": "string",
+        "enum": [
+          "video",
+          "audio",
+          "image",
+          "title",
+          "subtitle",
+          "sequence",
+          "other"
+        ]
+      }
+    },
+    "exclude_types": {
+      "type": "array",
+      "description": "Não organizar estes tipos (tem prioridade sobre include_types).",
+      "default": [],
+      "items": {
+        "type": "string",
+        "enum": [
+          "video",
+          "audio",
+          "image",
+          "title",
+          "subtitle",
+          "sequence",
+          "other"
+        ]
+      }
+    },
+    "include_extensions": {
+      "type": "array",
+      "description": "Só organizar estas extensões, ex.: ['.mp4', '.mov'] (vazio = todas).",
+      "default": [],
+      "items": {
+        "type": "string"
+      }
+    },
+    "exclude_extensions": {
+      "type": "array",
+      "description": "Não organizar estas extensões (tem prioridade sobre include_extensions).",
+      "default": [],
+      "items": {
+        "type": "string"
+      }
+    },
+    "collision_policy": {
+      "type": "string",
+      "description": "Nome repetido na mesma pasta: suffix (nome (2)), skip (pula o clip) ou error (aborta o plano).",
+      "default": "suffix",
+      "enum": [
+        "suffix",
+        "skip",
+        "error"
+      ]
+    },
+    "collision_case_insensitive": {
+      "type": "boolean",
+      "description": "Tratar 'Praia' e 'praia' como o mesmo nome ao detectar colisão.",
+      "default": true
+    },
+    "move_files": {
+      "type": "boolean",
+      "description": "Incluir movimento dos arquivos no disco no plano. Aplicar ainda exige --apply --confirm <plan_id>; sem isso nada é movido.",
+      "default": false
+    },
+    "target_root": {
+      "type": "string",
+      "description": "Raiz de destino dos arquivos movidos ('' = subpastas do agrupamento dentro da pasta atual de cada arquivo).",
+      "default": ""
+    },
+    "scan_recursive": {
+      "type": "boolean",
+      "description": "Ao varrer uma pasta (--scan-dir), descer nas subpastas.",
+      "default": true
+    },
+    "probe_duration": {
+      "type": "boolean",
+      "description": "Ao varrer uma pasta, sondar a duração com ffprobe se ele estiver disponível.",
+      "default": true
+    },
+    "follow_symlinks": {
+      "type": "boolean",
+      "description": "Ao varrer uma pasta, seguir links simbólicos.",
+      "default": false
+    },
+    "include_timestamp": {
+      "type": "boolean",
+      "description": "Incluir generated_at no plano (fora do plan_id; quebra o determinismo do arquivo).",
+      "default": false
+    }
+  },
+  "examples": [
+    {
+      "title": "Agrupar por tipo e mês (padrão), só plano",
+      "command": "python3 organize_bin.py --scan-dir ~/Videos/brutos"
+    },
+    {
+      "title": "Tipo + data + duração, renomeando com índice",
+      "command": "python3 organize_bin.py --input clips.json --group-by type,date,duration --date-granularity month --rename-template '{date}_{type}_{index}_{name}' --output plano.json"
+    },
+    {
+      "title": "Aplicar um plano conferido (só move se move_files=true no plano)",
+      "command": "python3 organize_bin.py --apply --plan plano.json --confirm <plan_id>"
+    }
+  ],
+  "exit_codes": {
+    "0": "ok",
+    "2": "erro de validação/uso",
+    "3": "confirmação ausente/errada (nada movido)",
+    "4": "aplicação recusada ou falhou no meio (ver undo log)"
+  }
+}

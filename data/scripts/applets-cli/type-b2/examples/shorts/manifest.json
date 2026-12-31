@@ -1,0 +1,26 @@
+{
+  "command": "shorts",
+  "input": "examples/media/main.mp4",
+  "width": 1080,
+  "height": 1920,
+  "fps": 25.0,
+  "mode": "crop",
+  "focus_x": 0.5,
+  "count": 2,
+  "shorts": [
+    {
+      "index": 1,
+      "project": "examples/shorts/short-01.kdenlive",
+      "source_start": 0.0,
+      "source_end": 4.0,
+      "duration_seconds": 4.0
+    },
+    {
+      "index": 2,
+      "project": "examples/shorts/short-02.kdenlive",
+      "source_start": 5.0,
+      "source_end": 9.0,
+      "duration_seconds": 4.0
+    }
+  ]
+}

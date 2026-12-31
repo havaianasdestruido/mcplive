@@ -208,7 +208,10 @@ else:
     videoPredictor = build_sam2_video_predictor(model_cfg, sam2_checkpoint, device=device)
 
 while 1:
-    line = sys.stdin.readline().rstrip()
+    raw_line = sys.stdin.readline()
+    if raw_line == "":
+        break  # EOF: parent closed the pipe; exit instead of busy-looping
+    line = raw_line.rstrip()
     if line.startswith("edit="):
         inArgs = parser.parse_args(line[5:].split())
         borders = int(inArgs.border)

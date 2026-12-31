@@ -1,0 +1,210 @@
+{
+  "category": "ai/captions",
+  "description": "Transcreve o áudio de um clipe com Whisper (openai-whisper, faster-whisper ou whisper.cpp, o que estiver instalado) e gera um arquivo .srt mais um plano JSON com os segmentos, para o editor ou o MCP aplicarem como faixa de legenda. Sem backend instalado, não inventa legenda: grava o plano como bloqueado, explica como instalar e sai com código 3.",
+  "entry": "auto_captions.py",
+  "exit_codes": {
+    "0": "ok (ou --check)",
+    "2": "uso inválido / entrada não encontrada",
+    "3": "nenhum backend Whisper utilizável (plano bloqueado gravado, sem SRT inventado)",
+    "4": "backend existe mas falhou (plano de erro gravado)"
+  },
+  "id": "auto-captions",
+  "name": "Legendas automáticas (Whisper)",
+  "name_en": "Auto captions (Whisper)",
+  "optional_dependencies": [
+    {
+      "backend": "openai-whisper",
+      "install": "pip install openai-whisper (ou os requirements em data/scripts/whisper/requirements-whisper.txt)",
+      "kind": "python-module",
+      "module": "whisper"
+    },
+    {
+      "backend": "faster-whisper",
+      "install": "pip install faster-whisper",
+      "kind": "python-module",
+      "module": "faster_whisper"
+    },
+    {
+      "backend": "whisper.cpp",
+      "binary": "whisper-cli",
+      "install": "instalar o whisper.cpp e passar model_path apontando para um ggml-*.bin; ffmpeg é usado para extrair WAV 16 kHz",
+      "kind": "cli"
+    }
+  ],
+  "outputs": [
+    {
+      "description": "Legenda .srt pronta para importar como faixa de legenda.",
+      "name": "srt",
+      "type": "file"
+    },
+    {
+      "description": "JSON plan_version=1: status (ok|blocked|dry_run|error), backend, modelo, idioma detectado, segmentos e avisos.",
+      "name": "plan",
+      "type": "file"
+    }
+  ],
+  "parameters": [
+    {
+      "description": "Arquivo de áudio/vídeo a transcrever.",
+      "name": "input",
+      "required": true,
+      "type": "file"
+    },
+    {
+      "default": "<input>.srt",
+      "description": "Arquivo .srt de saída.",
+      "name": "output",
+      "required": false,
+      "type": "file"
+    },
+    {
+      "default": "<output>.plan.json",
+      "description": "Plano JSON com segmentos normalizados (início/fim/texto/linhas) e status.",
+      "name": "plan",
+      "required": false,
+      "type": "file"
+    },
+    {
+      "default": "base",
+      "description": "Modelo Whisper. Maior = mais preciso e mais lento; o download é feito pelo backend na primeira vez.",
+      "name": "model",
+      "type": "enum",
+      "values": [
+        "tiny",
+        "base",
+        "small",
+        "medium",
+        "large",
+        "large-v3",
+        "turbo"
+      ]
+    },
+    {
+      "default": "",
+      "description": "Arquivo ggml-*.bin; obrigatório apenas para o backend whisper.cpp.",
+      "name": "model_path",
+      "required": false,
+      "type": "file"
+    },
+    {
+      "default": "",
+      "description": "Idioma da fala (ex.: pt, en). Vazio = detectar automaticamente.",
+      "name": "language",
+      "type": "string"
+    },
+    {
+      "default": "transcribe",
+      "description": "Transcrever no idioma original ou traduzir para inglês (limite do Whisper).",
+      "name": "task",
+      "type": "enum",
+      "values": [
+        "transcribe",
+        "translate"
+      ]
+    },
+    {
+      "default": "cpu",
+      "description": "Onde rodar o modelo.",
+      "name": "device",
+      "type": "enum",
+      "values": [
+        "cpu",
+        "cuda",
+        "auto"
+      ]
+    },
+    {
+      "default": "auto",
+      "description": "Forçar um backend; auto usa o primeiro utilizável nessa ordem.",
+      "name": "backend",
+      "type": "enum",
+      "values": [
+        "auto",
+        "openai-whisper",
+        "faster-whisper",
+        "whisper.cpp"
+      ]
+    },
+    {
+      "default": 42,
+      "description": "Máximo de caracteres por linha da legenda.",
+      "max": 120,
+      "min": 10,
+      "name": "max_line_width",
+      "type": "integer"
+    },
+    {
+      "default": 2,
+      "description": "Máximo de linhas por legenda; texto nunca é truncado, o segmento é dividido.",
+      "max": 4,
+      "min": 1,
+      "name": "max_line_count",
+      "type": "integer"
+    },
+    {
+      "default": 0.8,
+      "description": "Duração mínima de cada legenda, em segundos.",
+      "min": 0.1,
+      "name": "min_duration",
+      "type": "number"
+    },
+    {
+      "default": 7.0,
+      "description": "Duração máxima antes de dividir o segmento.",
+      "min": 1.0,
+      "name": "max_duration",
+      "type": "number"
+    },
+    {
+      "default": 0.0,
+      "description": "Deslocamento em segundos aplicado a todos os timestamps (ex.: clipe cortado da timeline).",
+      "name": "offset",
+      "type": "number"
+    },
+    {
+      "default": false,
+      "description": "Pedir timestamps por palavra ao backend; a divisão de segmentos longos fica precisa em vez de proporcional.",
+      "name": "word_timestamps",
+      "type": "boolean"
+    },
+    {
+      "default": "",
+      "description": "Prompt inicial do Whisper (nomes próprios, jargão) para guiar a transcrição.",
+      "name": "initial_prompt",
+      "type": "string"
+    },
+    {
+      "default": "",
+      "description": "Caminho do ffmpeg (só usado pelo backend whisper.cpp); vazio = procurar no PATH.",
+      "name": "ffmpeg",
+      "required": false,
+      "type": "file"
+    },
+    {
+      "default": false,
+      "description": "Sem backend, criar um .srt vazio mesmo assim. O plano marca empty_srt_created=true; nunca contém transcrição inventada.",
+      "name": "allow_empty_srt",
+      "type": "boolean"
+    },
+    {
+      "default": false,
+      "description": "Validar entrada e backend e gravar o plano sem transcrever.",
+      "name": "dry_run",
+      "type": "boolean"
+    },
+    {
+      "default": false,
+      "description": "Só reportar (JSON) quais backends estão disponíveis.",
+      "name": "check",
+      "type": "boolean"
+    }
+  ],
+  "permissions": [
+    "read-media",
+    "write-subtitle",
+    "write-plan"
+  ],
+  "phase": 18,
+  "runtime": "python3",
+  "version": "1.0.0"
+}

@@ -1,0 +1,359 @@
+{
+  "ai": false,
+  "category": "subtitles",
+  "dependencies": [
+    {
+      "name": "ffmpeg",
+      "required": true,
+      "why": {
+        "en": "subtitles filter (libass) that burns captions in",
+        "pt-BR": "filtro subtitles (libass) que queima a legenda"
+      }
+    }
+  ],
+  "description": {
+    "en": "Burns a subtitle file (.srt/.ass/.vtt) into the video pixels with ffmpeg/libass subtitles filter — no AI, captions already exist. Native selector picks video+subtitles, parameters one at a time, final confirmation with the plan token; the original is never overwritten.",
+    "pt-BR": "Queima um arquivo de legenda (.srt/.ass/.vtt) nos pixels do vídeo com o filtro subtitles do ffmpeg/libass — sem IA, a legenda já existe. Seletor nativo escolhe vídeo+legenda, parâmetros um por vez, confirmação final com token do plano; o original nunca é sobrescrito."
+  },
+  "dry_run": {
+    "default": true,
+    "note": {
+      "en": "Default is plan-only: nothing changes without final confirmation using this exact plan's confirm_token.",
+      "pt-BR": "Padrão é só plano: nada muda sem a confirmação final com o confirm_token deste plano exato."
+    },
+    "output": "plan-json",
+    "supported": true
+  },
+  "entry": "script.py",
+  "examples": [
+    {
+      "command": "python3 script.py video.mp4 --subtitles legenda.srt",
+      "title": {
+        "en": "Plan (dry-run) with defaults",
+        "pt-BR": "Plano (dry-run) com padrão"
+      }
+    },
+    {
+      "command": "python3 script.py video.mp4 --subtitles legenda.srt --font-size 32 --box --apply --confirm <token>",
+      "title": {
+        "en": "Readable vertical, applying after confirmation",
+        "pt-BR": "Vertical legível, aplicando após confirmar"
+      }
+    },
+    {
+      "command": "python3 script.py --wizard",
+      "title": {
+        "en": "Wizard steps",
+        "pt-BR": "Passos do wizard"
+      }
+    },
+    {
+      "command": "python3 script.py --self-test",
+      "title": {
+        "en": "Synthetic self-test",
+        "pt-BR": "Teste sintético"
+      }
+    }
+  ],
+  "id": "burn-in-subtitles",
+  "input": {
+    "description": {
+      "en": "Video + .srt/.ass/.vtt subtitles, from the native selector (bin/selected clip + exported track) or the CLI.",
+      "pt-BR": "Vídeo + legenda .srt/.ass/.vtt, do seletor nativo (clip do bin/selecionado + faixa exportada) ou da CLI."
+    },
+    "kind": "media-file+subtitle-file"
+  },
+  "mcp_equivalent": {
+    "note": {
+      "en": "No MCP burn-in tool: the runner executes the ffmpeg_command after confirmation and imports via bin_import.",
+      "pt-BR": "Não há tool MCP de burn-in: o runner executa o ffmpeg_command após a confirmação e importa com bin_import."
+    },
+    "tool": null
+  },
+  "name": {
+    "en": "Burn-in subtitles",
+    "pt-BR": "Legenda burn-in"
+  },
+  "output": {
+    "description": {
+      "en": "Plan with a ready ffmpeg command; applying requires --confirm with the token. Afterwards bin_import brings the result into the project.",
+      "pt-BR": "Plano com comando ffmpeg pronto; aplicar exige --confirm com o token. Depois, bin_import traz o resultado para o projeto."
+    },
+    "fields": [
+      "summary",
+      "subtitle_summary",
+      "ffmpeg_command",
+      "output",
+      "warnings",
+      "confirm_token",
+      "mcp_equivalent"
+    ],
+    "kind": "plan-json",
+    "schema_version": 1
+  },
+  "parameters": [
+    {
+      "cli": "--font-name",
+      "default": "DejaVu Sans",
+      "description": {
+        "en": "Burn-in font by system name (fontconfig). A missing font falls back to a libass substitute — check the plan/preview.",
+        "pt-BR": "Fonte da legenda queimada, pelo nome que o sistema conhece (fontconfig). Fonte ausente cai para uma substituta do libass — confira no plano/preview."
+      },
+      "label": {
+        "en": "Font",
+        "pt-BR": "Fonte"
+      },
+      "name": "font_name",
+      "type": "string"
+    },
+    {
+      "cli": "--font-size",
+      "default": 24.0,
+      "description": {
+        "en": "Size in points at video resolution. 24 suits 1080p; vertical 1080x1920 usually wants 28-36. Bigger reads better on phones, wraps more.",
+        "pt-BR": "Tamanho em pontos na resolução do vídeo. 24 serve para 1080p; para vertical 1080x1920 costuma pedir 28-36. Maior = mais legível no celular, mais chance de quebrar linha."
+      },
+      "label": {
+        "en": "Font size (pt)",
+        "pt-BR": "Tamanho da fonte (pt)"
+      },
+      "max": 120.0,
+      "min": 8.0,
+      "name": "font_size",
+      "step": 1.0,
+      "type": "number",
+      "unit": "pt"
+    },
+    {
+      "cli": "--primary-color",
+      "default": "#FFFFFF",
+      "description": {
+        "en": "Text color as #RRGGBB. White (#FFFFFF) or yellow (#FFFF00) are the burn-in classics.",
+        "pt-BR": "Cor do texto em #RRGGBB. Branco (#FFFFFF) ou amarelo (#FFFF00) são os clássicos de legenda queimada."
+      },
+      "label": {
+        "en": "Text color",
+        "pt-BR": "Cor do texto"
+      },
+      "name": "primary_color",
+      "type": "string"
+    },
+    {
+      "cli": "--outline-color",
+      "default": "#000000",
+      "description": {
+        "en": "Outline (and box, if on) color as #RRGGBB. Black contrasts with any background.",
+        "pt-BR": "Cor do contorno (e da caixa, se ligada) em #RRGGBB. Preto contrasta com qualquer fundo."
+      },
+      "label": {
+        "en": "Outline/box color",
+        "pt-BR": "Cor do contorno/caixa"
+      },
+      "name": "outline_color",
+      "type": "string"
+    },
+    {
+      "cli": "--outline-width",
+      "default": 2.0,
+      "description": {
+        "en": "Outline thickness around glyphs. 0 = none (box only); 2 is the readable default; above 4 looks like meme text.",
+        "pt-BR": "Espessura do contorno em volta das letras. 0 = sem contorno (só com caixa); 2 é o padrão legível; acima de 4 vira letra de meme."
+      },
+      "label": {
+        "en": "Outline width",
+        "pt-BR": "Largura do contorno"
+      },
+      "max": 10.0,
+      "min": 0.0,
+      "name": "outline_width",
+      "step": 0.5,
+      "type": "number"
+    },
+    {
+      "cli": "--bold",
+      "default": false,
+      "description": {
+        "en": "Bold text. Helps thin fonts and vertical video on phones.",
+        "pt-BR": "Texto em negrito. Ajuda em fonte fina e em vídeo vertical visto no celular."
+      },
+      "label": {
+        "en": "Bold",
+        "pt-BR": "Negrito"
+      },
+      "name": "bold",
+      "type": "boolean"
+    },
+    {
+      "cli": "--box",
+      "default": false,
+      "description": {
+        "en": "Opaque box behind the caption (ASS BorderStyle 3) instead of outline only. Maximum readability, heavier look.",
+        "pt-BR": "Caixa opaca atrás da legenda (BorderStyle 3 do ASS) em vez de só contorno. Máxima legibilidade, visual mais pesado."
+      },
+      "label": {
+        "en": "Box behind text",
+        "pt-BR": "Caixa atrás do texto"
+      },
+      "name": "box",
+      "type": "boolean"
+    },
+    {
+      "choices": [
+        "bottom",
+        "top",
+        "center"
+      ],
+      "cli": "--position",
+      "default": "bottom",
+      "description": {
+        "en": "Where captions sit: bottom (default), top (when platform UI covers the bottom) or center.",
+        "pt-BR": "Onde a legenda fica: embaixo (padrão), em cima (quando a interface da plataforma cobre a parte de baixo) ou no centro."
+      },
+      "label": {
+        "en": "Position",
+        "pt-BR": "Posição"
+      },
+      "name": "position",
+      "type": "enum"
+    },
+    {
+      "cli": "--margin-v",
+      "default": 24,
+      "description": {
+        "en": "Distance from the edge (bottom or top) in pixels. Raise it to clear Reels/TikTok UI (title, buttons).",
+        "pt-BR": "Distância da borda (embaixo ou em cima) em pixels. Aumente para fugir da interface do Reels/TikTok (título, botões)."
+      },
+      "label": {
+        "en": "Vertical margin (px)",
+        "pt-BR": "Margem vertical (px)"
+      },
+      "max": 400,
+      "min": 0,
+      "name": "margin_v",
+      "step": 2,
+      "type": "integer",
+      "unit": "px"
+    },
+    {
+      "cli": "--output-suffix",
+      "default": "-legendado",
+      "description": {
+        "en": "Suffix of the file written next to the original (the original is never overwritten). E.g. video.mp4 becomes video-legendado.mp4.",
+        "pt-BR": "Sufixo do arquivo gerado ao lado do original (o original nunca é sobrescrito). Ex.: video.mp4 vira video-legendado.mp4."
+      },
+      "label": {
+        "en": "Output file suffix",
+        "pt-BR": "Sufixo do arquivo de saída"
+      },
+      "name": "output_suffix",
+      "type": "string"
+    }
+  ],
+  "permissions": [
+    "read-media-file",
+    "write-media-file",
+    "run-ffmpeg"
+  ],
+  "runtime": "python3",
+  "schema_version": 1,
+  "version": "1.0.0",
+  "wizard": {
+    "confirmation": {
+      "required": true,
+      "shows": [
+        "summary",
+        "warnings",
+        "ffmpeg_command",
+        "output_path"
+      ],
+      "token": "confirm_token (sha256 do plano, 16 hex)"
+    },
+    "one_parameter_at_a_time": true,
+    "selector": {
+      "kind": "native",
+      "scopes": [
+        "selected-clips",
+        "track",
+        "all-clips",
+        "bin-clip",
+        "file"
+      ]
+    },
+    "steps": [
+      {
+        "kind": "native-selector",
+        "label": {
+          "en": "Pick video and subtitles",
+          "pt-BR": "Escolher vídeo e legenda"
+        },
+        "parameter": null,
+        "step": "selector"
+      },
+      {
+        "kind": "parameter",
+        "parameter": "font_name",
+        "step": "font_name"
+      },
+      {
+        "kind": "parameter",
+        "parameter": "font_size",
+        "step": "font_size"
+      },
+      {
+        "kind": "parameter",
+        "parameter": "primary_color",
+        "step": "primary_color"
+      },
+      {
+        "kind": "parameter",
+        "parameter": "outline_color",
+        "step": "outline_color"
+      },
+      {
+        "kind": "parameter",
+        "parameter": "outline_width",
+        "step": "outline_width"
+      },
+      {
+        "kind": "parameter",
+        "parameter": "bold",
+        "step": "bold"
+      },
+      {
+        "kind": "parameter",
+        "parameter": "box",
+        "step": "box"
+      },
+      {
+        "kind": "parameter",
+        "parameter": "position",
+        "step": "position"
+      },
+      {
+        "kind": "parameter",
+        "parameter": "margin_v",
+        "step": "margin_v"
+      },
+      {
+        "kind": "parameter",
+        "parameter": "output_suffix",
+        "step": "output_suffix"
+      },
+      {
+        "kind": "confirmation",
+        "label": {
+          "en": "Confirm and burn in the subtitles",
+          "pt-BR": "Confirmar e queimar a legenda"
+        },
+        "parameter": null,
+        "shows": [
+          "summary",
+          "warnings",
+          "ffmpeg_command",
+          "output_path"
+        ],
+        "step": "confirmation"
+      }
+    ]
+  }
+}

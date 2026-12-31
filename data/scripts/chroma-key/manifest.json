@@ -1,0 +1,139 @@
+{
+  "ai": false,
+  "category": "effects",
+  "dependencies": [
+    "python3 (stdlib, tkinter para a GUI)",
+    "ffmpeg",
+    "ffprobe"
+  ],
+  "description": {
+    "en": "No-AI applet: native file selector, background color via picker/hex/sample (click or corners), tolerance, edge smoothness and spill; exports alpha WebM VP9 and/or alpha MOV ProRes 4444, or emits an MCP plan (effect_edit frei0r.select0r + frei0r.keyspillm0pup) to apply on the timeline.",
+    "pt-BR": "Applet sem IA: seletor nativo de arquivo, cor do fundo por picker/hex/sample (clique ou cantos), tolerância, suavidade da borda e spill; exporta WebM VP9 com alpha e/ou MOV ProRes 4444 com alpha, ou emite plano MCP (effect_edit frei0r.select0r + frei0r.keyspillm0pup) para aplicar na timeline."
+  },
+  "dry_run": true,
+  "entry": "script.py",
+  "examples": [
+    "python3 script.py --gui",
+    "python3 script.py --input verde.mp4 --sample-corner --format both",
+    "python3 script.py --input clip.mp4 --color 00B140 --tolerance 0.18 --smoothness 0.08 --spill 0.6 --format webm",
+    "python3 script.py --input clip.mp4 --sample 12,12 --mcp-plan clip:<uuid>",
+    "python3 script.py --verify clip-alpha.webm",
+    "python3 script.py --self-test"
+  ],
+  "gui": "python3 script.py --gui",
+  "id": "chroma-key",
+  "input": {
+    "kind": "video-file",
+    "note": "clip com fundo de cor sólida (verde/azul)"
+  },
+  "name": {
+    "en": "Chroma Key (transparent background)",
+    "pt-BR": "Chroma Key (fundo transparente)"
+  },
+  "output": {
+    "formats": [
+      "webm-vp9-alpha",
+      "mov-prores4444-alpha",
+      "mcp-plan-json"
+    ],
+    "kind": "alpha-video-or-mcp-plan"
+  },
+  "parameters": [
+    {
+      "default": null,
+      "description": {
+        "en": "RRGGBB; empty = auto corner sample. In the GUI: native picker, hex field or click on the frame.",
+        "pt-BR": "RRGGBB; vazio = sample automático nos cantos. Na GUI: picker nativo, campo hex ou clique no frame."
+      },
+      "label": {
+        "en": "Background color (hex)",
+        "pt-BR": "Cor do fundo (hex)"
+      },
+      "name": "color",
+      "type": "color"
+    },
+    {
+      "default": 0.15,
+      "description": {
+        "en": "Chromakey similarity: how far from the background color still becomes transparent. 0.10–0.25 typical.",
+        "pt-BR": "Similarity do chromakey: quão longe da cor do fundo ainda vira transparente. 0.10–0.25 típico."
+      },
+      "label": {
+        "en": "Tolerance",
+        "pt-BR": "Tolerância"
+      },
+      "max": 1.0,
+      "min": 0.01,
+      "name": "tolerance",
+      "type": "float"
+    },
+    {
+      "default": 0.05,
+      "description": {
+        "en": "Chromakey blend / select0r Slope: gradual alpha transition at the edge.",
+        "pt-BR": "Blend do chromakey / Slope do select0r: transição gradual do alpha na borda."
+      },
+      "label": {
+        "en": "Edge smoothness",
+        "pt-BR": "Suavidade da borda"
+      },
+      "max": 1.0,
+      "min": 0.0,
+      "name": "smoothness",
+      "type": "float"
+    },
+    {
+      "default": 0.5,
+      "description": {
+        "en": "Strength of screen-color spill removal on the subject (despill/keyspillm0pup). 0 disables. Green/blue screens only.",
+        "pt-BR": "Força da remoção do vazamento da cor da tela no sujeito (despill/keyspillm0pup). 0 desliga. Só tela verde/azul."
+      },
+      "label": {
+        "en": "Spill (despill)",
+        "pt-BR": "Spill (despill)"
+      },
+      "max": 1.0,
+      "min": 0.0,
+      "name": "spill",
+      "type": "float"
+    },
+    {
+      "default": "both",
+      "description": {
+        "en": "webm = VP9 with alpha (small, web/OBS); mov = ProRes 4444 with alpha (editing, large file).",
+        "pt-BR": "webm = VP9 com alpha (leve, web/OBS); mov = ProRes 4444 com alpha (edição, arquivo grande)."
+      },
+      "label": {
+        "en": "Export format",
+        "pt-BR": "Formato de exportação"
+      },
+      "name": "format",
+      "type": "enum",
+      "values": [
+        "webm",
+        "mov",
+        "both"
+      ]
+    },
+    {
+      "default": 28,
+      "description": {
+        "en": "Lower = better quality, larger file. WebM only.",
+        "pt-BR": "Menor = melhor qualidade e arquivo maior. Só afeta o WebM."
+      },
+      "label": {
+        "en": "VP9 quality (CRF)",
+        "pt-BR": "Qualidade VP9 (CRF)"
+      },
+      "max": 63,
+      "min": 0,
+      "name": "crf",
+      "type": "int"
+    }
+  ],
+  "permissions": [
+    "read:media",
+    "write:export"
+  ],
+  "schema_version": 1
+}

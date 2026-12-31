@@ -1,0 +1,342 @@
+<?xml version='1.0' encoding='utf-8'?>
+<mlt LC_NUMERIC="C" producer="main_bin" version="7.42.0">
+ <profile colorspace="709" description="mcplive-b2 320x180 25 fps" display_aspect_den="9" display_aspect_num="16" frame_rate_den="1" frame_rate_num="25" height="180" progressive="1" sample_aspect_den="1" sample_aspect_num="1" width="320" />
+ <producer id="producer0" in="00:00:00.000" out="00:00:08.000">
+  <property name="length">2147483647</property>
+  <property name="eof">continue</property>
+  <property name="resource">black</property>
+  <property name="aspect_ratio">1</property>
+  <property name="mlt_service">color</property>
+  <property name="kdenlive:playlistid">black_track</property>
+  <property name="mlt_image_format">rgba</property>
+  <property name="set.test_audio">0</property>
+ </producer>
+ <chain id="chain0" out="00:00:07.960">
+  <property name="length">200</property>
+  <property name="eof">pause</property>
+  <property name="resource">media/camA.mp4</property>
+  <property name="mlt_service">avformat-novalidate</property>
+  <property name="seekable">1</property>
+  <property name="audio_index">0</property>
+  <property name="video_index">0</property>
+  <property name="astream">0</property>
+  <property name="meta.media.width">320</property>
+  <property name="meta.media.height">180</property>
+  <property name="kdenlive:clipname">Angle 1 - camA</property>
+  <property name="kdenlive:folderid">-1</property>
+  <property name="kdenlive:id">4</property>
+  <property name="kdenlive:control_uuid">{fa4614ec-33f9-5acb-bf55-affa6d54cb1b}</property>
+  <property name="kdenlive:clip_type">0</property>
+  <property name="kdenlive:file_size">18223</property>
+  <property name="kdenlive:file_hash">9f56e34055d5382461ed5c8fa6480da8</property>
+ </chain>
+ <playlist id="playlist0">
+  <property name="kdenlive:audio_track">1</property>
+  <entry producer="chain0" in="00:00:00.000" out="00:00:07.960">
+   <property name="kdenlive:id">4</property>
+  </entry>
+ </playlist>
+ <playlist id="playlist1">
+  <property name="kdenlive:audio_track">1</property>
+ </playlist>
+ <tractor id="tractor0" in="00:00:00.000" out="00:00:07.960">
+  <property name="kdenlive:audio_track">1</property>
+  <property name="kdenlive:trackheight">100</property>
+  <property name="kdenlive:timeline_active">1</property>
+  <property name="kdenlive:collapsed">0</property>
+  <property name="kdenlive:thumbs_format" />
+  <property name="kdenlive:audio_rec" />
+  <track producer="playlist0" hide="video" />
+  <track producer="playlist1" hide="video" />
+ </tractor>
+ <chain id="chain1" out="00:00:07.960">
+  <property name="length">200</property>
+  <property name="eof">pause</property>
+  <property name="resource">media/camA.mp4</property>
+  <property name="mlt_service">avformat-novalidate</property>
+  <property name="seekable">1</property>
+  <property name="audio_index">0</property>
+  <property name="video_index">0</property>
+  <property name="astream">0</property>
+  <property name="meta.media.width">320</property>
+  <property name="meta.media.height">180</property>
+  <property name="kdenlive:clipname">Angle 1 - camA</property>
+  <property name="kdenlive:folderid">-1</property>
+  <property name="kdenlive:id">4</property>
+  <property name="kdenlive:control_uuid">{fa4614ec-33f9-5acb-bf55-affa6d54cb1b}</property>
+  <property name="kdenlive:clip_type">0</property>
+  <property name="kdenlive:file_size">18223</property>
+  <property name="kdenlive:file_hash">9f56e34055d5382461ed5c8fa6480da8</property>
+ </chain>
+ <playlist id="playlist2">
+  <entry producer="chain1" in="00:00:00.000" out="00:00:07.960">
+   <property name="kdenlive:id">4</property>
+  </entry>
+ </playlist>
+ <playlist id="playlist3" />
+ <tractor id="tractor1" in="00:00:00.000" out="00:00:07.960">
+  <property name="kdenlive:trackheight">100</property>
+  <property name="kdenlive:timeline_active">1</property>
+  <property name="kdenlive:collapsed">0</property>
+  <property name="kdenlive:thumbs_format" />
+  <property name="kdenlive:audio_rec" />
+  <track producer="playlist2" hide="audio" />
+  <track producer="playlist3" hide="audio" />
+ </tractor>
+ <chain id="chain2" out="00:00:09.960">
+  <property name="length">250</property>
+  <property name="eof">pause</property>
+  <property name="resource">media/camB.mp4</property>
+  <property name="mlt_service">avformat-novalidate</property>
+  <property name="seekable">1</property>
+  <property name="audio_index">0</property>
+  <property name="video_index">0</property>
+  <property name="astream">0</property>
+  <property name="meta.media.width">320</property>
+  <property name="meta.media.height">180</property>
+  <property name="kdenlive:clipname">Angle 2 - camB</property>
+  <property name="kdenlive:folderid">-1</property>
+  <property name="kdenlive:id">5</property>
+  <property name="kdenlive:control_uuid">{8924ff7f-1886-5241-9a81-86141ba85a5f}</property>
+  <property name="kdenlive:clip_type">0</property>
+  <property name="kdenlive:file_size">21838</property>
+  <property name="kdenlive:file_hash">d36d5a45a10c625e4901ada0caf0ff2a</property>
+ </chain>
+ <playlist id="playlist4">
+  <entry producer="chain2" in="00:00:02.000" out="00:00:09.960">
+   <property name="kdenlive:id">5</property>
+  </entry>
+ </playlist>
+ <playlist id="playlist5" />
+ <tractor id="tractor2" in="00:00:00.000" out="00:00:07.960">
+  <property name="kdenlive:trackheight">100</property>
+  <property name="kdenlive:timeline_active">1</property>
+  <property name="kdenlive:collapsed">0</property>
+  <property name="kdenlive:thumbs_format" />
+  <property name="kdenlive:audio_rec" />
+  <track producer="playlist4" hide="audio" />
+  <track producer="playlist5" hide="audio" />
+ </tractor>
+ <chain id="chain3" out="00:00:07.960">
+  <property name="length">200</property>
+  <property name="eof">pause</property>
+  <property name="resource">media/camA.mp4</property>
+  <property name="mlt_service">avformat-novalidate</property>
+  <property name="seekable">1</property>
+  <property name="audio_index">0</property>
+  <property name="video_index">0</property>
+  <property name="astream">0</property>
+  <property name="meta.media.width">320</property>
+  <property name="meta.media.height">180</property>
+  <property name="kdenlive:clipname">Angle 1 - camA</property>
+  <property name="kdenlive:folderid">-1</property>
+  <property name="kdenlive:id">4</property>
+  <property name="kdenlive:control_uuid">{fa4614ec-33f9-5acb-bf55-affa6d54cb1b}</property>
+  <property name="kdenlive:clip_type">0</property>
+  <property name="kdenlive:file_size">18223</property>
+  <property name="kdenlive:file_hash">9f56e34055d5382461ed5c8fa6480da8</property>
+ </chain>
+ <chain id="chain4" out="00:00:09.960">
+  <property name="length">250</property>
+  <property name="eof">pause</property>
+  <property name="resource">media/camB.mp4</property>
+  <property name="mlt_service">avformat-novalidate</property>
+  <property name="seekable">1</property>
+  <property name="audio_index">0</property>
+  <property name="video_index">0</property>
+  <property name="astream">0</property>
+  <property name="meta.media.width">320</property>
+  <property name="meta.media.height">180</property>
+  <property name="kdenlive:clipname">Angle 2 - camB</property>
+  <property name="kdenlive:folderid">-1</property>
+  <property name="kdenlive:id">5</property>
+  <property name="kdenlive:control_uuid">{8924ff7f-1886-5241-9a81-86141ba85a5f}</property>
+  <property name="kdenlive:clip_type">0</property>
+  <property name="kdenlive:file_size">21838</property>
+  <property name="kdenlive:file_hash">d36d5a45a10c625e4901ada0caf0ff2a</property>
+ </chain>
+ <chain id="chain5" out="00:00:07.960">
+  <property name="length">200</property>
+  <property name="eof">pause</property>
+  <property name="resource">media/camA.mp4</property>
+  <property name="mlt_service">avformat-novalidate</property>
+  <property name="seekable">1</property>
+  <property name="audio_index">0</property>
+  <property name="video_index">0</property>
+  <property name="astream">0</property>
+  <property name="meta.media.width">320</property>
+  <property name="meta.media.height">180</property>
+  <property name="kdenlive:clipname">Angle 1 - camA</property>
+  <property name="kdenlive:folderid">-1</property>
+  <property name="kdenlive:id">4</property>
+  <property name="kdenlive:control_uuid">{fa4614ec-33f9-5acb-bf55-affa6d54cb1b}</property>
+  <property name="kdenlive:clip_type">0</property>
+  <property name="kdenlive:file_size">18223</property>
+  <property name="kdenlive:file_hash">9f56e34055d5382461ed5c8fa6480da8</property>
+ </chain>
+ <playlist id="playlist6">
+  <entry producer="chain3" in="00:00:00.000" out="00:00:02.960">
+   <property name="kdenlive:id">4</property>
+  </entry>
+  <entry producer="chain4" in="00:00:05.000" out="00:00:06.960">
+   <property name="kdenlive:id">5</property>
+  </entry>
+  <entry producer="chain5" in="00:00:05.000" out="00:00:07.960">
+   <property name="kdenlive:id">4</property>
+  </entry>
+ </playlist>
+ <playlist id="playlist7" />
+ <tractor id="tractor3" in="00:00:00.000" out="00:00:07.960">
+  <property name="kdenlive:trackheight">100</property>
+  <property name="kdenlive:timeline_active">1</property>
+  <property name="kdenlive:collapsed">0</property>
+  <property name="kdenlive:thumbs_format" />
+  <property name="kdenlive:audio_rec" />
+  <track producer="playlist6" hide="audio" />
+  <track producer="playlist7" hide="audio" />
+ </tractor>
+ <tractor id="{362d3912-12f0-5e1b-ad7f-c5de2262c2c4}" in="00:00:00.000" out="00:00:07.960">
+  <property name="kdenlive:uuid">{362d3912-12f0-5e1b-ad7f-c5de2262c2c4}</property>
+  <property name="kdenlive:clipname">Multicam</property>
+  <property name="kdenlive:sequenceproperties.hasAudio">1</property>
+  <property name="kdenlive:sequenceproperties.hasVideo">1</property>
+  <property name="kdenlive:sequenceproperties.activeTrack">1</property>
+  <property name="kdenlive:sequenceproperties.tracksCount">4</property>
+  <property name="kdenlive:sequenceproperties.documentuuid">{362d3912-12f0-5e1b-ad7f-c5de2262c2c4}</property>
+  <property name="kdenlive:control_uuid">{362d3912-12f0-5e1b-ad7f-c5de2262c2c4}</property>
+  <property name="kdenlive:duration">00:00:08.000</property>
+  <property name="kdenlive:maxduration">200</property>
+  <property name="kdenlive:producer_type">17</property>
+  <property name="kdenlive:id">3</property>
+  <property name="kdenlive:clip_type">0</property>
+  <property name="kdenlive:file_size">0</property>
+  <property name="kdenlive:folderid">2</property>
+  <property name="kdenlive:sequenceproperties.audioTarget">0</property>
+  <property name="kdenlive:sequenceproperties.tracks">4</property>
+  <property name="kdenlive:sequenceproperties.verticalzoom">1</property>
+  <property name="kdenlive:sequenceproperties.videoTarget">1</property>
+  <property name="kdenlive:sequenceproperties.zonein">0</property>
+  <property name="kdenlive:sequenceproperties.zoneout">199</property>
+  <property name="kdenlive:sequenceproperties.zoom">8</property>
+  <property name="kdenlive:sequenceproperties.groups">[
+]</property>
+  <property name="kdenlive:sequenceproperties.guides">[
+]</property>
+  <track producer="producer0" />
+  <track producer="tractor0" />
+  <track producer="tractor1" />
+  <track producer="tractor2" />
+  <track producer="tractor3" />
+  <transition id="transition0">
+   <property name="a_track">0</property>
+   <property name="b_track">2</property>
+   <property name="compositing">0</property>
+   <property name="distort">0</property>
+   <property name="rotate_center">0</property>
+   <property name="mlt_service">qtblend</property>
+   <property name="kdenlive_id">qtblend</property>
+   <property name="internal_added">237</property>
+   <property name="always_active">1</property>
+  </transition>
+  <transition id="transition1">
+   <property name="a_track">0</property>
+   <property name="b_track">3</property>
+   <property name="compositing">0</property>
+   <property name="distort">0</property>
+   <property name="rotate_center">0</property>
+   <property name="mlt_service">qtblend</property>
+   <property name="kdenlive_id">qtblend</property>
+   <property name="internal_added">237</property>
+   <property name="always_active">1</property>
+  </transition>
+  <transition id="transition2">
+   <property name="a_track">0</property>
+   <property name="b_track">4</property>
+   <property name="compositing">0</property>
+   <property name="distort">0</property>
+   <property name="rotate_center">0</property>
+   <property name="mlt_service">qtblend</property>
+   <property name="kdenlive_id">qtblend</property>
+   <property name="internal_added">237</property>
+   <property name="always_active">1</property>
+  </transition>
+  <transition id="transition3">
+   <property name="a_track">0</property>
+   <property name="b_track">1</property>
+   <property name="duck_threshold">0</property>
+   <property name="duck_attenuation">-12</property>
+   <property name="duck_level">0</property>
+   <property name="duck_fade_in">1500</property>
+   <property name="duck_fade_out">250</property>
+   <property name="prefix" />
+   <property name="mlt_service">mix</property>
+   <property name="kdenlive_id">mix</property>
+   <property name="internal_added">237</property>
+   <property name="always_active">1</property>
+   <property name="accepts_blanks">1</property>
+   <property name="sum">1</property>
+  </transition>
+ </tractor>
+ <chain id="chain6" out="00:00:07.960">
+  <property name="length">200</property>
+  <property name="eof">pause</property>
+  <property name="resource">media/camA.mp4</property>
+  <property name="mlt_service">avformat</property>
+  <property name="seekable">1</property>
+  <property name="audio_index">0</property>
+  <property name="video_index">0</property>
+  <property name="astream">0</property>
+  <property name="meta.media.width">320</property>
+  <property name="meta.media.height">180</property>
+  <property name="kdenlive:clipname">Angle 1 - camA</property>
+  <property name="kdenlive:folderid">-1</property>
+  <property name="kdenlive:id">4</property>
+  <property name="kdenlive:control_uuid">{fa4614ec-33f9-5acb-bf55-affa6d54cb1b}</property>
+  <property name="kdenlive:clip_type">0</property>
+  <property name="kdenlive:file_size">18223</property>
+  <property name="kdenlive:file_hash">9f56e34055d5382461ed5c8fa6480da8</property>
+ </chain>
+ <chain id="chain7" out="00:00:09.960">
+  <property name="length">250</property>
+  <property name="eof">pause</property>
+  <property name="resource">media/camB.mp4</property>
+  <property name="mlt_service">avformat</property>
+  <property name="seekable">1</property>
+  <property name="audio_index">0</property>
+  <property name="video_index">0</property>
+  <property name="astream">0</property>
+  <property name="meta.media.width">320</property>
+  <property name="meta.media.height">180</property>
+  <property name="kdenlive:clipname">Angle 2 - camB</property>
+  <property name="kdenlive:folderid">-1</property>
+  <property name="kdenlive:id">5</property>
+  <property name="kdenlive:control_uuid">{8924ff7f-1886-5241-9a81-86141ba85a5f}</property>
+  <property name="kdenlive:clip_type">0</property>
+  <property name="kdenlive:file_size">21838</property>
+  <property name="kdenlive:file_hash">d36d5a45a10c625e4901ada0caf0ff2a</property>
+ </chain>
+ <playlist id="main_bin">
+  <property name="kdenlive:folder.-1.2">Sequences</property>
+  <property name="kdenlive:sequenceFolder">2</property>
+  <property name="kdenlive:docproperties.audioChannels">2</property>
+  <property name="kdenlive:docproperties.binsort">0</property>
+  <property name="kdenlive:docproperties.documentid">1798587856327</property>
+  <property name="kdenlive:docproperties.enableproxy">0</property>
+  <property name="kdenlive:docproperties.kdenliveversion">27.03.70</property>
+  <property name="kdenlive:docproperties.patchversion">1</property>
+  <property name="kdenlive:docproperties.profile">custom_320x180_25</property>
+  <property name="kdenlive:docproperties.seekOffset">30000</property>
+  <property name="kdenlive:docproperties.storagetype">1</property>
+  <property name="kdenlive:docproperties.uuid">{362d3912-12f0-5e1b-ad7f-c5de2262c2c4}</property>
+  <property name="kdenlive:docproperties.version">1.1</property>
+  <property name="kdenlive:docproperties.activetimeline">{362d3912-12f0-5e1b-ad7f-c5de2262c2c4}</property>
+  <property name="kdenlive:docproperties.mcplive_b2">generated-by-type-b2-applet</property>
+  <entry producer="{362d3912-12f0-5e1b-ad7f-c5de2262c2c4}" in="00:00:00.000" out="00:00:00.000" />
+  <entry producer="chain6" in="00:00:00.000" out="00:00:07.960" />
+  <entry producer="chain7" in="00:00:00.000" out="00:00:09.960" />
+ </playlist>
+ <tractor id="tractor4" in="00:00:00.000" out="00:00:07.960">
+  <property name="kdenlive:projectTractor">1</property>
+  <track producer="{362d3912-12f0-5e1b-ad7f-c5de2262c2c4}" in="00:00:00.000" out="00:00:07.960" />
+ </tractor>
+</mlt>

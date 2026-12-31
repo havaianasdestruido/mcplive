@@ -1,0 +1,283 @@
+{
+  "category": "audio",
+  "dependencies": [
+    {
+      "name": "ffmpeg",
+      "required": true,
+      "why": {
+        "en": "silencedetect filter that finds the silences",
+        "pt-BR": "filtro silencedetect que encontra os sil\u00eancios"
+      }
+    },
+    {
+      "name": "ffprobe",
+      "required": true,
+      "why": {
+        "en": "file duration and audio-stream check",
+        "pt-BR": "dura\u00e7\u00e3o do arquivo e confirma\u00e7\u00e3o de stream de \u00e1udio"
+      }
+    }
+  ],
+  "description": {
+    "en": "Detects silences in a clip with ffmpeg's silencedetect filter and builds the cut plan (dry-run): detection threshold, minimum duration, breathing room kept before/after speech, or hard cut. Applying is the editor runner's job (one named undo step) or the MCP edit_workflow remove_silences tool, with the same parameters.",
+    "pt-BR": "Detecta os sil\u00eancios de um clip com o filtro silencedetect do ffmpeg e monta o plano de cortes (dry-run): limiar de detec\u00e7\u00e3o, dura\u00e7\u00e3o m\u00ednima, respiro mantido antes/depois da fala ou corte seco. Quem aplica \u00e9 o runner do editor (um passo de undo nomeado) ou a tool MCP edit_workflow remove_silences, com os mesmos par\u00e2metros."
+  },
+  "dry_run": {
+    "default": true,
+    "note": {
+      "en": "The script never edits the timeline: it emits the JSON plan (cuts, keep_segments, totals, warnings). Applying is the runner/MCP's job, as one named undo step.",
+      "pt-BR": "O script nunca edita a timeline: emite o plano JSON (cuts, keep_segments, totals, warnings). Aplicar \u00e9 do runner/MCP, num passo de undo nomeado."
+    },
+    "output": "plan-json",
+    "supported": true
+  },
+  "entry": "script.py",
+  "examples": [
+    {
+      "command": "python3 script.py clip.mp4 --dry-run",
+      "title": {
+        "en": "Default: 80ms breathing room",
+        "pt-BR": "Padr\u00e3o: respiro de 80ms"
+      }
+    },
+    {
+      "command": "python3 script.py clip.mp4 --threshold-db -30 --min-silence 0.4 --padding-before 0.15 --padding-after 0.05 --fps 30",
+      "title": {
+        "en": "Noisy room: higher threshold, more room before speech",
+        "pt-BR": "Sala com ru\u00eddo: limiar mais alto, respiro maior antes da fala"
+      }
+    },
+    {
+      "command": "python3 script.py clip.mp4 --hard-cut --min-silence 0.3",
+      "title": {
+        "en": "Hard cut, maximum pace",
+        "pt-BR": "Corte seco, ritmo m\u00e1ximo"
+      }
+    },
+    {
+      "command": "python3 script.py --self-test",
+      "title": {
+        "en": "Synthetic self-test",
+        "pt-BR": "Teste sint\u00e9tico"
+      }
+    }
+  ],
+  "id": "cut-silences",
+  "input": {
+    "description": {
+      "en": "Media file on disk (audio, or video with an audio stream). Coming from the timeline it is the clip's source file, with source_in/source_out marking the trimmed window.",
+      "pt-BR": "Arquivo de m\u00eddia no disco (\u00e1udio, ou v\u00eddeo com stream de \u00e1udio). Vindo da timeline, \u00e9 o arquivo-fonte do clip, com source_in/source_out marcando a janela trimada."
+    },
+    "kind": "media-file"
+  },
+  "mcp_equivalent": {
+    "action": "remove_silences",
+    "parameter_mapping": {
+      "hard_cut": "padding_frames = 0 com silence_ranges = sil\u00eancios inteiros",
+      "min_silence": "min_frames = round(min_silence * fps)",
+      "padding_after": "embutido em silence_ranges (respiro assim\u00e9trico n\u00e3o cabe em padding_frames)",
+      "padding_before": "embutido em silence_ranges (respiro assim\u00e9trico n\u00e3o cabe em padding_frames)",
+      "threshold_db": "noise_db"
+    },
+    "tool": "edit_workflow"
+  },
+  "name": {
+    "en": "Cut silences",
+    "pt-BR": "Cortar sil\u00eancios"
+  },
+  "output": {
+    "description": {
+      "en": "Each segment carries start/end in source seconds and in frames (start_frame/end_frame). mcp_equivalent carries ready edit_workflow remove_silences arguments (silence_ranges already padded, padding_frames=0).",
+      "pt-BR": "Cada trecho traz start/end em segundos do fonte e em frames (start_frame/end_frame). mcp_equivalent traz os argumentos prontos do edit_workflow remove_silences (silence_ranges j\u00e1 com respiro aplicado, padding_frames=0)."
+    },
+    "fields": [
+      "detected_silences",
+      "cuts",
+      "keep_segments",
+      "totals",
+      "warnings",
+      "mcp_equivalent"
+    ],
+    "kind": "plan-json",
+    "schema_version": 1
+  },
+  "parameters": [
+    {
+      "cli": "--threshold-db",
+      "default": -40.0,
+      "description": {
+        "en": "Audio below this level (dB) counts as silence. Higher (e.g. -30) detects more silence, including pauses with room noise; lower (e.g. -55) only catches near-digital silence. Same name/range as edit_workflow's noise_db.",
+        "pt-BR": "Abaixo deste n\u00edvel (dB) o \u00e1udio conta como sil\u00eancio. Mais alto (ex.: -30) detecta mais sil\u00eancio, incluindo pausas com ru\u00eddo de fundo; mais baixo (ex.: -55) s\u00f3 pega sil\u00eancio quase digital. Mesmo nome/faixa do noise_db do edit_workflow."
+      },
+      "label": {
+        "en": "Silence threshold (dB)",
+        "pt-BR": "Limiar de sil\u00eancio (dB)"
+      },
+      "max": 0.0,
+      "min": -90.0,
+      "name": "threshold_db",
+      "step": 1.0,
+      "type": "number",
+      "unit": "dB"
+    },
+    {
+      "cli": "--min-silence",
+      "default": 0.5,
+      "description": {
+        "en": "Shortest silence worth cutting. Short speech-breathing pauses are left alone when shorter than this.",
+        "pt-BR": "Dura\u00e7\u00e3o m\u00ednima para um sil\u00eancio valer corte. Pausas curtas de respira\u00e7\u00e3o da fala ficam fora se forem menores que isto."
+      },
+      "label": {
+        "en": "Minimum silence (s)",
+        "pt-BR": "Sil\u00eancio m\u00ednimo (s)"
+      },
+      "max": 3600.0,
+      "min": 0.01,
+      "name": "min_silence",
+      "step": 0.05,
+      "type": "number",
+      "unit": "s"
+    },
+    {
+      "cli": "--padding-before",
+      "default": 0.08,
+      "description": {
+        "en": "Silence kept at the end of each pause, right before speech resumes. Protects the word attack (initial consonant, breath). 0 = tight against speech.",
+        "pt-BR": "Sil\u00eancio mantido no fim de cada pausa, logo antes da fala voltar. Protege o ataque da palavra (consoante inicial, respira\u00e7\u00e3o). 0 = colado na fala."
+      },
+      "label": {
+        "en": "Breathing room before speech (s)",
+        "pt-BR": "Respiro antes da fala (s)"
+      },
+      "max": 60.0,
+      "min": 0.0,
+      "name": "padding_before",
+      "step": 0.01,
+      "type": "number",
+      "unit": "s"
+    },
+    {
+      "cli": "--padding-after",
+      "default": 0.08,
+      "description": {
+        "en": "Silence kept at the start of each pause, right after speech ends. Protects the word tail and room reverb. 0 = tight against speech.",
+        "pt-BR": "Sil\u00eancio mantido no come\u00e7o de cada pausa, logo depois da fala acabar. Protege a cauda da palavra e o reverb da sala. 0 = colado na fala."
+      },
+      "label": {
+        "en": "Breathing room after speech (s)",
+        "pt-BR": "Respiro depois da fala (s)"
+      },
+      "max": 60.0,
+      "min": 0.0,
+      "name": "padding_after",
+      "step": 0.01,
+      "type": "number",
+      "unit": "s"
+    },
+    {
+      "cli": "--hard-cut",
+      "default": false,
+      "description": {
+        "en": "Zeroes both breathing rooms: the cut goes from the end of one speech segment to the start of the next. Maximum pace; risk of abrupt joins and clipped word attacks/tails. Overrides padding_before/padding_after.",
+        "pt-BR": "Zera os dois respiros: o corte vai do fim de uma fala ao come\u00e7o da pr\u00f3xima. Ritmo m\u00e1ximo; risco de join abrupto e de comer ataque/cauda de palavra. Ganha de padding_before/padding_after."
+      },
+      "label": {
+        "en": "Hard cut (no breathing room)",
+        "pt-BR": "Corte seco (sem respiro)"
+      },
+      "name": "hard_cut",
+      "type": "boolean"
+    },
+    {
+      "cli": "--min-keep",
+      "default": 0.0,
+      "description": {
+        "en": "Sound islands between two cuts shorter than this are absorbed into the cut, so speech is not chopped into micro-segments. 0 disables.",
+        "pt-BR": "Ilhas de som entre dois cortes mais curtas que isto s\u00e3o absorvidas pelo corte, para n\u00e3o picotar a fala em micro-trechos. 0 desliga."
+      },
+      "label": {
+        "en": "Minimum kept segment (s)",
+        "pt-BR": "Trecho mantido m\u00ednimo (s)"
+      },
+      "max": 3600.0,
+      "min": 0.0,
+      "name": "min_keep",
+      "step": 0.05,
+      "type": "number",
+      "unit": "s"
+    },
+    {
+      "cli": "--fps",
+      "default": 25.0,
+      "description": {
+        "en": "Only converts the plan from seconds to integer frames (frames = round(seconds \u00d7 fps), same as edit_workflow). Seconds are the source of truth.",
+        "pt-BR": "S\u00f3 converte o plano de segundos para frames inteiros (frames = round(segundos \u00d7 fps), igual ao edit_workflow). Segundos s\u00e3o a fonte da verdade."
+      },
+      "label": {
+        "en": "Project FPS",
+        "pt-BR": "FPS do projeto"
+      },
+      "max": 240.0,
+      "min": 1.0,
+      "name": "fps",
+      "step": 0.01,
+      "type": "number",
+      "unit": "fps"
+    },
+    {
+      "cli": "--source-in",
+      "default": 0.0,
+      "description": {
+        "en": "For an already-trimmed clip: only silences inside [source_in, source_out] become cuts. Plan times stay in source-file seconds.",
+        "pt-BR": "Para clip j\u00e1 trimado: s\u00f3 sil\u00eancios dentro da janela [source_in, source_out] viram corte. Tempos do plano continuam em segundos do arquivo-fonte."
+      },
+      "label": {
+        "en": "Source window start (s)",
+        "pt-BR": "In\u00edcio da janela no fonte (s)"
+      },
+      "min": 0.0,
+      "name": "source_in",
+      "step": 0.01,
+      "type": "number",
+      "unit": "s"
+    },
+    {
+      "cli": "--source-out",
+      "default": null,
+      "description": {
+        "en": "End of the trimmed window in the source file. Omitted/null = end of file.",
+        "pt-BR": "Fim da janela trimada no arquivo-fonte. Omitido/null = fim do arquivo."
+      },
+      "label": {
+        "en": "Source window end (s)",
+        "pt-BR": "Fim da janela no fonte (s)"
+      },
+      "min": 0.0,
+      "name": "source_out",
+      "step": 0.01,
+      "type": "number",
+      "unit": "s"
+    },
+    {
+      "cli": "--dry-run",
+      "default": true,
+      "description": {
+        "en": "On by default: the script only emits the JSON plan and marks applied=false. Actually applying is the editor runner or edit_workflow, as one named undo step.",
+        "pt-BR": "Padr\u00e3o ligado: o script s\u00f3 emite o plano JSON e marca applied=false. Aplicar de verdade \u00e9 o runner do editor ou o edit_workflow, num passo de undo nomeado."
+      },
+      "label": {
+        "en": "Plan only (dry-run)",
+        "pt-BR": "S\u00f3 plano (dry-run)"
+      },
+      "name": "dry_run",
+      "type": "boolean"
+    }
+  ],
+  "permissions": [
+    "read-media-file",
+    "run-ffmpeg"
+  ],
+  "runtime": "python3",
+  "schema_version": 1,
+  "version": "1.0.0"
+}

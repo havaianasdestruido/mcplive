@@ -1,0 +1,249 @@
+{
+  "ai": false,
+  "category": "audio-video",
+  "dependencies": [],
+  "description": {
+    "en": "Applies audio and/or video fade in/out to many clips at once, without AI. Native selector picks clips, parameters one at a time, final confirmation; short clips are skipped or scaled down with a warning, never break the batch.",
+    "pt-BR": "Aplica fade in/out de áudio e/ou vídeo em vários clips de uma vez, sem IA. Seletor nativo escolhe os clips, parâmetros um por vez, confirmação final; clips curtos são pulados ou têm o fade reduzido com aviso, nunca quebram o lote."
+  },
+  "dry_run": {
+    "default": true,
+    "note": {
+      "en": "Default is plan-only: nothing changes without final confirmation using this exact plan's confirm_token.",
+      "pt-BR": "Padrão é só plano: nada muda sem a confirmação final com o confirm_token deste plano exato."
+    },
+    "output": "plan-json",
+    "supported": true
+  },
+  "entry": "script.py",
+  "examples": [
+    {
+      "command": "python3 script.py --clips-json selecao.json --fade-in-s 0.5 --fade-out-s 0.5",
+      "title": {
+        "en": "Default fade on all selected",
+        "pt-BR": "Fade padrão em todos os selecionados"
+      }
+    },
+    {
+      "command": "python3 script.py --clips-json selecao.json --only-edges --fade-in-s 1 --fade-out-s 2",
+      "title": {
+        "en": "Opening and closing only",
+        "pt-BR": "Só abertura e fechamento"
+      }
+    },
+    {
+      "command": "python3 script.py --self-test",
+      "title": {
+        "en": "Synthetic self-test",
+        "pt-BR": "Teste sintético"
+      }
+    }
+  ],
+  "id": "batch-fades",
+  "input": {
+    "description": {
+      "en": "Clips from the native selector: [{clip_id, duration_frames, start_frame?}] + project fps.",
+      "pt-BR": "Clips do seletor nativo: [{clip_id, duration_frames, start_frame?}] + fps do projeto."
+    },
+    "kind": "clips-json"
+  },
+  "mcp_equivalent": {
+    "parameter_mapping": {
+      "fade_in_s": "fade_in_frames = round(fade_in_s*fps)",
+      "fade_out_s": "fade_out_frames = round(fade_out_s*fps)"
+    },
+    "tools": [
+      "audio_edit",
+      "effect_edit"
+    ]
+  },
+  "name": {
+    "en": "Batch fades",
+    "pt-BR": "Fades em lote"
+  },
+  "output": {
+    "description": {
+      "en": "Per clip: final fade_in_frames/fade_out_frames. mcp_equivalent lists audio_edit set_fade and/or effect_edit add fade_from_black/fade_to_black per clip.",
+      "pt-BR": "Por clip: fade_in_frames/fade_out_frames finais. mcp_equivalent lista audio_edit set_fade e/ou effect_edit add fade_from_black/fade_to_black por clip."
+    },
+    "fields": [
+      "summary",
+      "items",
+      "skipped",
+      "warnings",
+      "confirm_token",
+      "mcp_equivalent"
+    ],
+    "kind": "plan-json",
+    "schema_version": 1
+  },
+  "parameters": [
+    {
+      "cli": "--fade-in-s",
+      "default": 0.5,
+      "description": {
+        "en": "Fade-in length per clip, in seconds. 0 = no fade in (removes existing when applied). Converted to frames with project fps.",
+        "pt-BR": "Duração da entrada suave de cada clip, em segundos. 0 = sem fade in (remove o existente ao aplicar). Convertido para frames com o fps do projeto."
+      },
+      "label": {
+        "en": "Fade in (s)",
+        "pt-BR": "Fade in (s)"
+      },
+      "max": 30.0,
+      "min": 0.0,
+      "name": "fade_in_s",
+      "step": 0.1,
+      "type": "number",
+      "unit": "s"
+    },
+    {
+      "cli": "--fade-out-s",
+      "default": 0.5,
+      "description": {
+        "en": "Fade-out length per clip, in seconds. 0 = no fade out. If in+out exceeds clip duration, the plan scales down proportionally and warns.",
+        "pt-BR": "Duração da saída suave de cada clip, em segundos. 0 = sem fade out. Se in+out passar da duração do clip, o plano reduz proporcionalmente e avisa."
+      },
+      "label": {
+        "en": "Fade out (s)",
+        "pt-BR": "Fade out (s)"
+      },
+      "max": 30.0,
+      "min": 0.0,
+      "name": "fade_out_s",
+      "step": 0.1,
+      "type": "number",
+      "unit": "s"
+    },
+    {
+      "choices": [
+        "audio",
+        "video",
+        "both"
+      ],
+      "cli": "--apply-to",
+      "default": "both",
+      "description": {
+        "en": "audio: audio_edit set_fade. video: fade_from_black/fade_to_black effects. both: both (classic batch for narrated video).",
+        "pt-BR": "audio: audio_edit set_fade. video: efeitos fade_from_black/fade_to_black. both: os dois (o clássico de lote para vídeo narrado)."
+      },
+      "label": {
+        "en": "Apply to",
+        "pt-BR": "Aplicar em"
+      },
+      "name": "apply_to",
+      "type": "enum"
+    },
+    {
+      "cli": "--skip-shorter-than-s",
+      "default": 1.0,
+      "description": {
+        "en": "Clips shorter than this are skipped (fade would eat the whole clip). 0 = apply to all. Skipped clips appear in the plan with the reason.",
+        "pt-BR": "Clips mais curtos que isto são pulados (fade comeria o clip inteiro). 0 = aplica em todos. Pulados aparecem no plano com o motivo."
+      },
+      "label": {
+        "en": "Skip clips shorter than (s)",
+        "pt-BR": "Pular clips menores que (s)"
+      },
+      "max": 60.0,
+      "min": 0.0,
+      "name": "skip_shorter_than_s",
+      "step": 0.5,
+      "type": "number",
+      "unit": "s"
+    },
+    {
+      "cli": "--only-edges",
+      "default": false,
+      "description": {
+        "en": "On: fade in only on the first selected clip (by position) and fade out only on the last — video opening/closing, no fade at every cut. Off: every clip gets in+out.",
+        "pt-BR": "Ligado: fade in só no primeiro clip da seleção (por posição) e fade out só no último — abertura/fechamento do vídeo, sem fade em cada corte. Desligado: todos ganham in+out."
+      },
+      "label": {
+        "en": "First/last clip only",
+        "pt-BR": "Só primeiro/último clip"
+      },
+      "name": "only_edges",
+      "type": "boolean"
+    }
+  ],
+  "permissions": [
+    "edit-timeline"
+  ],
+  "runtime": "python3",
+  "schema_version": 1,
+  "version": "1.0.0",
+  "wizard": {
+    "confirmation": {
+      "required": true,
+      "shows": [
+        "summary",
+        "warnings",
+        "skipped",
+        "mcp_calls"
+      ],
+      "token": "confirm_token (sha256 do plano, 16 hex)"
+    },
+    "one_parameter_at_a_time": true,
+    "selector": {
+      "kind": "native",
+      "scopes": [
+        "selected-clips",
+        "track",
+        "all-clips",
+        "bin-clip",
+        "file"
+      ]
+    },
+    "steps": [
+      {
+        "kind": "native-selector",
+        "label": {
+          "en": "Pick clip(s)",
+          "pt-BR": "Escolher clip(s)"
+        },
+        "parameter": null,
+        "step": "selector"
+      },
+      {
+        "kind": "parameter",
+        "parameter": "fade_in_s",
+        "step": "fade_in_s"
+      },
+      {
+        "kind": "parameter",
+        "parameter": "fade_out_s",
+        "step": "fade_out_s"
+      },
+      {
+        "kind": "parameter",
+        "parameter": "apply_to",
+        "step": "apply_to"
+      },
+      {
+        "kind": "parameter",
+        "parameter": "skip_shorter_than_s",
+        "step": "skip_shorter_than_s"
+      },
+      {
+        "kind": "parameter",
+        "parameter": "only_edges",
+        "step": "only_edges"
+      },
+      {
+        "kind": "confirmation",
+        "label": {
+          "en": "Confirm fades",
+          "pt-BR": "Confirmar fades"
+        },
+        "parameter": null,
+        "shows": [
+          "summary",
+          "warnings",
+          "skipped",
+          "mcp_calls"
+        ],
+        "step": "confirmation"
+      }
+    ]
+  }
+}

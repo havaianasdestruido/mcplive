@@ -1,0 +1,318 @@
+{
+  "category": "audio",
+  "dependencies": [
+    {
+      "name": "ffmpeg",
+      "required": true,
+      "why": {
+        "en": "decodes mono 8 kHz audio for onset detection",
+        "pt-BR": "decodifica o áudio mono 8 kHz para a detecção de onsets"
+      }
+    },
+    {
+      "name": "ffprobe",
+      "required": true,
+      "why": {
+        "en": "file duration and audio-stream check",
+        "pt-BR": "duração do arquivo e confirmação de stream de áudio"
+      }
+    }
+  ],
+  "description": {
+    "en": "Detects the music's beats (energy onsets, same detection as media_analyze beats) and builds the cut-point plan (dry-run): cut every N beats, align via start beat, anticipate the cut, minimum segment. Applying is the editor runner's job (one named undo step) or clip_split via MCP, with the same parameters.",
+    "pt-BR": "Detecta os beats da música (onsets de energia, mesma detecção do media_analyze beats) e monta o plano de pontos de corte (dry-run): cortar a cada N beats, alinhar pelo beat inicial, antecipar o corte, segmento mínimo. Quem aplica é o runner do editor (um passo de undo nomeado) ou clip_split via MCP, com os mesmos parâmetros."
+  },
+  "dry_run": {
+    "default": true,
+    "note": {
+      "en": "The script never edits the timeline: it emits the JSON plan (beats, cut_points, segments, tempo, warnings). Applying is the runner/MCP's job, as one named undo step.",
+      "pt-BR": "O script nunca edita a timeline: emite o plano JSON (beats, cut_points, segments, tempo, warnings). Aplicar é do runner/MCP, num passo de undo nomeado."
+    },
+    "output": "plan-json",
+    "supported": true
+  },
+  "entry": "script.py",
+  "examples": [
+    {
+      "command": "python3 script.py musica.mp3 --dry-run",
+      "title": {
+        "en": "Default: cut on every beat",
+        "pt-BR": "Padrão: corte em todo beat"
+      }
+    },
+    {
+      "command": "python3 script.py clip.mp4 --every-n-beats 4 --fps 30",
+      "title": {
+        "en": "One cut per 4/4 bar at 30 fps",
+        "pt-BR": "Um corte por compasso 4/4 a 30 fps"
+      }
+    },
+    {
+      "command": "python3 script.py clip.mp4 --sensitivity 1.5 --cut-offset -0.04",
+      "title": {
+        "en": "Soft music: more beats, anticipated cut",
+        "pt-BR": "Música suave: mais beats, corte antecipado"
+      }
+    },
+    {
+      "command": "python3 script.py --self-test",
+      "title": {
+        "en": "Synthetic self-test",
+        "pt-BR": "Teste sintético"
+      }
+    }
+  ],
+  "id": "cut-on-beat",
+  "input": {
+    "description": {
+      "en": "Media file on disk (audio, or video with an audio stream). Coming from the timeline it is the clip's source file, with source_in/source_out marking the trimmed window.",
+      "pt-BR": "Arquivo de mídia no disco (áudio, ou vídeo com stream de áudio). Vindo da timeline, é o arquivo-fonte do clip, com source_in/source_out marcando a janela trimada."
+    },
+    "kind": "media-file"
+  },
+  "mcp_equivalent": {
+    "parameter_mapping": {
+      "every_n_beats/start_beat/min_segment/cut_offset/max_cuts": "seleção sobre os beats; sem equivalente direto — vai embutida em split_frames",
+      "fps": "frames = round(segundos * fps)",
+      "min_beat_gap": "gap interno do media_analyze (0.15s); aqui configurável",
+      "min_level": "piso interno do media_analyze (0.02); aqui configurável",
+      "sensitivity": "media_analyze sensitivity (mesmo nome/faixa/default)"
+    },
+    "tool": "media_analyze + clip_split"
+  },
+  "name": {
+    "en": "Cut on beat",
+    "pt-BR": "Cortar no beat"
+  },
+  "output": {
+    "description": {
+      "en": "beats and cut_points carry seconds and frame; each cut_point keeps the beat_index/beat_seconds/strength that produced it. mcp_equivalent carries the detection (media_analyze beats) and ready split_frames for clip_split.",
+      "pt-BR": "beats e cut_points trazem seconds e frame; cada cut_point guarda beat_index/beat_seconds/strength do beat que o gerou. mcp_equivalent traz a detecção (media_analyze beats) e os split_frames prontos para clip_split."
+    },
+    "fields": [
+      "tempo",
+      "beats",
+      "cut_points",
+      "segments",
+      "totals",
+      "warnings",
+      "mcp_equivalent"
+    ],
+    "kind": "plan-json",
+    "schema_version": 1
+  },
+  "parameters": [
+    {
+      "cli": "--sensitivity",
+      "default": 2.0,
+      "description": {
+        "en": "A beat is a 10 ms window whose RMS jumps by at least this factor over the previous window. Lower (e.g. 1.4) finds more beats, including weak ones and speech false positives; higher (e.g. 3) only catches strong hits. Same name/range/default as media_analyze beats.",
+        "pt-BR": "Um beat é uma janela de 10 ms cujo RMS salta pelo menos este fator sobre a janela anterior. Menor (ex.: 1.4) acha mais beats, incluindo fracos e falsos positivos em fala; maior (ex.: 3) só pega batidas fortes. Mesmo nome/faixa/default do media_analyze beats."
+      },
+      "label": {
+        "en": "Sensitivity (energy jump)",
+        "pt-BR": "Sensibilidade (salto de energia)"
+      },
+      "max": 10.0,
+      "min": 1.1,
+      "name": "sensitivity",
+      "step": 0.1,
+      "type": "number",
+      "unit": "x"
+    },
+    {
+      "cli": "--min-level",
+      "default": 0.02,
+      "description": {
+        "en": "Absolute normalized-RMS floor for an onset to count (0.02 ≈ -34 dBFS). Lower it for quiet/soft-mastered music; raise it to ignore background noise. Same default as media_analyze beats.",
+        "pt-BR": "Piso absoluto de RMS normalizado para o onset contar (0.02 ≈ -34 dBFS). Baixe para música quieta/master suave; suba para ignorar ruído de fundo. Mesmo default do media_analyze beats."
+      },
+      "label": {
+        "en": "Minimum beat level (RMS)",
+        "pt-BR": "Nível mínimo do beat (RMS)"
+      },
+      "max": 0.5,
+      "min": 0.001,
+      "name": "min_level",
+      "step": 0.005,
+      "type": "number",
+      "unit": "RMS"
+    },
+    {
+      "cli": "--min-beat-gap",
+      "default": 0.15,
+      "description": {
+        "en": "Two beats cannot be closer than this; keeps one long hit from becoming several onsets. 0.15 s allows up to ~400 BPM subdivisions; raise it (e.g. 0.3) to keep only main hits.",
+        "pt-BR": "Dois beats não podem estar mais perto que isto; evita uma batida longa virar vários onsets. 0.15 s permite até ~400 BPM de subdivisão; suba (ex.: 0.3) para ficar só nas batidas principais."
+      },
+      "label": {
+        "en": "Minimum gap between beats (s)",
+        "pt-BR": "Gap mínimo entre beats (s)"
+      },
+      "max": 5.0,
+      "min": 0.03,
+      "name": "min_beat_gap",
+      "step": 0.01,
+      "type": "number",
+      "unit": "s"
+    },
+    {
+      "cli": "--every-n-beats",
+      "default": 1,
+      "description": {
+        "en": "1 = cut on every beat; 2 = half-time; 4 = one cut per 4/4 bar (if detection caught the quarter notes). The main pacing control.",
+        "pt-BR": "1 = corte em todo beat; 2 = meio-tempo; 4 = um corte por compasso 4/4 (se a detecção pegou as semínimas). É o controle principal de ritmo da montagem."
+      },
+      "label": {
+        "en": "Cut every N beats",
+        "pt-BR": "Cortar a cada N beats"
+      },
+      "max": 64,
+      "min": 1,
+      "name": "every_n_beats",
+      "step": 1,
+      "type": "integer"
+    },
+    {
+      "cli": "--start-beat",
+      "default": 0,
+      "description": {
+        "en": "Index (0-based, inside the window) of the beat where the every_n_beats count starts. Use it to land cuts on the downbeat when detection starts on a pickup/subdivision.",
+        "pt-BR": "Índice (0-based, dentro da janela) do beat onde a contagem do every_n_beats começa. Use para alinhar o corte no tempo forte quando a detecção começa numa anacruse/subdivisão."
+      },
+      "label": {
+        "en": "First beat that becomes a cut",
+        "pt-BR": "Primeiro beat que vira corte"
+      },
+      "min": 0,
+      "name": "start_beat",
+      "step": 1,
+      "type": "integer"
+    },
+    {
+      "cli": "--min-segment",
+      "default": 0.2,
+      "description": {
+        "en": "Cuts that would create a shorter segment than this (including first and last) are dropped, with a warning in the plan. Guards against micro-segments when detection over-fires.",
+        "pt-BR": "Cortes que criariam segmento menor que isto (incluindo o primeiro e o último) são descartados, com aviso no plano. Protege contra micro-segmentos quando a detecção exagera."
+      },
+      "label": {
+        "en": "Minimum segment between cuts (s)",
+        "pt-BR": "Segmento mínimo entre cortes (s)"
+      },
+      "max": 3600.0,
+      "min": 0.0,
+      "name": "min_segment",
+      "step": 0.05,
+      "type": "number",
+      "unit": "s"
+    },
+    {
+      "cli": "--cut-offset",
+      "default": 0.0,
+      "description": {
+        "en": "Negative anticipates the cut (typical -0.03 to -0.06: picture changes a hair before the hit and feels more on-beat); positive delays it. The detected beat stays recorded in beat_seconds.",
+        "pt-BR": "Negativo antecipa o corte (típico -0.03 a -0.06: a imagem troca um tiquinho antes da batida e parece mais no tempo); positivo atrasa. O beat detectado fica registrado em beat_seconds."
+      },
+      "label": {
+        "en": "Cut offset vs. beat (s)",
+        "pt-BR": "Deslocamento do corte vs. beat (s)"
+      },
+      "max": 1.0,
+      "min": -1.0,
+      "name": "cut_offset",
+      "step": 0.01,
+      "type": "number",
+      "unit": "s"
+    },
+    {
+      "cli": "--max-cuts",
+      "default": 0,
+      "description": {
+        "en": "Cap on cut points in the plan; 0 = no cap. Useful to limit a long song to the first N cuts.",
+        "pt-BR": "Teto de pontos de corte no plano; 0 = sem teto. Útil para limitar uma música longa aos primeiros N cortes."
+      },
+      "label": {
+        "en": "Maximum cuts",
+        "pt-BR": "Máximo de cortes"
+      },
+      "min": 0,
+      "name": "max_cuts",
+      "step": 1,
+      "type": "integer"
+    },
+    {
+      "cli": "--fps",
+      "default": 25.0,
+      "description": {
+        "en": "Only converts the plan from seconds to integer frames (frames = round(seconds × fps), same as MCP). Seconds are the source of truth.",
+        "pt-BR": "Só converte o plano de segundos para frames inteiros (frames = round(segundos × fps), igual ao MCP). Segundos são a fonte da verdade."
+      },
+      "label": {
+        "en": "Project FPS",
+        "pt-BR": "FPS do projeto"
+      },
+      "max": 240.0,
+      "min": 1.0,
+      "name": "fps",
+      "step": 0.01,
+      "type": "number",
+      "unit": "fps"
+    },
+    {
+      "cli": "--source-in",
+      "default": 0.0,
+      "description": {
+        "en": "For an already-trimmed clip: only beats whose cut lands inside [source_in, source_out] become cuts. Plan times stay in source-file seconds; start_beat counts inside the window.",
+        "pt-BR": "Para clip já trimado: só beats com corte dentro de [source_in, source_out] viram corte. Tempos do plano continuam em segundos do arquivo-fonte; start_beat conta dentro da janela."
+      },
+      "label": {
+        "en": "Source window start (s)",
+        "pt-BR": "Início da janela no fonte (s)"
+      },
+      "min": 0.0,
+      "name": "source_in",
+      "step": 0.01,
+      "type": "number",
+      "unit": "s"
+    },
+    {
+      "cli": "--source-out",
+      "default": null,
+      "description": {
+        "en": "End of the trimmed window in the source file. Omitted/null = end of file.",
+        "pt-BR": "Fim da janela trimada no arquivo-fonte. Omitido/null = fim do arquivo."
+      },
+      "label": {
+        "en": "Source window end (s)",
+        "pt-BR": "Fim da janela no fonte (s)"
+      },
+      "min": 0.0,
+      "name": "source_out",
+      "step": 0.01,
+      "type": "number",
+      "unit": "s"
+    },
+    {
+      "cli": "--dry-run",
+      "default": true,
+      "description": {
+        "en": "On by default: the script only emits the JSON plan and marks applied=false. Actually applying is the editor runner or clip_split via MCP, as one named undo step.",
+        "pt-BR": "Padrão ligado: o script só emite o plano JSON e marca applied=false. Aplicar de verdade é o runner do editor ou clip_split via MCP, num passo de undo nomeado."
+      },
+      "label": {
+        "en": "Plan only (dry-run)",
+        "pt-BR": "Só plano (dry-run)"
+      },
+      "name": "dry_run",
+      "type": "boolean"
+    }
+  ],
+  "permissions": [
+    "read-media-file",
+    "run-ffmpeg"
+  ],
+  "runtime": "python3",
+  "schema_version": 1,
+  "version": "1.0.0"
+}
