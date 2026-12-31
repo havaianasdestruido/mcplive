@@ -47,7 +47,9 @@ void ShuttleThread::run()
 {
     media_ctrl mc;
     media_ctrl_open_dev(&mc, m_device.toUtf8().data());
-    if (mc.fd < 0) {
+    if (mc.fd < 0 || mc.fd >= FD_SETSIZE) {
+        // FD_SET on an fd >= FD_SETSIZE overflows the fd_set on the stack.
+        media_ctrl_close(&mc);
         return;
     }
     fd_set readset;
@@ -147,6 +149,9 @@ void JogShuttle::stopDevice()
         // if still running - do it in the hardcore way
         if (m_shuttleProcess.isRunning()) {
             m_shuttleProcess.terminate();
+            // The thread posts events to this object: it must be joined
+            // before JogShuttle (and the QThread member) is destroyed.
+            m_shuttleProcess.wait();
             qCWarning(KDENLIVE_LOG) << "Needed to force jogshuttle process termination";
         }
     }
@@ -215,6 +220,7 @@ int JogShuttle::keysCount(const QString &devPath)
     if (mc.fd > 0 && (mc.device != nullptr)) {
         keysCount = media_ctrl_get_keys_count(&mc);
     }
+    media_ctrl_close(&mc);
 
     return keysCount;
 }

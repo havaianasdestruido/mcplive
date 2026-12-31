@@ -13,6 +13,8 @@
 #include <QStringList>
 #include <QUuid>
 
+#include <algorithm>
+#include <cmath>
 #include <vector>
 
 namespace
@@ -129,6 +131,16 @@ QString statusName(Status status)
 
 QString registerTask(TaskRecord record)
 {
+    // A worker's 0/0 must not poison the task JSON (same rule as jobs.cpp).
+    if (!std::isfinite(record.progress)) {
+        record.progress = 0;
+    }
+    if (!std::isfinite(record.total) || record.total < 0) {
+        record.total = 0;
+    }
+    record.progress = std::max(0.0, record.total > 0 ? std::min(record.progress, record.total) : record.progress);
+    record.ttlMs = std::clamp(record.ttlMs, 1000, 86400000);
+    record.pollIntervalMs = std::clamp(record.pollIntervalMs, 100, 60000);
     if (record.taskId.isEmpty()) {
         record.taskId = QString(QLatin1String("task:") + QUuid::createUuid().toString(QUuid::WithoutBraces));
     }
@@ -167,14 +179,17 @@ QString registerTask(TaskRecord record)
 
 void updateProgress(const QString &taskId, double progress, double total, const QString &message)
 {
+    if (!std::isfinite(progress) || !std::isfinite(total)) {
+        return;
+    }
     const auto it = registry().find(taskId);
     if (it == registry().end() || isTerminal(it->record.status)) {
         return;
     }
-    it->record.progress = progress;
     if (total > 0) {
         it->record.total = total;
     }
+    it->record.progress = std::max(0.0, it->record.total > 0 ? std::min(progress, it->record.total) : progress);
     if (!message.isEmpty()) {
         it->record.statusMessage = message;
     }
@@ -185,8 +200,8 @@ void updateProgress(const QString &taskId, double progress, double total, const 
 void setStatus(const QString &taskId, Status status, const QString &message)
 {
     const auto it = registry().find(taskId);
-    if (it == registry().end()) {
-        return;
+    if (it == registry().end() || isTerminal(it->record.status)) {
+        return; // terminal is final: a late worker must not resurrect a cancelled task
     }
     it->record.status = status;
     if (!message.isEmpty()) {
@@ -199,7 +214,7 @@ void setStatus(const QString &taskId, Status status, const QString &message)
 void complete(const QString &taskId, const QJsonObject &result, const QString &message)
 {
     const auto it = registry().find(taskId);
-    if (it == registry().end()) {
+    if (it == registry().end() || isTerminal(it->record.status)) {
         return;
     }
     it->record.status = Status::Completed;
@@ -217,7 +232,7 @@ void complete(const QString &taskId, const QJsonObject &result, const QString &m
 void fail(const QString &taskId, const QString &error)
 {
     const auto it = registry().find(taskId);
-    if (it == registry().end()) {
+    if (it == registry().end() || isTerminal(it->record.status)) {
         return;
     }
     it->record.status = Status::Failed;
@@ -233,13 +248,19 @@ bool cancel(const QString &taskId)
     if (it == registry().end() || isTerminal(it->record.status)) {
         return false;
     }
-    if (it->record.cancelHook) {
-        it->record.cancelHook();
-    }
+    // Mark cancelled BEFORE the hook and copy the hook out: the hook may
+    // re-enter (complete/cancel/register/reset), which would invalidate
+    // `it` and let a late completion overwrite the cancellation.
+    auto hook = std::move(it->record.cancelHook);
+    it->record.cancelHook = nullptr;
     it->record.status = Status::Cancelled;
     it->record.statusMessage = QStringLiteral("Cancelled by client (tasks/cancel).");
     touch(*it);
-    emitProgress(*it);
+    Entry snapshot = *it;
+    if (hook) {
+        hook();
+    }
+    emitProgress(snapshot);
     return true;
 }
 
@@ -281,7 +302,8 @@ void setProgressSink(SendFunction send)
 void bindProgressToken(const QString &taskId, const QJsonValue &progressToken)
 {
     const auto it = registry().find(taskId);
-    if (it != registry().end() && (progressToken.isString() || progressToken.isDouble())) {
+    if (it != registry().end()
+        && ((progressToken.isString() && progressToken.toString().size() <= 256) || progressToken.isDouble())) {
         it->progressToken = progressToken;
     }
 }
@@ -290,8 +312,8 @@ QJsonObject progressNotification(const QJsonValue &progressToken, double progres
 {
     QJsonObject params;
     params.insert(QStringLiteral("progressToken"), progressToken);
-    params.insert(QStringLiteral("progress"), progress);
-    if (total > 0) {
+    params.insert(QStringLiteral("progress"), std::isfinite(progress) ? std::max(0.0, progress) : 0.0);
+    if (std::isfinite(total) && total > 0) {
         params.insert(QStringLiteral("total"), total);
     }
     if (!message.isEmpty()) {
@@ -332,15 +354,37 @@ std::optional<QJsonObject> handleMessage(const QJsonObject &message, bool modern
     const QJsonObject params = message.value(QStringLiteral("params")).toObject();
 
     if (method == QStringLiteral("tasks/list")) {
+        // Bounded page (default 50, max 256) + decimal cursor, so a
+        // session full of working tasks cannot return an unbounded payload.
+        const QJsonObject listParams = message.value(QStringLiteral("params")).toObject();
+        int limit = listParams.value(QStringLiteral("limit")).toInt(50);
+        limit = std::clamp(limit, 1, 256);
+        bool cursorOk = true;
+        const int offset = listParams.value(QStringLiteral("cursor")).toString().toInt(&cursorOk);
+        if (!listParams.value(QStringLiteral("cursor")).toString().isEmpty() && (!cursorOk || offset < 0)) {
+            return Protocol::makeErrorResponse(id, Protocol::ErrorInvalidParams,
+                                               QStringLiteral("Invalid params: tasks/list cursor must be the nextCursor value from a previous tasks/list response."));
+        }
         QJsonArray tasks;
+        int seen = 0;
+        int total = 0;
         for (const QString &taskId : insertionOrder()) {
             const auto it = registry().constFind(taskId);
-            if (it != registry().constEnd()) {
-                tasks.append(entryJson(*it));
+            if (it == registry().constEnd()) {
+                continue;
             }
+            ++total;
+            if (seen++ < offset || int(tasks.size()) >= limit) {
+                continue;
+            }
+            tasks.append(entryJson(*it));
         }
         QJsonObject result;
         result.insert(QStringLiteral("tasks"), tasks);
+        result.insert(QStringLiteral("total"), total);
+        if (offset + int(tasks.size()) < total) {
+            result.insert(QStringLiteral("nextCursor"), QString::number(offset + int(tasks.size())));
+        }
         return Protocol::makeResultResponse(id, result, true);
     }
 
@@ -403,9 +447,32 @@ std::optional<QJsonObject> handleMessage(const QJsonObject &message, bool modern
     }
 
     // tasks/update: client -> server input for an input_required task.
+    // Input for a task that is not waiting for it is refused, not
+    // stored: otherwise any client could pre-answer (or flood) a task
+    // it does not own, and the hook would fire out of state.
+    if (it->record.status != Status::InputRequired) {
+        QJsonObject result;
+        result.insert(QStringLiteral("task"), entryJson(*it));
+        result.insert(QStringLiteral("accepted"), false);
+        result.insert(QStringLiteral("note"),
+                      QStringLiteral("Task is not input_required; input was not stored or delivered."));
+        return Protocol::makeResultResponse(id, result, true);
+    }
     it->lastInput = params;
-    if (it->record.inputHook) {
-        it->record.inputHook(params);
+    // Copy hook out: it may re-enter and invalidate `it` (mcp a04).
+    const auto inputHook = it->record.inputHook;
+    if (inputHook) {
+        inputHook(params);
+        const auto refreshed = registry().find(taskId);
+        if (refreshed == registry().end()) {
+            return Protocol::makeErrorResponse(id, Protocol::ErrorInvalidParams,
+                                               QStringLiteral("Unknown task: %1 (removed while handling tasks/update).").arg(taskId));
+        }
+        QJsonObject result;
+        result.insert(QStringLiteral("task"), entryJson(*refreshed));
+        result.insert(QStringLiteral("accepted"), true);
+        touch(*refreshed);
+        return Protocol::makeResultResponse(id, result, true);
     }
     if (it->record.status == Status::InputRequired && !it->record.inputHook) {
         // No consumer wired yet: acknowledge honestly, stay

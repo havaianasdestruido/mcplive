@@ -1718,5 +1718,9 @@
       <label>MCP permission mode: read-only, edit or full.</label>
       <default>edit</default>
     </entry>
+    <entry name="mcpliveLoadMode" type="String">
+      <label>When opening a project that uses MCPLive-only effects: ask, force (load with the effects) or strip (load without them).</label>
+      <default>ask</default>
+    </entry>
   </group>
 </kcfg>

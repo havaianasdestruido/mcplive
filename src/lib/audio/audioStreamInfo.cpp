@@ -17,6 +17,9 @@ AudioStreamInfo::AudioStreamInfo(const std::shared_ptr<Mlt::Producer> &producer,
     , m_channels(2)
     , m_bitRate(0)
 {
+    if (!producer) {
+        return;
+    }
     // Fetch audio streams
     int streams = qMin(99, producer->get_int("meta.media.nb_streams"));
     if (streams == 0) {
@@ -96,7 +99,10 @@ AudioStreamInfo::AudioStreamInfo(const std::shared_ptr<Mlt::Producer> &producer,
         m_samplingFormat = QString::fromLatin1(producer->get(key.data()));
 
         key = QStringLiteral("meta.media.%1.codec.sample_rate").arg(audioStreamIndex).toLocal8Bit();
-        m_samplingRate = producer->get_int(key.data());
+        const int rate = producer->get_int(key.data());
+        if (rate > 0) {
+            m_samplingRate = rate;
+        }
 
         key = QStringLiteral("meta.media.%1.codec.bit_rate").arg(audioStreamIndex).toLocal8Bit();
         m_bitRate = producer->get_int(key.data());
@@ -221,8 +227,10 @@ void AudioStreamInfo::updateActiveStreams(const QString &activeStreams)
     if (activeStreams.isEmpty()) {
         switch (KdenliveSettings::multistream()) {
         case 1:
-            // Enable first stream only
-            m_activeStreams << m_audioStreams.firstKey();
+            // Enable first stream only (none for a video-only clip)
+            if (!m_audioStreams.isEmpty()) {
+                m_activeStreams << m_audioStreams.firstKey();
+            }
             break;
         case 2:
             // Enable the first two streams only

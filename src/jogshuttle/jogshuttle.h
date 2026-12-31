@@ -12,6 +12,8 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include <QObject>
 #include <QThread>
 
+#include <atomic>
+
 #include <media_ctrl/mediactrl.h>
 
 class MediaCtrlEvent : public QEvent
@@ -53,7 +55,7 @@ private:
 
     QString m_device;
     QObject *m_parent;
-    volatile bool m_isRunning;
+    std::atomic<bool> m_isRunning;
 };
 
 typedef QMap<QString, QString> DeviceMap;

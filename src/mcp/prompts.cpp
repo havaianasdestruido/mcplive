@@ -5,6 +5,7 @@
 
 #include "prompts.h"
 
+#include <QHash>
 #include <QJsonValue>
 #include <QStringList>
 
@@ -15,18 +16,22 @@ namespace
 
 // Every prompt opens with the same safety contract so hosts that only
 // surface the first message still get it.
-const char *SafetyContract =
-    "Safety contract for every step: inspect before mutating "
-    "(app_status, project, timeline_get, bin_list); plan each mutation "
-    "with dry_run=true first and show the plan; apply with "
-    "expected_revision from the last read; destructive actions need "
-    "the confirm_token flow (or elicitation) - never bypass it; every "
-    "mutation is one named undo step, so verify with preview_frame / "
-    "contact_sheet and qc_report after applying, and use history undo "
-    "instead of trying to hand-repair a bad edit. Time is integer "
-    "frames at the project fps. IDs come from tool results "
-    "(clip:/bin:/track:/sequence:/effect:/composition:), never invent "
-    "them; on stale_id or revision_conflict, re-read and retry once.";
+const QString &safetyContract()
+{
+    static const QString contract = QStringLiteral(
+        "Safety contract for every step: inspect before mutating "
+        "(app_status, project, timeline_get, bin_list); plan each mutation "
+        "with dry_run=true first and show the plan; apply with "
+        "expected_revision from the last read; destructive actions need "
+        "the confirm_token flow (or elicitation) - never bypass it; every "
+        "mutation is one named undo step, so verify with preview_frame / "
+        "contact_sheet and qc_report after applying, and use history undo "
+        "instead of trying to hand-repair a bad edit. Time is integer "
+        "frames at the project fps. IDs come from tool results "
+        "(clip:/bin:/track:/sequence:/effect:/composition:), never invent "
+        "them; on stale_id or revision_conflict, re-read and retry once.");
+    return contract;
+}
 
 struct PromptTemplate {
     PromptDef def;
@@ -79,9 +84,37 @@ const std::vector<PromptTemplate> &templates()
 
 QString substitute(const QString &body, const PromptDef &def, const QJsonObject &arguments)
 {
-    QString out = body;
-    for (const PromptArgument &argument : def.arguments) {
-        const QJsonValue value = arguments.value(argument.name);
+    // Single pass over the body (was one full QString::replace scan per
+    // argument, each rebuilding its "{{name}}" needle). A replacement
+    // that itself contains "{{other}}" is no longer re-substituted.
+    QString out;
+    out.reserve(body.size() + 128);
+    const QStringView view(body);
+    qsizetype pos = 0;
+    while (true) {
+        const qsizetype open = body.indexOf(QLatin1String("{{"), pos);
+        if (open < 0) {
+            break;
+        }
+        const qsizetype close = body.indexOf(QLatin1String("}}"), open + 2);
+        if (close < 0) {
+            break;
+        }
+        const QStringView name = view.mid(open + 2, close - open - 2);
+        const PromptArgument *argument = nullptr;
+        for (const PromptArgument &candidate : def.arguments) {
+            if (candidate.name == name) {
+                argument = &candidate;
+                break;
+            }
+        }
+        if (argument == nullptr) {
+            out.append(view.mid(pos, close + 2 - pos)); // unknown: verbatim
+            pos = close + 2;
+            continue;
+        }
+        out.append(view.mid(pos, open - pos));
+        const QJsonValue value = arguments.value(argument->name);
         QString replacement = value.isString() ? value.toString() : QString();
         if (replacement.isEmpty() && !value.isUndefined() && !value.isNull() && !value.isString()) {
             replacement = value.isBool() ? (value.toBool() ? QStringLiteral("true") : QStringLiteral("false"))
@@ -90,8 +123,10 @@ QString substitute(const QString &body, const PromptDef &def, const QJsonObject 
         if (replacement.isEmpty()) {
             replacement = QStringLiteral("(not specified - ask or use a sensible default and state it)");
         }
-        out.replace(QStringLiteral("{{") + argument.name + QStringLiteral("}}"), replacement);
+        out.append(replacement);
+        pos = close + 2;
     }
+    out.append(view.mid(pos));
     return out;
 }
 
@@ -111,6 +146,14 @@ const std::vector<PromptDef> &allPrompts()
 
 QJsonObject promptDefinitionJson(const PromptDef &def)
 {
+    // The catalog is static; prompts/list rebuilt every definition
+    // (name/title/description + one object per argument) on each call.
+    // Cache by name and hand out implicitly-shared copies.
+    static QHash<QString, QJsonObject> cache;
+    const auto cached = cache.constFind(def.name);
+    if (cached != cache.constEnd()) {
+        return cached.value();
+    }
     QJsonArray arguments;
     for (const PromptArgument &argument : def.arguments) {
         QJsonObject entry;
@@ -124,19 +167,71 @@ QJsonObject promptDefinitionJson(const PromptDef &def)
     json.insert(QStringLiteral("title"), def.title);
     json.insert(QStringLiteral("description"), def.description);
     json.insert(QStringLiteral("arguments"), arguments);
+    cache.insert(def.name, json);
     return json;
 }
 
 bool promptGetResult(const QString &name, const QJsonObject &arguments, QJsonObject &result, QString &error)
 {
+    // prompts/get bypasses the tool-argument validator, so it needs its
+    // own caps: without them one argument could inline megabytes of
+    // client text into the returned prompt (message cap is 16 MiB).
+    constexpr int kMaxArgumentChars = 16384;
     for (const PromptTemplate &entry : templates()) {
         if (entry.def.name != name) {
             continue;
         }
+        for (auto it = arguments.constBegin(); it != arguments.constEnd(); ++it) {
+            bool known = false;
+            for (const PromptArgument &argument : entry.def.arguments) {
+                known = known || argument.name == it.key();
+            }
+            if (!known) {
+                QStringList allowed;
+                for (const PromptArgument &argument : entry.def.arguments) {
+                    allowed.append(argument.name);
+                }
+                error = QStringLiteral("Unknown argument '%1' for prompt '%2'. Call prompts/list; allowed arguments: %3.")
+                            .arg(it.key().left(64), name, allowed.join(QStringLiteral(", ")));
+                return false;
+            }
+        }
         for (const PromptArgument &argument : entry.def.arguments) {
             const QJsonValue value = arguments.value(argument.name);
-            if (argument.required && (value.isUndefined() || value.isNull()
-                                      || (value.isString() && value.toString().trimmed().isEmpty()))) {
+            if (value.isUndefined() || value.isNull()) {
+                if (argument.required) {
+                    error = QStringLiteral("Missing required argument '%1' for prompt '%2': %3")
+                                .arg(argument.name, name, argument.description);
+                    return false;
+                }
+                continue;
+            }
+            // MCP prompt arguments are strings; an object/array/number
+            // used to be silently replaced with "(not specified)".
+            if (!value.isString()) {
+                error = QStringLiteral("Argument '%1' for prompt '%2' must be a string: %3")
+                            .arg(argument.name, name, argument.description);
+                return false;
+            }
+            const QString text = value.toString();
+            if (text.size() > kMaxArgumentChars) {
+                error = QStringLiteral("Argument '%1' for prompt '%2' is too long: %3 characters (limit %4). "
+                                       "Summarize it and retry.")
+                            .arg(argument.name, name)
+                            .arg(text.size())
+                            .arg(kMaxArgumentChars);
+                return false;
+            }
+            for (qsizetype i = 0; i < text.size(); ++i) {
+                if (text.at(i).isHighSurrogate() && i + 1 < text.size() && text.at(i + 1).isLowSurrogate()) {
+                    ++i;
+                } else if (text.at(i).isSurrogate()) {
+                    error = QStringLiteral("Argument '%1' for prompt '%2' contains invalid Unicode (lone surrogate).")
+                                .arg(argument.name, name);
+                    return false;
+                }
+            }
+            if (argument.required && text.trimmed().isEmpty()) {
                 error = QStringLiteral("Missing required argument '%1' for prompt '%2': %3")
                             .arg(argument.name, name, argument.description);
                 return false;
@@ -147,8 +242,7 @@ bool promptGetResult(const QString &name, const QJsonObject &arguments, QJsonObj
         QJsonObject content;
         content.insert(QStringLiteral("type"), QStringLiteral("text"));
         content.insert(QStringLiteral("text"),
-                       QString(QString::fromLatin1(SafetyContract) + QStringLiteral("\n\n")
-                               + substitute(entry.body, entry.def, arguments)));
+                       QString(safetyContract() + QStringLiteral("\n\n") + substitute(entry.body, entry.def, arguments)));
         message.insert(QStringLiteral("content"), content);
         result = QJsonObject();
         result.insert(QStringLiteral("description"), entry.def.description);

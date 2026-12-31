@@ -45,5 +45,13 @@ private:
     size_t m_subSize;
 
     qint64 *m_correlationVector;
-    qint64 m_max;
+    // Cached by max()/maxIndex() in a single scan; the vector is
+    // mainSize + subSize + 1 entries (216001 for two 1h tracks) and
+    // getShift() + toImage() used to rescan it on every call.
+    // correlationVector() (non-const) invalidates the cache, since the
+    // caller is about to (re)fill the vector.
+    mutable qint64 m_max;
+    mutable size_t m_maxIndex = 0;
+    mutable bool m_maxIndexValid = false;
+    void computeMax() const;
 };

@@ -17,9 +17,13 @@ namespace Mcp {
  * - @c stdio: serve JSON-RPC on stdin/stdout (`--mcp`). EOF on stdin ends
  *   the process, even if HTTP is also running: the stdio client owns the
  *   lifecycle, exactly as in Phase 0.
- * - @c httpPort != 0: additionally (or, without @c stdio, exclusively)
- *   serve Streamable HTTP on 127.0.0.1:@c httpPort (`--mcp-http <port>`).
- *   The bearer token comes from the MCPLIVE_MCP_TOKEN environment variable
+ * - @c httpEnabled (or @c httpPort != 0): additionally (or, without
+ *   @c stdio, exclusively) serve Streamable HTTP on loopback
+ *   (`--mcp-http <port>`). @c httpPort 0 with @c httpEnabled means an
+ *   ephemeral OS-chosen port, printed on stderr at startup; prefer it
+ *   over a fixed port, which can collide or be squatted. The bearer
+ *   token (at least 32 characters) comes from the MCPLIVE_MCP_TOKEN
+ *   environment variable
  *   (never from argv, where it would leak through the process list); with
  *   no token set the HTTP transport refuses to start and the process exits
  *   with an error instead of coming up unauthenticated. In HTTP-only mode
@@ -43,8 +47,11 @@ struct HeadlessOptions {
     QString projectPath;
     /// Serve over stdin/stdout.
     bool stdio = true;
-    /// Serve HTTP on 127.0.0.1:httpPort; 0 disables HTTP.
+    /// Serve HTTP on loopback:httpPort; 0 means ephemeral when
+    /// httpEnabled is set. A non-zero port implies httpEnabled.
     quint16 httpPort = 0;
+    /// Serve HTTP even when httpPort is 0 (ephemeral port).
+    bool httpEnabled = false;
 };
 
 /**

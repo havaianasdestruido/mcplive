@@ -9,6 +9,8 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 
 #include "layouts/layoutinfo.h"
 #include <KSharedConfig>
+#include <QDateTime>
+#include <QHash>
 #include <QList>
 #include <QMap>
 #include <QStringList>
@@ -74,6 +76,22 @@ public:
 
 private:
     QMap<QString, LayoutInfo> m_layouts; // Map of layouts by ID
+
+    // Parsed "kdenliveInfo" header of each layout file, keyed by absolute
+    // path and validated by (mtime, size). loadLayouts() runs at startup
+    // and again after every save/manage; without this it re-read and
+    // re-parsed the full JSON dock layout of every file just to extract
+    // display name / id / flags.
+    struct LayoutFileInfo {
+        QDateTime modified;
+        qint64 size{-1};
+        bool valid{false};
+        QString displayName;
+        QString insideId;
+        bool isDefault{false};
+        bool isVertical{false};
+    };
+    QHash<QString, LayoutFileInfo> m_fileInfoCache;
 
     /**
      * @brief Initialize the layout translations

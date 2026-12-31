@@ -32,9 +32,27 @@
 #include "mcp/tools/workflow_tools.h"
 #include "mcp/tools/render_tools.h"
 #include "mcp/tools/jobs_tools.h"
+#include "mcp/tools/media_online_tools.h"
 #include "mcp/tools/interchange_export.h"
+#include "mcp/tools/models_tools.h"
 #include "mcp/tools/transcribe_tools.h"
 #include "mcp/tools/render_validate.h"
+#include "mcp/tools/scripttools.h"
+#include "mcp/tools/artcraft_tools.h"
+#include "mcp/tools/ai_models_tools.h"
+#include "mcp/tools/ai_translate_tools.h"
+#include "mcp/tools/ai_voice_tools.h"
+#include "mcp/tools/ai_matting_tools.h"
+#include "mcp/tools/ai_upscale_tools.h"
+#include "mcp/tools/ai_stabilize_tools.h"
+#include "mcp/tools/ai_detect_tools.h"
+#include "mcp/tools/ai_silence_tools.h"
+#include "mcp/tools/ai_separate_tools.h"
+#include "mcp/tools/ai_denoise_tools.h"
+#include "mcp/tools/ai_colorize_tools.h"
+#include "mcp/tools/ai_interpolate_tools.h"
+#include "mcp/tools/ai_generate_tools.h"
+#include "mcp/tools/ai_search_tools.h"
 
 #include <config-kdenlive.h>
 
@@ -90,7 +108,25 @@ std::unique_ptr<Server> makeMcpServer(const QString &mode, std::function<int()> 
     registerJobsTools(server->registry());
     registerInterchangeExportTools(server->registry()); // merged export+import dispatch
     registerTranscribeTools(server->registry());
+    registerModelsTools(server->registry());
     registerRenderValidateTools(server->registry());
+    registerScriptTools(server->registry());
+    registerOnlineMediaTools(server->registry()); // Fase 17 media_search/media_download
+    registerAiModelTools(server->registry());
+    registerAiTranslateTools(server->registry());
+    registerAiVoiceTools(server->registry());
+    registerAiMattingTools(server->registry());
+    registerAiUpscaleTools(server->registry());
+    registerAiStabilizeTools(server->registry());
+    registerAiDetectTools(server->registry());
+    registerAiSilenceTools(server->registry());
+    registerAiSeparateTools(server->registry());
+    registerAiDenoiseTools(server->registry());
+    registerAiColorizeTools(server->registry());
+    registerAiInterpolateTools(server->registry());
+    registerAiGenerateTools(server->registry());
+    registerAiSearchTools(server->registry());
+    registerArtCraftTools(server->registry()); // Fase 27 ArtCraft MCP proxy
     return server;
 }
 

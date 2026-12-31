@@ -40,6 +40,9 @@ QString modernProtocolVersion();
 QStringList legacyProtocolVersions();
 // Every revision this server can speak, newest first.
 QStringList supportedProtocolVersions();
+// Allocation-free membership test for the per-request hot path
+// (supportedProtocolVersions() builds a QStringList on every call).
+bool isSupportedProtocolVersion(QStringView version);
 
 QString serverName();
 QString serverVersion();
@@ -132,11 +135,20 @@ QString confirmationInputKey();
 QJsonObject makeInputRequiredResult(const QString &message, const QJsonObject &summary, const QString &requestState);
 
 // requestState mint/verify: opaque, tamper-evident (HMAC over a
-// per-process secret), bound to tool + canonical arguments + expiry.
-// verifyRequestState returns false for tampered, expired or
+// per-process secret), bound to tool + canonical arguments (minus
+// confirm_token/dry_run) + expiry + a caller-supplied context (the
+// document revision at mint time, so consent cannot be replayed
+// after the document moved on or a different project was opened).
+// SINGLE-USE (sec-b4): a state that verifies is consumed whether the
+// elicitation answer was accept, decline or malformed -- otherwise a
+// declined confirmation could be replayed with the answer flipped to
+// accept, and an accepted one re-executed until expiry.
+// verifyRequestState returns false for tampered, expired, replayed or
 // mismatched state; the caller rejects the retry instead of executing.
-QString mintRequestState(const QString &tool, const QJsonObject &arguments, int ttlSeconds = 300);
-bool verifyRequestState(const QString &state, const QString &tool, const QJsonObject &arguments);
+QString mintRequestState(const QString &tool, const QJsonObject &arguments, const QString &context = QString(),
+                         int ttlSeconds = 300);
+bool verifyRequestState(const QString &state, const QString &tool, const QJsonObject &arguments,
+                        const QString &context = QString());
 
 // The app_status tool definition, as returned by tools/list. The server
 // registers it in its ToolRegistry at construction; the definition lives

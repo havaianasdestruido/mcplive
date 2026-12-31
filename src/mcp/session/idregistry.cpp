@@ -20,6 +20,9 @@ QString IdRegistry::normalize(const QString &uuid)
 
 QString IdRegistry::idForSessionId(int sessionId)
 {
+    if (sessionId < 0) {
+        return QString();
+    }
     const auto it = m_uuidBySessionId.constFind(sessionId);
     if (it != m_uuidBySessionId.constEnd()) {
         return it.value();
@@ -32,6 +35,9 @@ QString IdRegistry::idForSessionId(int sessionId)
 
 void IdRegistry::bind(const QString &uuid, int sessionId)
 {
+    if (sessionId < 0) {
+        return;
+    }
     const QString normalized = normalize(uuid);
     if (normalized.isEmpty()) {
         return;

@@ -9,10 +9,12 @@
 
 #include <QCoreApplication>
 #include <QElapsedTimer>
+#include <QHash>
 #include <QJsonArray>
 #include <QJsonValue>
 #include <QMap>
 #include <QSet>
+#include <QPointer>
 #include <QTimer>
 
 namespace Mcp
@@ -50,9 +52,15 @@ struct State {
     quint64 nextClientId = 1;
     KnownResourceUrisProvider knownUrisProvider;
     int debounceMs = 150;
-    QTimer *timer = nullptr;
+    QPointer<QTimer> timer; // parented to QCoreApplication; must not dangle across app teardown
     bool revisionPending = false;
     quint64 pendingRevision = 0;
+    // Total subscribed URIs across clients (legacyUris + every listen's
+    // resourceUris). bumpRevision() fires on every undo-stack change and
+    // id mint; with a connected-but-unsubscribed client (the common
+    // case) notifyRevisionChanged must not arm the debounce timer and
+    // walk every client 150 ms later just to deliver nothing.
+    int revisionInterest = 0;
     QSet<ListKind> pendingLists;
     QElapsedTimer pendingSince;
     bool flushing = false;
@@ -62,6 +70,15 @@ State &state()
 {
     static State s;
     return s;
+}
+
+int clientRevisionInterest(const Client &client)
+{
+    int interest = client.legacyUris.size();
+    for (const Listen &listen : client.listens) {
+        interest += listen.resourceUris.size();
+    }
+    return interest;
 }
 
 QStringList knownResourceUris()
@@ -87,7 +104,10 @@ QString idKey(const QJsonValue &id)
         return QStringLiteral("s:") + id.toString();
     }
     if (id.isDouble()) {
-        return QStringLiteral("n:") + QString::number(id.toDouble(), 'g', 17);
+        // -0 and 0 are the same JSON-RPC id; without this they keyed as
+        // two different subscriptions on one connection.
+        const double value = id.toDouble() == 0.0 ? 0.0 : id.toDouble();
+        return QStringLiteral("n:") + QString::number(value, 'g', 17);
     }
     return QString();
 }
@@ -211,7 +231,13 @@ quint64 registerClient(SendFunction send)
 
 void unregisterClient(quint64 clientId)
 {
-    state().clients.remove(clientId);
+    State &s = state();
+    const auto it = s.clients.constFind(clientId);
+    if (it == s.clients.constEnd()) {
+        return;
+    }
+    s.revisionInterest -= clientRevisionInterest(it.value());
+    s.clients.erase(it);
 }
 
 void setClientEra(quint64 clientId, ClientEra era)
@@ -230,6 +256,7 @@ void closeClient(quint64 clientId)
         return;
     }
     const Client client = it.value();
+    s.revisionInterest -= clientRevisionInterest(client);
     s.clients.erase(it);
     // Graceful closure: complete every open listen request so the
     // client can tell a clean shutdown from a dropped transport.
@@ -283,13 +310,17 @@ std::optional<QJsonObject> handleSubscribe(quint64 clientId, const QJsonObject &
         return makeErrorResponse(messageId(message), ErrorResourceNotFound,
                                  QStringLiteral("Resource not found: %1. Call resources/list for the available URIs.").arg(uri), data);
     }
-    if (!it->legacyUris.contains(uri) && it->legacyUris.size() >= MaxLegacySubscriptionsPerClient) {
+    const bool isNew = !it->legacyUris.contains(uri);
+    if (isNew && it->legacyUris.size() >= MaxLegacySubscriptionsPerClient) {
         return makeErrorResponse(messageId(message), ErrorInvalidParams,
                                  QStringLiteral("Invalid params: too many resource subscriptions (max %1).")
                                      .arg(MaxLegacySubscriptionsPerClient));
     }
     it->era = ClientEra::Legacy;
     it->legacyUris.insert(uri); // idempotent
+    if (isNew) {
+        s.revisionInterest += 1;
+    }
     return makeResultResponse(messageId(message), QJsonObject(), false);
 }
 
@@ -319,7 +350,9 @@ std::optional<QJsonObject> handleUnsubscribe(quint64 clientId, const QJsonObject
         return makeErrorResponse(messageId(message), ErrorResourceNotFound,
                                  QStringLiteral("Resource not found: %1. Call resources/list for the available URIs.").arg(uri), data);
     }
-    it->legacyUris.remove(uri); // idempotent: not subscribed is fine
+    if (it->legacyUris.remove(uri) > 0) { // idempotent: not subscribed is fine
+        s.revisionInterest -= 1;
+    }
     return makeResultResponse(messageId(message), QJsonObject(), false);
 }
 
@@ -339,7 +372,7 @@ std::optional<QJsonObject> handleListen(quint64 clientId, const QJsonObject &mes
     }
     const QJsonValue id = messageId(message);
     const QString key = idKey(id);
-    if (key.isEmpty()) {
+    if (key.isEmpty() || (id.isString() && id.toString().size() > 256)) {
         return makeErrorResponse(QJsonValue(QJsonValue::Null), ErrorInvalidRequest,
                                  QStringLiteral("Invalid Request: subscriptions/listen requires a string or number id; "
                                                 "it becomes the subscriptionId."));
@@ -390,27 +423,35 @@ std::optional<QJsonObject> handleListen(quint64 clientId, const QJsonObject &mes
     }
     const QJsonValue urisValue = filter.value(QStringLiteral("resourceSubscriptions"));
     if (!urisValue.isUndefined() && !urisValue.isNull()) {
-        if (!urisValue.isArray() || urisValue.toArray().size() > MaxFilterUris) {
+        const QJsonArray uriArray = urisValue.toArray();
+        if (!urisValue.isArray() || uriArray.size() > MaxFilterUris) {
             return makeErrorResponse(id, ErrorInvalidParams,
                                      QStringLiteral("Invalid params: resourceSubscriptions must be an array of at "
                                                     "most %1 resource URIs.")
                                          .arg(MaxFilterUris));
         }
-        for (const QJsonValue &uriValue : urisValue.toArray()) {
-            if (!uriValue.isString() || uriValue.toString().isEmpty() || uriValue.toString().size() > MaxUriLength) {
+        // Resolve the known set once: isKnownResource() per entry would
+        // call the provider (and rebuild its QStringList) up to
+        // MaxFilterUris times for one listen request.
+        const QStringList knownList = knownResourceUris();
+        const QSet<QString> known(knownList.constBegin(), knownList.constEnd());
+        for (const QJsonValue &uriValue : uriArray) {
+            const QString uri = uriValue.toString();
+            if (!uriValue.isString() || uri.isEmpty() || uri.size() > MaxUriLength) {
                 return makeErrorResponse(id, ErrorInvalidParams,
                                          QStringLiteral("Invalid params: resourceSubscriptions entries must be "
                                                         "non-empty URI strings."));
             }
             // Unknown URIs are omitted from the acknowledgment, not an
             // error: the ack is how the client learns what was honored.
-            if (isKnownResource(uriValue.toString())) {
-                listen.resourceUris.insert(uriValue.toString());
+            if (known.contains(uri)) {
+                listen.resourceUris.insert(uri);
             }
         }
     }
 
     it->era = ClientEra::Modern;
+    s.revisionInterest += listen.resourceUris.size();
     it->listens.insert(key, listen);
 
     // Acknowledgment first, before any notification for this
@@ -458,7 +499,13 @@ bool handleCancelled(quint64 clientId, const QJsonObject &message)
     if (key.isEmpty()) {
         return false;
     }
-    return it->listens.remove(key) > 0;
+    const auto listenIt = it->listens.constFind(key);
+    if (listenIt == it->listens.constEnd()) {
+        return false;
+    }
+    s.revisionInterest -= listenIt->resourceUris.size();
+    it->listens.erase(listenIt);
+    return true;
 }
 
 bool handleMessage(quint64 clientId, const QJsonObject &message, std::optional<QJsonObject> &response)
@@ -489,8 +536,8 @@ bool handleMessage(quint64 clientId, const QJsonObject &message, std::optional<Q
 void notifyRevisionChanged(quint64 revision)
 {
     State &s = state();
-    if (s.clients.isEmpty()) {
-        return;
+    if (s.revisionInterest == 0) {
+        return; // nobody subscribed to any URI: no timer, no flush walk
     }
     s.revisionPending = true;
     s.pendingRevision = revision;
@@ -501,6 +548,28 @@ void notifyListChanged(ListKind kind)
 {
     State &s = state();
     if (s.clients.isEmpty()) {
+        return;
+    }
+    // Nobody can receive it (e.g. only modern clients whose listen
+    // filter excludes this kind): do not arm the debounce timer and
+    // walk every client 150 ms later to deliver nothing.
+    bool interested = false;
+    for (const Client &client : s.clients) {
+        if (client.era != ClientEra::Modern && client.listens.isEmpty()) {
+            interested = true;
+            break;
+        }
+        for (const Listen &listen : client.listens) {
+            if (listenWantsList(listen, kind)) {
+                interested = true;
+                break;
+            }
+        }
+        if (interested) {
+            break;
+        }
+    }
+    if (!interested) {
         return;
     }
     s.pendingLists.insert(kind);
@@ -527,25 +596,50 @@ void flushPending()
     s.pendingLists.clear();
     s.pendingSince.invalidate();
 
+    // Build each distinct message once per flush and share it across
+    // deliveries (QJsonObject copies are implicitly shared and nothing
+    // mutates them afterwards). Legacy messages are byte-identical for
+    // every client; modern ones differ only in the subscriptionId that
+    // makeNotification stamps onto the shared params. Serialization
+    // still happens per client inside each transport's sendMessage --
+    // see REPORT.md for the pre-serialized-bytes follow-up.
+    QJsonObject legacyListChanged[3];
+    bool legacyListBuilt[3] = {false, false, false};
+    QHash<QString, QJsonObject> legacyUpdated; // uri -> notification
+    QHash<QString, QJsonObject> modernUpdatedParams; // uri -> params
     std::vector<Delivery> deliveries;
+    // Per client: list kinds + up to MaxLegacySubscriptionsPerClient
+    // legacy URIs + per-listen kinds/URIs. Reserve for the common case
+    // without pretending lists.size()+2 bounds it.
+    deliveries.reserve(std::size_t(s.clients.size()) * (lists.size() + 8));
     for (const Client &client : s.clients) {
         if (client.era != ClientEra::Modern && client.listens.isEmpty()) {
             for (const ListKind kind : lists) {
                 // Legacy: no opt-in filter, listChanged capability is
                 // it. Modern clients get list_changed only through
                 // their listen filter below, never twice.
-                deliveries.push_back(
-                    {client.send, makeNotification(listChangedMethod(kind), QJsonObject(), QJsonValue(QJsonValue::Undefined))});
+                const int index = int(kind);
+                if (!legacyListBuilt[index]) {
+                    legacyListChanged[index] =
+                        makeNotification(listChangedMethod(kind), QJsonObject(), QJsonValue(QJsonValue::Undefined));
+                    legacyListBuilt[index] = true;
+                }
+                deliveries.push_back({client.send, legacyListChanged[index]});
             }
         }
         if (revisionPending) {
             QStringList uris(client.legacyUris.constBegin(), client.legacyUris.constEnd());
             uris.sort();
             for (const QString &uri : uris) {
-                QJsonObject params;
-                params.insert(QStringLiteral("uri"), uri);
-                deliveries.push_back(
-                    {client.send, makeNotification(QStringLiteral("notifications/resources/updated"), params, QJsonValue(QJsonValue::Undefined))});
+                auto cached = legacyUpdated.constFind(uri);
+                if (cached == legacyUpdated.constEnd()) {
+                    QJsonObject params;
+                    params.insert(QStringLiteral("uri"), uri);
+                    cached = legacyUpdated.insert(
+                        uri, makeNotification(QStringLiteral("notifications/resources/updated"), params,
+                                              QJsonValue(QJsonValue::Undefined)));
+                }
+                deliveries.push_back({client.send, cached.value()});
             }
         }
         for (const Listen &listen : client.listens) {
@@ -558,13 +652,17 @@ void flushPending()
                 QStringList uris(listen.resourceUris.constBegin(), listen.resourceUris.constEnd());
                 uris.sort();
                 for (const QString &uri : uris) {
-                    QJsonObject params;
-                    params.insert(QStringLiteral("uri"), uri);
-                    QJsonObject meta;
-                    meta.insert(QStringLiteral("mcplive/revision"), double(revision));
-                    params.insert(QStringLiteral("_meta"), meta);
-                    deliveries.push_back(
-                        {client.send, makeNotification(QStringLiteral("notifications/resources/updated"), params, listen.id)});
+                    auto cached = modernUpdatedParams.constFind(uri);
+                    if (cached == modernUpdatedParams.constEnd()) {
+                        QJsonObject params;
+                        params.insert(QStringLiteral("uri"), uri);
+                        QJsonObject meta;
+                        meta.insert(QStringLiteral("mcplive/revision"), double(revision));
+                        params.insert(QStringLiteral("_meta"), meta);
+                        cached = modernUpdatedParams.insert(uri, params);
+                    }
+                    deliveries.push_back({client.send, makeNotification(QStringLiteral("notifications/resources/updated"),
+                                                                         cached.value(), listen.id)});
                 }
             }
         }
@@ -580,7 +678,7 @@ void flushPending()
 
 void setDebounceMs(int ms)
 {
-    state().debounceMs = ms < 0 ? 0 : ms;
+    state().debounceMs = qBound(0, ms, 60000);
 }
 
 int clientCount()
@@ -604,6 +702,7 @@ void reset()
         s.timer->stop();
     }
     s.clients.clear();
+    s.revisionInterest = 0;
     s.knownUrisProvider = nullptr;
     s.revisionPending = false;
     s.pendingLists.clear();

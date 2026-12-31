@@ -5,6 +5,7 @@
 
 #include "mcpserver.h"
 
+#include "ids.h"
 #include "permissions.h"
 #include "prompts.h"
 #include "tasks.h"
@@ -20,6 +21,7 @@
 #include <QJsonDocument>
 #include <QJsonValue>
 #include <QStringList>
+#include <QUuid>
 
 #include <cstddef>
 
@@ -35,7 +37,35 @@ bool isValidId(const QJsonValue &id)
 {
     // JSON-RPC ids are strings or numbers. Booleans, objects, arrays and
     // an explicit null are invalid requests, answered with id null.
-    return id.isString() || id.isDouble();
+    // Caps (sec-b4): a megabyte string id was echoed verbatim and used
+    // as a pending-response key; fractional/huge numeric ids cannot be
+    // correlated reliably.
+    if (id.isString()) {
+        return id.toString().size() <= 256;
+    }
+    if (id.isDouble()) {
+        const double d = id.toDouble();
+        return d >= -9007199254740992.0 && d <= 9007199254740992.0
+            && d == static_cast<double>(static_cast<qint64>(d));
+    }
+    return false;
+}
+
+// True when params._meta declares a protocol version with a non-string
+// value: requestedProtocolVersion() reports that as "absent", which would
+// silently downgrade a modern client to the legacy era (mcp a01).
+bool metaVersionMalformed(const QJsonObject &message)
+{
+    const QJsonObject meta = message.value(QStringLiteral("params")).toObject()
+                                 .value(QStringLiteral("_meta")).toObject();
+    for (const QString &key : {QStringLiteral("io.modelcontextprotocol/protocolVersion"),
+                               QStringLiteral("protocolVersion")}) {
+        const QJsonValue value = meta.value(key);
+        if (!value.isUndefined() && !value.isString()) {
+            return true;
+        }
+    }
+    return false;
 }
 
 // Extracts params as an object. Returns false when params is present but
@@ -76,10 +106,35 @@ QString encodeCursor(std::size_t offset)
 
 bool decodeCursor(const QString &cursor, std::size_t &offset)
 {
+    if (cursor.size() > 64) {
+        return false;
+    }
+    // Server-issued cursors are plain ASCII base64; reject anything
+    // else up front instead of letting toLatin1() mangle it (a05).
+    for (const QChar c : cursor) {
+        if (c.unicode() > 127) {
+            return false;
+        }
+    }
     const QByteArray decoded = QByteArray::fromBase64(cursor.toLatin1(), QByteArray::AbortOnBase64DecodingErrors);
-    // Canonical form is "offset:<n>"; a bare number is also accepted so
-    // clients that fabricate cursors degrade gracefully instead of erroring.
-    const QByteArray digits = decoded.startsWith("offset:") ? decoded.mid(7) : decoded;
+    // Canonical form only, "offset:<n>" (sec-b4): cursors are opaque
+    // and server-issued; accepting fabricated bare numbers taught
+    // clients to forge them.
+    if (!decoded.startsWith("offset:")) {
+        return false;
+    }
+    const QByteArray digits = decoded.mid(7);
+    // Strict digits (a05): toULongLong() alone accepts a leading '+'
+    // or whitespace, so "offset:+5" used to pass. At most 19 digits,
+    // which always fits in 64 bits.
+    if (digits.isEmpty() || digits.size() > 19 || (digits.size() > 1 && digits.at(0) == '0')) {
+        return false;
+    }
+    for (const char c : digits) {
+        if (c < '0' || c > '9') {
+            return false;
+        }
+    }
     bool ok = false;
     const qulonglong value = digits.toULongLong(&ok);
     if (!ok) {
@@ -88,6 +143,12 @@ bool decodeCursor(const QString &cursor, std::size_t &offset)
     offset = static_cast<std::size_t>(value);
     return true;
 }
+
+// Names/URIs echoed into error messages and error data: cap the input
+// itself so a multi-megabyte "uri" cannot flood the reply (the frame
+// resource template echoes the URI several times per error).
+constexpr int MaxUriLength = 2048; // same cap notifications/subscribe uses
+constexpr int MaxNameLength = 128;
 
 // Resolves the cursor param of a list request against a list of @p total
 // entries. Absent/null/empty cursor means the first page (Phase 0 clients
@@ -159,11 +220,22 @@ QJsonObject resourceDefinitionJson(const Mcp::ResourceDef &def)
 // isError mirroring the registry result.
 QJsonObject toolCallResultJson(const Mcp::ToolResult &toolResult)
 {
+    // Strip image base64 from text/structured copies: it travels once, in
+    // the image content block below (was duplicated 3x per perception call).
+    QJsonObject structured = toolResult.structured;
+    if (!toolResult.isError) {
+        QJsonObject imageObj = structured.value(QStringLiteral("image")).toObject();
+        if (!imageObj.isEmpty() && imageObj.contains(QStringLiteral("data"))) {
+            imageObj.remove(QStringLiteral("data"));
+            structured.insert(QStringLiteral("image"), imageObj);
+        }
+        structured.remove(QStringLiteral("image_base64"));
+    }
     QString text;
     if (toolResult.isError && !toolResult.errorText.isEmpty()) {
         text = toolResult.errorText;
     } else {
-        text = QString::fromUtf8(QJsonDocument(toolResult.structured).toJson(QJsonDocument::Compact));
+        text = QString::fromUtf8(QJsonDocument(structured).toJson(QJsonDocument::Compact));
     }
     QJsonObject content;
     content.insert(QStringLiteral("type"), QStringLiteral("text"));
@@ -193,7 +265,7 @@ QJsonObject toolCallResultJson(const Mcp::ToolResult &toolResult)
     QJsonObject result;
     result.insert(QStringLiteral("content"), contents);
     if (!toolResult.structured.isEmpty() || !toolResult.isError) {
-        result.insert(QStringLiteral("structuredContent"), toolResult.structured);
+        result.insert(QStringLiteral("structuredContent"), structured);
     }
     result.insert(QStringLiteral("isError"), toolResult.isError);
     return result;
@@ -251,6 +323,7 @@ Server::Server(QObject *parent)
     def.annotations = definition.value(QStringLiteral("annotations")).toObject();
     def.handler = [this](const QJsonObject &) { return ToolResult::ok(appStatus()); };
     m_registry.addTool(def);
+    m_sessionBinding = QUuid::createUuid().toString(QUuid::WithoutBraces);
 }
 
 ToolRegistry &Server::registry()
@@ -283,6 +356,11 @@ void Server::setNotificationsClientId(quint64 clientId)
     m_notificationsClientId = clientId;
 }
 
+void Server::setRequireLegacyInitialize(bool require)
+{
+    m_requireLegacyInitialize = require;
+}
+
 bool Server::clientSupportsElicitation() const
 {
     return Protocol::clientDeclaresElicitation(m_clientCapabilities);
@@ -302,14 +380,35 @@ std::optional<QJsonObject> Server::takePendingResponse(const QJsonValue &id)
 ConfirmationOutcome Server::confirmViaElicitation(const QString &tool, const QJsonObject &args, const QJsonObject &summary)
 {
     Q_UNUSED(args);
-    if (!m_elicitationHandler || m_elicitationInFlight) {
+    // Process-wide guard, not just per-Server (mcp a01): the elicitation
+    // wait pumps the event loop, so another connection's destructive call
+    // could otherwise start a second elicitation and execute while this
+    // one awaits the user.
+    static bool s_elicitationInFlight = false;
+    if (!m_elicitationHandler || m_elicitationInFlight || s_elicitationInFlight) {
         return ConfirmationOutcome::Unavailable;
     }
-    const QString id = QStringLiteral("mcplive-elicit-%1").arg(m_nextServerRequestId++);
+    const QString id = QStringLiteral("mcplive-elicit-%1-%2")
+                           .arg(m_nextServerRequestId++)
+                           .arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
     const QJsonObject request = Protocol::makeElicitationCreateRequest(id, confirmationMessage(tool, summary), summary);
+    m_outstandingElicitationIds.insert(pendingResponseKey(id));
+    const QJsonValue outerId = m_currentRequestId;
+    const bool hasOuterId = m_hasCurrentRequestId;
     m_elicitationInFlight = true;
+    s_elicitationInFlight = true;
+    m_elicitationRequestId = id;
     std::optional<QJsonObject> response = m_elicitationHandler(request, elicitationTimeoutMs());
+    m_elicitationRequestId.clear();
+    s_elicitationInFlight = false;
     m_elicitationInFlight = false;
+    m_outstandingElicitationIds.remove(pendingResponseKey(id));
+    // Client cancelled the outer request while we waited: a later accept
+    // must not execute the destructive call (mcp a01).
+    if (hasOuterId && m_cancelledRequestIds.remove(pendingResponseKey(outerId))) {
+        qInfo("mcplive MCP: elicitation for '%s' cancelled by client; not executing", qPrintable(tool));
+        return ConfirmationOutcome::Declined;
+    }
     if (!response.has_value()) {
         // The handler may have pumped the response through
         // handleMessage() and left it in the pending table.
@@ -389,10 +488,14 @@ std::optional<QJsonObject> Server::handleMessage(const QJsonObject &message)
     if (jsonrpc.isString() && jsonrpc.toString() == QStringLiteral("2.0") && !methodValue.isString() && hasId
         && isValidId(id)
         && (message.contains(QStringLiteral("result")) != message.contains(QStringLiteral("error")))) {
-        if (m_pendingResponses.size() >= 64) {
-            m_pendingResponses.erase(m_pendingResponses.begin());
+        // Only a reply to an elicitation request this server actually
+        // sent (and has not yet collected) is stored. Anything else is
+        // an unsolicited response: dropping it closes the pre-planted
+        // accept bypass and keeps a flooding client from retaining up
+        // to 64 arbitrary 16 MiB messages in the pending table.
+        if (m_outstandingElicitationIds.contains(pendingResponseKey(id))) {
+            m_pendingResponses.insert(pendingResponseKey(id), message);
         }
-        m_pendingResponses.insert(pendingResponseKey(id), message);
         return std::nullopt;
     }
 
@@ -401,7 +504,8 @@ std::optional<QJsonObject> Server::handleMessage(const QJsonObject &message)
     // from a malformed request. Well-formed notifications (below) are the
     // ones that never get a response.
     if (!jsonrpc.isString() || jsonrpc.toString() != QStringLiteral("2.0") || !methodValue.isString() || methodValue.toString().isEmpty()
-        || (hasId && !isValidId(id))) {
+        || (hasId && !isValidId(id))
+        || message.contains(QStringLiteral("result")) || message.contains(QStringLiteral("error"))) {
         // Echo the id when it is determinable and valid; null only when
         // there is no usable id to echo (JSON-RPC 2.0 section 5).
         return makeErrorResponse(hasId && isValidId(id) ? id : QJsonValue(QJsonValue::Null), ErrorInvalidRequest,
@@ -409,13 +513,24 @@ std::optional<QJsonObject> Server::handleMessage(const QJsonObject &message)
                                                 "and a string or number id."));
     }
     const QString method = methodValue.toString();
-    const bool modern = isModernRequest(message);
     const QString requestedVersion = requestedProtocolVersion(message);
+    const bool modern = requestedVersion == modernProtocolVersion();
 
+    // A notifications/* message carrying an id is a malformed request,
+    // not a notification: answer it instead of silently swallowing it
+    // (and do not let it flip session state).
+    if (hasId && method.startsWith(QStringLiteral("notifications/"))) {
+        return makeErrorResponse(id, ErrorInvalidRequest,
+                                 QStringLiteral("Invalid Request: notifications must not carry an id."));
+    }
     // Notifications never get a response, known or unknown.
-    if (!hasId || method.startsWith(QStringLiteral("notifications/"))) {
+    if (!hasId) {
         if (method == QStringLiteral("notifications/initialized")) {
-            m_initialized = true;
+            // Only meaningful after initialize; a stray initialized must
+            // not mark an unnegotiated session as initialized.
+            if (m_initializeSeen) {
+                m_initialized = true;
+            }
         } else if (method == QStringLiteral("notifications/cancelled")) {
             // Dispatch is synchronous on the serving thread, so there is
             // never an in-flight request to abort yet; real cancellation
@@ -424,13 +539,22 @@ std::optional<QJsonObject> Server::handleMessage(const QJsonObject &message)
             QString requestId;
             QString reason;
             if (paramsAsObject(message, params)) {
+                const QJsonValue cancelledId = params.value(QStringLiteral("requestId"));
+                if (isValidId(cancelledId)) {
+                    if (m_cancelledRequestIds.size() >= 64) {
+                        m_cancelledRequestIds.erase(m_cancelledRequestIds.begin());
+                    }
+                    m_cancelledRequestIds.insert(pendingResponseKey(cancelledId), true);
+                }
                 const QJsonValue requestIdValue = params.value(QStringLiteral("requestId"));
                 if (requestIdValue.isString()) {
                     requestId = requestIdValue.toString();
                 } else if (requestIdValue.isDouble()) {
                     requestId = QString::number(requestIdValue.toDouble(), 'g', 17);
                 }
-                reason = params.value(QStringLiteral("reason")).toString();
+                // Cap what reaches the log: reason is client-controlled
+                // and otherwise unbounded (log flooding / injection).
+                reason = params.value(QStringLiteral("reason")).toString().left(256);
             }
 #ifdef MCPLIVE_HAS_NOTIFICATIONS
             if (Notifications::handleCancelled(m_notificationsClientId, message)) {
@@ -446,7 +570,7 @@ std::optional<QJsonObject> Server::handleMessage(const QJsonObject &message)
 
     // A client declaring a revision we do not speak gets a clear,
     // machine-readable refusal instead of silently misbehaving.
-    if (!requestedVersion.isEmpty() && !supportedProtocolVersions().contains(requestedVersion)) {
+    if (!requestedVersion.isEmpty() && !isSupportedProtocolVersion(requestedVersion)) {
         QJsonArray supported;
         const QStringList versions = supportedProtocolVersions();
         for (const QString &version : versions) {
@@ -464,7 +588,45 @@ std::optional<QJsonObject> Server::handleMessage(const QJsonObject &message)
         return makeErrorResponse(id, ErrorInvalidParams, QStringLiteral("Invalid params: params must be an object."));
     }
 
+    // Modern envelope validation lives in the Server, not only in the
+    // HTTP transport (sec-b4): over stdio/local-socket a modern request
+    // previously skipped validateModernMeta entirely and could still
+    // call methods removed in the modern revision (initialize, ping,
+    // logging/setLevel, resources/subscribe) by declaring the modern
+    // version in _meta. Era is per-request; the rules must be too.
+    if (metaVersionMalformed(message)) {
+        return makeErrorResponse(id, ErrorInvalidParams,
+                                 QStringLiteral("Invalid params: params._meta protocolVersion must be a string."));
+    }
+    if (!modern && m_requireLegacyInitialize && !m_initializeSeen
+        && method != QStringLiteral("initialize") && method != QStringLiteral("ping")
+        && method != QStringLiteral("server/discover")) {
+        return makeErrorResponse(id, ErrorInvalidRequest,
+                                 QStringLiteral("Invalid Request: send initialize before %1.").arg(method));
+    }
+    if (modern) {
+        if (isRemovedInModern(method)) {
+            QJsonObject data;
+            data.insert(QStringLiteral("method"), method);
+            return makeErrorResponse(id, ErrorMethodNotFound,
+                                     QStringLiteral("Method not found: %1 was removed in protocol version %2.")
+                                         .arg(method, modernProtocolVersion()),
+                                     data);
+        }
+        QString problem;
+        if (!validateModernMeta(message, problem)) {
+            return makeErrorResponse(id, ErrorInvalidParams, QStringLiteral("Invalid params: %1").arg(problem));
+        }
+    }
+    if (method.size() > 256) {
+        return makeErrorResponse(id, ErrorMethodNotFound, QStringLiteral("Method not found."));
+    }
+
     if (method == QStringLiteral("initialize")) {
+        if (m_requireLegacyInitialize && m_initializeSeen) {
+            return makeErrorResponse(id, ErrorInvalidRequest,
+                                     QStringLiteral("Invalid Request: initialize was already sent on this connection."));
+        }
         const QJsonValue versionValue = params.value(QStringLiteral("protocolVersion"));
         if (!versionValue.isString() || versionValue.toString().isEmpty()) {
             return makeErrorResponse(id, ErrorInvalidParams,
@@ -485,6 +647,7 @@ std::optional<QJsonObject> Server::handleMessage(const QJsonObject &message)
         // whether to continue or disconnect, per the MCP lifecycle.
         const QString requested = versionValue.toString();
         m_negotiatedProtocolVersion = legacyProtocolVersions().contains(requested) ? requested : legacyProtocolVersions().first();
+        m_initializeSeen = true;
         m_initialized = false;
         m_clientCapabilities = capabilitiesValue.isObject() ? capabilitiesValue.toObject() : QJsonObject();
 
@@ -543,7 +706,7 @@ std::optional<QJsonObject> Server::handleMessage(const QJsonObject &message)
 
     if (method == QStringLiteral("tools/call")) {
         const QJsonValue nameValue = params.value(QStringLiteral("name"));
-        if (!nameValue.isString() || nameValue.toString().isEmpty()) {
+        if (!nameValue.isString() || nameValue.toString().isEmpty() || nameValue.toString().size() > MaxNameLength) {
             return makeErrorResponse(id, ErrorInvalidParams,
                                      QStringLiteral("Invalid params: tools/call requires a string name."));
         }
@@ -565,12 +728,35 @@ std::optional<QJsonObject> Server::handleMessage(const QJsonObject &message)
         // checkPermission is untouched.
         if (modern && elicitationEnabled() && clientDeclaresElicitation(modernClientCapabilities(message))
             && m_registry.findTool(name) != nullptr && confirmationWouldBeRequired(name, arguments)) {
+            // Schema + hostile-argument validation BEFORE asking for
+            // consent or minting state (sec-b4): previously the summary
+            // and binding hash were computed over unvalidated args, the
+            // user could approve a call that then failed validation,
+            // and each replay minted a fresh tool-bound confirm_token
+            // into the bounded token table (evicting legitimate ones).
+            if (const auto invalid = m_registry.validateArguments(name, arguments)) {
+                return makeResultResponse(id, toolCallResultJson(*invalid), modern);
+            }
             const QJsonObject summary = confirmationSummary(arguments);
+            // Bind the requestState to this session and the revision at
+            // mint time: a state minted for another client, or before a
+            // human edit moved the revision, must not verify here.
+            // (Single-use consumption lives in verifyRequestState.)
+            const QString revisionContext = m_sessionBinding + QLatin1Char(':') + QString::number(currentRevision());
             const QJsonValue inputResponsesValue = params.value(QStringLiteral("inputResponses"));
+            if ((!inputResponsesValue.isUndefined() && !inputResponsesValue.isObject())
+                || (params.contains(QStringLiteral("requestState"))
+                    && !params.value(QStringLiteral("requestState")).isString())) {
+                return makeErrorResponse(id, ErrorInvalidParams,
+                                         QStringLiteral("Invalid params: inputResponses must be an object and requestState a string."));
+            }
             const QJsonObject inputResponses = inputResponsesValue.isObject() ? inputResponsesValue.toObject() : QJsonObject();
             if (inputResponses.contains(confirmationInputKey())) {
                 const QString state = params.value(QStringLiteral("requestState")).toString();
-                if (!verifyRequestState(state, name, arguments)) {
+                // verifyRequestState consumes the state on success,
+                // whatever the answer: decline cannot be flipped to
+                // accept by replaying, accept cannot be re-executed.
+                if (!verifyRequestState(state, name, arguments, revisionContext)) {
                     return makeErrorResponse(id, ErrorInvalidParams,
                                              QStringLiteral("Invalid params: requestState is missing, expired or does "
                                                             "not match this call. Re-issue the destructive call "
@@ -599,18 +785,18 @@ std::optional<QJsonObject> Server::handleMessage(const QJsonObject &message)
                     // Consent proven by the verified requestState; hand
                     // the gate a tool-bound token so the rest of the
                     // permission flow (paths, audit) runs unchanged.
-                    arguments.insert(QStringLiteral("confirm_token"), issueConfirmToken(name, summary));
+                    arguments.insert(QStringLiteral("confirm_token"), issueBoundConfirmToken(name, arguments, summary));
                 } else {
                     // Malformed answer: re-request rather than guess.
                     return makeResultResponse(id,
                                               makeInputRequiredResult(confirmationMessage(name, summary), summary,
-                                                                      mintRequestState(name, arguments)),
+                                                                      mintRequestState(name, arguments, revisionContext)),
                                               modern);
                 }
             } else {
                 return makeResultResponse(id,
                                           makeInputRequiredResult(confirmationMessage(name, summary), summary,
-                                                                  mintRequestState(name, arguments)),
+                                                                  mintRequestState(name, arguments, revisionContext)),
                                           modern);
             }
         }
@@ -618,6 +804,7 @@ std::optional<QJsonObject> Server::handleMessage(const QJsonObject &message)
         // Argument validation is the registry's job and comes back as an
         // isError tool result the model can read and self-correct; only
         // an unknown tool is a protocol error.
+        const QString previousRequestedVersion = m_currentRequestedVersion;
         m_currentRequestedVersion = requestedVersion;
         // Legacy elicitation: install the confirmation hook for this
         // dispatch only. Dispatch is serial on the main thread, so the
@@ -626,16 +813,35 @@ std::optional<QJsonObject> Server::handleMessage(const QJsonObject &message)
         // m_elicitationInFlight guards.
         const bool legacyElicitation = !modern && elicitationEnabled() && m_elicitationHandler
             && clientDeclaresElicitation(m_clientCapabilities) && !m_elicitationInFlight;
+        // Save/restore, never clear: this dispatch may be nested
+        // inside another client's elicitation pump, whose hook and
+        // requested version must survive our call (and vice versa).
+        const ConfirmationHook previousHook = currentConfirmationHook();
         if (legacyElicitation) {
             setConfirmationHook([this](const QString &tool, const QJsonObject &args, const QJsonObject &summary) {
                 return confirmViaElicitation(tool, args, summary);
             });
         }
+        // sec-a1: the elicitation-confirmed flag is thread_local and
+        // was never cleared after a call, so one confirmed destructive
+        // call left it set for the NEXT call on this thread -- whose
+        // presence-only confirm gates (interchange overwrite,
+        // ai_upscale, ...) then passed with no token and no prompt.
+        setElicitationConfirmedForCurrentCall(false);
+        clearConsumedConfirmTokenForCurrentCall();
+        const QJsonValue previousRequestId = m_currentRequestId;
+        const bool hadPreviousRequestId = m_hasCurrentRequestId;
+        m_currentRequestId = id;
+        m_hasCurrentRequestId = true;
         const std::optional<ToolResult> toolResult = m_registry.callTool(name, arguments);
+        m_currentRequestId = previousRequestId;
+        m_hasCurrentRequestId = hadPreviousRequestId;
+        setElicitationConfirmedForCurrentCall(false);
+        clearConsumedConfirmTokenForCurrentCall();
         if (legacyElicitation) {
-            setConfirmationHook(ConfirmationHook());
+            setConfirmationHook(previousHook);
         }
-        m_currentRequestedVersion.clear();
+        m_currentRequestedVersion = previousRequestedVersion;
         if (!toolResult.has_value()) {
             QJsonObject data;
             data.insert(QStringLiteral("name"), name);
@@ -700,9 +906,10 @@ std::optional<QJsonObject> Server::handleMessage(const QJsonObject &message)
 
     if (method == QStringLiteral("resources/read")) {
         const QJsonValue uriValue = params.value(QStringLiteral("uri"));
-        if (!uriValue.isString() || uriValue.toString().isEmpty()) {
+        if (!uriValue.isString() || uriValue.toString().isEmpty() || uriValue.toString().size() > MaxUriLength) {
             return makeErrorResponse(id, ErrorInvalidParams,
-                                     QStringLiteral("Invalid params: resources/read requires a string uri."));
+                                     QStringLiteral("Invalid params: resources/read requires a string uri of at most %1 characters.")
+                                         .arg(MaxUriLength));
         }
         const QString uri = uriValue.toString();
         const ResourceDef *def = m_registry.findResource(uri);
@@ -786,7 +993,7 @@ std::optional<QJsonObject> Server::handleMessage(const QJsonObject &message)
 
     if (method == QStringLiteral("prompts/get")) {
         const QJsonValue nameValue = params.value(QStringLiteral("name"));
-        if (!nameValue.isString() || nameValue.toString().isEmpty()) {
+        if (!nameValue.isString() || nameValue.toString().isEmpty() || nameValue.toString().size() > MaxNameLength) {
             return makeErrorResponse(id, ErrorInvalidParams,
                                      QStringLiteral("Invalid params: prompts/get requires a string name. Call prompts/list."));
         }
@@ -815,7 +1022,9 @@ std::optional<QJsonObject> Server::handleMessage(const QJsonObject &message)
         const QJsonValue argumentValue = params.value(QStringLiteral("argument"));
         if (!refValue.isObject() || !argumentValue.isObject()
             || !argumentValue.toObject().value(QStringLiteral("name")).isString()
-            || !argumentValue.toObject().value(QStringLiteral("value")).isString()) {
+            || argumentValue.toObject().value(QStringLiteral("name")).toString().size() > MaxNameLength
+            || !argumentValue.toObject().value(QStringLiteral("value")).isString()
+            || argumentValue.toObject().value(QStringLiteral("value")).toString().size() > MaxUriLength) {
             return makeErrorResponse(id, ErrorInvalidParams,
                                      QStringLiteral("Invalid params: completion/complete requires a ref object and an "
                                                     "argument object with string name and value."));

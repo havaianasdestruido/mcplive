@@ -21,6 +21,7 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include "mcp/transport/mcplog.h"
 #endif
 #include "render/renderrequest.h"
+#include "startuptrace.h"
 #include <config-kdenlive.h>
 #include <project/projectmanager.h>
 
@@ -56,6 +57,7 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include <QCommandLineOption>
 #include <QCommandLineParser>
 #include <QDir>
+#include <QFile>
 #include <QIcon>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -64,6 +66,7 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include <QQuickStyle>
 #include <QQuickWindow>
 #include <QResource>
+#include <QStandardPaths>
 
 #include <QUndoGroup>
 #include <QUrl> //new
@@ -221,9 +224,66 @@ protected:
     }
 };
 
+// Craft theme QSS (Phase 30 data/artcraft/mcplive-craft.qss, A18 wiring).
+// The file was installed by nobody and loaded by nobody. Loading is
+// opt-in for now, on purpose: the shipped QSS is shallow (no :focus or
+// :disabled states in the Phase 30 version), so forcing it on every user
+// would hide keyboard focus. Enable with MCPLIVE_CRAFT_THEME=1 (installed
+// file) or MCPLIVE_CRAFT_QSS=/path/to/file.qss (explicit file, wins).
+// Making it a real user setting/default is a product decision once the
+// QSS covers focus/disabled/selection states (see A07 theme report).
+static void applyCraftThemeIfRequested(QApplication &app)
+{
+    QString qssPath = qEnvironmentVariable("MCPLIVE_CRAFT_QSS");
+    if (qssPath.isEmpty()) {
+        if (qEnvironmentVariable("MCPLIVE_CRAFT_THEME") != QLatin1String("1")) {
+            return;
+        }
+        qssPath = QStandardPaths::locate(QStandardPaths::GenericDataLocation, QStringLiteral("kdenlive/artcraft/mcplive-craft.qss"));
+        if (qssPath.isEmpty()) {
+            qssPath = QStandardPaths::locate(QStandardPaths::GenericDataLocation, QStringLiteral("mcplive/artcraft/mcplive-craft.qss"));
+        }
+    }
+    QFile qssFile(qssPath);
+    if (!qssPath.isEmpty() && qssFile.open(QIODevice::ReadOnly | QIODevice::Text)) {
+        app.setStyleSheet(app.styleSheet() + QString::fromUtf8(qssFile.readAll()));
+    }
+}
+
 int main(int argc, char *argv[])
 {
     int result = EXIT_SUCCESS;
+    StartupTrace::mark("main entry");
+#ifdef BUILD_MCP
+    // Fast path for the stdio bridge: it is a pure byte relay between the
+    // MCP client and the running GUI (see Mcp::runBridge) and never opens a
+    // window, so it must not pay for QApplication (display connection, icon
+    // theme, widget style, QML style, about data) before dispatch. It also
+    // has to work with no display at all, where QApplication would abort.
+    // Only the unambiguous form takes this path; combinations that the full
+    // parser rejects (--mcp/--mcp-http, positional arguments, --help,
+    // --version) fall through to the normal startup below so their error
+    // messages and exit codes stay exactly as before.
+    {
+        bool bridge = false;
+        bool fallThrough = false;
+        for (int i = 1; i < argc; ++i) {
+            if (qstrcmp(argv[i], "--mcp-bridge") == 0) {
+                bridge = true;
+            } else {
+                // Anything else (other modes, positionals, --help/--version,
+                // unknown options) keeps the full parser's behaviour.
+                fallThrough = true;
+            }
+        }
+        if (bridge && !fallThrough) {
+            Mcp::installStderrLogRedirect();
+            QCoreApplication app(argc, argv);
+            StartupTrace::mark("mcp-bridge fast path");
+            return Mcp::runBridge();
+        }
+    }
+#endif
 #ifdef BUILD_MCP
     // In --mcp/--mcp-bridge mode stdout is the MCP protocol channel, so divert Qt/KF/MLT
     // logging to stderr as early as possible, before the QApplication and
@@ -287,6 +347,7 @@ int main(int argc, char *argv[])
     KIconTheme::initTheme();
 
     Application app(argc, argv);
+    StartupTrace::mark("QApplication created");
 
     // Default to org.kde.desktop style unless the user forces another style
     if (qEnvironmentVariableIsEmpty("QT_QUICK_CONTROLS_STYLE")) {
@@ -295,6 +356,8 @@ int main(int argc, char *argv[])
 
     // trigger initialisation of proper application style
     KStyleManager::initStyle();
+
+    applyCraftThemeIfRequested(app);
 
     // Try to detect package type
     KdenlivePackageType packageType = getPackageType();
@@ -328,7 +391,7 @@ int main(int argc, char *argv[])
     QString otherText = i18n("Please report bugs to <a href=\"%1\">%2</a>", QStringLiteral("https://bugs.kde.org/enter_bug.cgi?product=kdenlive"),
                              QStringLiteral("https://bugs.kde.org/"));
 
-    KAboutData aboutData(QByteArray("kdenlive"), i18n("Kdenlive"), KDENLIVE_VERSION, i18n("An open source video editor."), KAboutLicense::GPL_V3,
+    KAboutData aboutData(QByteArray("mcplive"), i18n("MCPLive"), KDENLIVE_VERSION, i18n("An open source video editor."), KAboutLicense::GPL_V3,
                          i18n("Copyright © 2007–2025 Kdenlive authors"), otherText, QStringLiteral("https://kdenlive.org"));
     // main developers (alphabetical)
     aboutData.addAuthor(i18n("Jean-Baptiste Mardelle"), i18n("Core team member, main developer and maintainer, MLT, and KDE SC 4 / KF5 port"), QStringLiteral("jb@kdenlive.org"));
@@ -353,7 +416,7 @@ int main(int argc, char *argv[])
     aboutData.addCredit(i18n("Massimo Stella"), i18n("Core team member, expert advice, testing"));
 
     aboutData.setTranslator(i18nc("KDE translation teams", "KDE Translation Teams"), QString());
-    aboutData.setOrganizationDomain(QByteArray("kde.org"));
+    aboutData.setOrganizationDomain(QByteArray("ultimate.quack"));
 
     aboutData.addComponent(aboutData.displayName(), QString(), KDENLIVE_FULL_VERSION_STRING, aboutData.homepage());
 
@@ -362,7 +425,7 @@ int main(int argc, char *argv[])
     aboutData.addComponent(i18n("FFmpeg"), i18n("A complete, cross-platform solution to record, convert and stream audio and video."),
                            QString::fromLocal8Bit(av_version_info()), QStringLiteral("https://ffmpeg.org"));
 
-    aboutData.setDesktopFileName(QStringLiteral("org.kde.kdenlive"));
+    aboutData.setDesktopFileName(QStringLiteral("ultimate.quack.mcplive"));
 
     // Set application data
     KAboutData::setApplicationData(aboutData);
@@ -432,6 +495,7 @@ int main(int argc, char *argv[])
 
     // Parse command line
     parser.process(app);
+    StartupTrace::mark("command line parsed");
     aboutData.processCommandLine(&parser);
 
     if (parser.isSet(mcpBridgeOption)) {
@@ -705,7 +769,9 @@ int main(int argc, char *argv[])
         // App is crashing, delete config files and restart
         result = EXIT_CLEAN_RESTART;
     } else {
+        StartupTrace::mark("Core::build done, entering initGUI");
         pCore->initGUI(parser.value(mltPathOption), app.url, clipsToLoad);
+        StartupTrace::mark("initGUI done, entering event loop");
         result = app.exec();
     }
     Core::clean();

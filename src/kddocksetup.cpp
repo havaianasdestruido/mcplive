@@ -12,6 +12,7 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include <QDragMoveEvent>
 #include <QMimeData>
 #include <QObject>
+#include <QPointer>
 #include <QTabBar>
 
 #include <QPainter>
@@ -46,20 +47,43 @@ protected:
         switch (event->type()) {
         case QEvent::DragEnter: {
             auto *e = static_cast<QDragEnterEvent *>(event);
+            m_dragActivated = false;
+            m_lastMimeData = nullptr;
             e->accept();
             return true;
         }
+        case QEvent::DragLeave:
+            m_dragActivated = false;
+            m_lastMimeData = nullptr;
+            break;
         case QEvent::DragMove: {
+            // DragMove arrives at mouse-move rate for the whole drag. The
+            // previous code re-ran the mime checks and, while hovering the
+            // bin tab, open()+setAsCurrentTab()+setFocus() on *every* event
+            // (layout + paint churn under the drag). Cheap tab test first,
+            // mime verdict cached per drag, activation latched until the
+            // pointer leaves the tab.
             auto *e = static_cast<QDragMoveEvent *>(event);
             const int idx = m_qtTabBar->tabAt(e->position().toPoint());
-            if (idx >= 0) {
-                if (m_mimeHandler && m_mimeHandler(e->mimeData()) && m_coreTabBar->dockWidgetAt(idx) == m_coreDock && m_onDragEnteredTab) {
+            if (idx < 0 || m_coreTabBar->dockWidgetAt(idx) != m_coreDock) {
+                m_dragActivated = false;
+                if (idx >= 0) {
+                    e->ignore();
+                }
+                return true;
+            }
+            if (!m_dragActivated && m_onDragEnteredTab) {
+                if (e->mimeData() != m_lastMimeData) {
+                    m_lastMimeData = e->mimeData();
+                    m_lastMimeAccepted = !m_mimeHandler || m_mimeHandler(e->mimeData());
+                }
+                if (m_lastMimeAccepted) {
+                    m_dragActivated = true;
                     m_onDragEnteredTab();
                 }
-                e->ignore();
             }
+            e->ignore();
             return true;
-            break;
         }
         default:
             break;
@@ -74,6 +98,9 @@ private:
     KDDockWidgets::QtWidgets::TabBar *m_qtTabBar = nullptr;
     std::function<void()> m_onDragEnteredTab;
     std::function<bool(const QMimeData *)> m_mimeHandler;
+    const QMimeData *m_lastMimeData = nullptr;
+    bool m_lastMimeAccepted = false;
+    bool m_dragActivated = false;
 };
 
 class KdenliveDockTabBar : public KDDockWidgets::QtWidgets::TabBar
@@ -85,12 +112,16 @@ public:
         auto parentWidget = KDDockWidgets::QtCommon::View_qt::asQWidget(parent);
         setProperty("_breeze_force_frame", false);
         setDocumentMode(true);
-        parentWidget->setProperty("_breeze_force_frame", false);
+        if (parentWidget) {
+            parentWidget->setProperty("_breeze_force_frame", false);
+        }
         setContextMenuPolicy(Qt::CustomContextMenu);
         // The constructor of KDDockWidgets::QtWidgets::TabBar makes a QProxyStyle
         // that ends up taking ownership of the style for the entire application!
         if (QProxyStyle *proxy_style = qobject_cast<QProxyStyle *>(style())) {
-            proxy_style->baseStyle()->setParent(qApp);
+            if (proxy_style->baseStyle()) {
+                proxy_style->baseStyle()->setParent(qApp);
+            }
             proxy_style->setBaseStyle(QStyleFactory::create(qApp->style()->name()));
         }
         setPalette(qApp->palette());
@@ -104,15 +135,30 @@ public:
         connect(this, &KDDockWidgets::QtWidgets::TabBar::dockWidgetInserted, [&, this, controller](int index) {
             auto dock = controller->dockWidgetAt(index);
             if (dock && dock->view() && dock->uniqueName() == QStringLiteral("project_bin")) {
+                // dockWidgetInserted fires again every time the bin dock is
+                // re-tabbed into this tab bar; without this guard handlers
+                // stacked up and each DragMove activated the bin N times.
+                for (QObject *child : children()) {
+                    if (child->objectName() == QLatin1String("kdenliveBinTabDragHandler")) {
+                        return;
+                    }
+                }
                 KDDockWidgets::QtWidgets::DockWidget *qtDock = dynamic_cast<KDDockWidgets::QtWidgets::DockWidget *>(dock->view());
-                new DockTabDragHandler(
+                QPointer<KDDockWidgets::QtWidgets::DockWidget> qtDockGuard(qtDock);
+                auto *handler = new DockTabDragHandler(
                     dock, controller, this,
-                    [qtDock]() {
-                        qtDock->open();
-                        qtDock->setAsCurrentTab();
-                        qtDock->setFocus(Qt::OtherFocusReason);
+                    [qtDockGuard]() {
+                        // The bin dock may have been deleted (secondary
+                        // bin closed) while this tab bar lives on.
+                        if (!qtDockGuard) {
+                            return;
+                        }
+                        qtDockGuard->open();
+                        qtDockGuard->setAsCurrentTab();
+                        qtDockGuard->setFocus(Qt::OtherFocusReason);
                     },
                     [](const QMimeData *mime) { return mime && (mime->hasFormat("application/x-kdenlive-clip") || mime->hasUrls() || mime->hasText()); }, this);
+                handler->setObjectName(QStringLiteral("kdenliveBinTabDragHandler"));
             }
         });
     }
@@ -146,6 +192,9 @@ public:
         , m_controller(controller)
     {
         connect(pCore.get(), &Core::hideBars, this, [this](bool hide) {
+            if (!m_controller || !m_controller->view()) {
+                return;
+            }
             if (hide) {
 #if defined(Q_OS_WIN)
                 auto parentWidget = m_controller->view()->parentView();
@@ -201,7 +250,8 @@ public:
     void paintEvent(QPaintEvent *) override
     {
         QPainter p(this);
-        QColor separatorColor = hovered ? palette().highlight().color() : palette().midlight().color();
+        const QPalette &pal = palette();
+        QColor separatorColor = hovered ? pal.highlight().color() : pal.midlight().color();
         if (hovered) {
             separatorColor.setAlpha(128);
         }
@@ -209,13 +259,13 @@ public:
         pen.setWidth(2);
         if (m_controller->isVertical()) {
             // Vertical rect
-            p.fillRect(QWidget::rect(), palette().window());
+            p.fillRect(QWidget::rect(), pal.window());
             p.setPen(pen);
             p.drawLine(QWidget::rect().x(), QWidget::rect().y() + QWidget::rect().height() / 2, QWidget::rect().right(),
                        QWidget::rect().y() + QWidget::rect().height() / 2);
         } else {
             // Horizontal rect
-            p.fillRect(QWidget::rect(), palette().window());
+            p.fillRect(QWidget::rect(), pal.window());
             p.setPen(pen);
             p.drawLine(QWidget::rect().x() + QWidget::rect().width() / 2, QWidget::rect().top(), QWidget::rect().x() + QWidget::rect().width() / 2,
                        QWidget::rect().bottom());

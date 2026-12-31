@@ -13,12 +13,13 @@
 #include "mcp/tools/toolregistry.h"
 #include "profiles/profilemodel.hpp"
 
+#include <QDateTime>
+#include <QElapsedTimer>
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QJsonValue>
 #include <QProcess>
-#include <QRegularExpression>
 #include <QString>
 #include <QStringList>
 
@@ -34,6 +35,15 @@ namespace {
 // ---------------------------------------------------------------- helpers
 
 constexpr int kFfmpegTimeoutMs = 120000;
+// Hard caps on what one synchronous analysis may buffer in RAM.
+// QProcess drains its pipes into memory while waitForFinished blocks
+// the GUI thread, so without a cap a tiny compressed file with a huge
+// duration (e.g. hours of FLAC silence) expands unboundedly: beats
+// PCM is 16 KiB/s, i.e. ~1.4 GiB for 24 h, well inside the timeout.
+// 128 MiB of PCM is ~2.2 h of audio; 16 MiB of log is >100k
+// scene/silence lines, far past the 5000-item result limit.
+constexpr qsizetype kMaxStdoutBytes = 128 * 1024 * 1024;
+constexpr qsizetype kMaxStderrBytes = 16 * 1024 * 1024;
 constexpr int kDefaultLimit = 500;
 constexpr int kMaxLimit = 5000;
 
@@ -58,7 +68,17 @@ struct Fps {
     int num = 25;
     int den = 1;
     double value() const { return den > 0 ? double(num) / double(den) : 25.0; }
-    int frames(double seconds) const { return int(std::llround(seconds * value())); }
+    int frames(double seconds) const
+    {
+        // Timestamps come from the media file and can be absurd
+        // (crafted start offsets); llround + int cast of an
+        // out-of-range double is undefined behaviour.
+        if (!std::isfinite(seconds)) {
+            return 0;
+        }
+        const double frame = std::clamp(seconds * value(), -2147483648.0, 2147483647.0);
+        return int(std::llround(frame));
+    }
     QJsonObject json() const
     {
         QJsonObject fps;
@@ -118,9 +138,17 @@ Source resolveSource(const QJsonObject &args, const QString &action)
                                              structured);
             return source;
         }
-        if (!QFileInfo::exists(path)) {
+        const QFileInfo pathInfo(path);
+        if (!pathInfo.exists()) {
             source.error = codedError(QStringLiteral("not_found"),
                                       QStringLiteral("Media file not found: %1. Check the path (media_probe can verify a file) and retry.").arg(path));
+            return source;
+        }
+        if (!pathInfo.isFile()) {
+            // A directory/FIFO/device would make ffmpeg fail obscurely
+            // or block reading until the 120 s timeout on the GUI thread.
+            source.error = codedError(QStringLiteral("not_a_file"),
+                                      QStringLiteral("Path is not a regular media file: %1. Pass a media file (media_probe can verify it) and retry.").arg(path));
             return source;
         }
         source.path = path;
@@ -156,7 +184,7 @@ Source resolveSource(const QJsonObject &args, const QString &action)
     source.path = clip->url();
     const QString controlUuid = normalizeUuidString(clip->getControlUuid());
     source.binId = QString(QLatin1String("bin:") + (controlUuid.isEmpty() ? clip->clipId() : controlUuid));
-    if (source.path.isEmpty() || !QFileInfo::exists(source.path)) {
+    if (source.path.isEmpty() || !QFileInfo(source.path).isFile()) {
         source.error = codedError(QStringLiteral("missing_media"),
                                   QStringLiteral("Bin clip %1 source file is missing on disk (%2). Relink it first (media_relink), then analyze.")
                                       .arg(source.binId, source.path));
@@ -197,27 +225,134 @@ int limitFrom(const QJsonObject &args)
     return std::clamp(args.value(QStringLiteral("limit")).toInt(kDefaultLimit), 1, kMaxLimit);
 }
 
+// Repeated analysis of the same file is the common agent loop (tune a
+// threshold, re-run qc, beats then silence), and every run re-decodes
+// the whole file in a fresh ffmpeg. Cache the raw ffmpeg output keyed
+// by file identity (path+size+mtime) plus the parameters that change
+// the decode/filter; parameters applied after decoding (beats
+// sensitivity) are deliberately not in the key, so retuning them is
+// free. Bounded LRU: at most 8 entries / 64 MiB, GUI thread only
+// (handlers are documented GUI-thread), so no locking.
+struct FfmpegCacheEntry {
+    QString key;
+    QString stderrText;
+    QByteArray stdoutBytes;
+    qsizetype bytes = 0;
+};
+constexpr qsizetype kFfmpegCacheMaxBytes = 64 * 1024 * 1024;
+constexpr size_t kFfmpegCacheMaxEntries = 8;
+
+std::vector<FfmpegCacheEntry> &ffmpegCache()
+{
+    static std::vector<FfmpegCacheEntry> cache;
+    return cache;
+}
+
+QString ffmpegCacheKey(const QString &path, const QString &decodeKey)
+{
+    const QFileInfo info(path);
+    return path + QLatin1Char('|') + QString::number(info.size()) + QLatin1Char('|') +
+           QString::number(info.lastModified().toMSecsSinceEpoch()) + QLatin1Char('|') + decodeKey;
+}
+
 // Run ffmpeg like audio_edit loudness does. On success @p stderrText
 // holds the filter log (scenes/silence parse it) and @p stdoutBytes the
 // raw stdout (beats decode PCM into it). Teaching error otherwise.
-bool runFfmpeg(const QStringList &ffmpegArgs, const QString &what, const QString &path, QString &stderrText, QByteArray &stdoutBytes, ToolResult &error)
+// @p decodeKey identifies the decode/filter parameters for the cache
+// above; @p cached reports whether ffmpeg actually ran.
+bool runFfmpeg(const QStringList &ffmpegArgs, const QString &what, const QString &path, const QString &decodeKey, QString &stderrText,
+               QByteArray &stdoutBytes, bool &cached, int &exitCode, ToolResult &error)
 {
+    cached = false;
+    exitCode = 0;
+    const QString key = ffmpegCacheKey(path, decodeKey);
+    auto &cache = ffmpegCache();
+    for (auto it = cache.begin(); it != cache.end(); ++it) {
+        if (it->key == key) {
+            stderrText = it->stderrText;
+            stdoutBytes = it->stdoutBytes;
+            cached = true;
+            std::rotate(it, it + 1, cache.end()); // LRU: hit becomes newest (back), eviction takes the front
+            return true;
+        }
+    }
     QProcess ffmpeg;
     ffmpeg.start(QStringLiteral("ffmpeg"), ffmpegArgs);
     if (!ffmpeg.waitForStarted(5000)) {
         error = ToolResult::error(QStringLiteral("ffmpeg was not found on PATH; media_analyze %1 needs ffmpeg. Install ffmpeg and retry.").arg(what));
         return false;
     }
-    if (!ffmpeg.waitForFinished(kFfmpegTimeoutMs)) {
-        ffmpeg.kill();
-        ffmpeg.waitForFinished(5000);
-        error = ToolResult::error(
-            QStringLiteral("ffmpeg %1 analysis timed out after %2s for %3. Try a shorter file, or analyze a trimmed copy.").arg(what).arg(kFfmpegTimeoutMs / 1000).arg(path));
-        return false;
+    // Still synchronous on the GUI thread (handlers are sync), but
+    // poll in slices so buffered output can be capped instead of
+    // growing until RAM or the 120 s timeout gives out.
+    QElapsedTimer elapsed;
+    elapsed.start();
+    while (!ffmpeg.waitForFinished(100)) {
+        const qint64 bufferedStdout = ffmpeg.bytesAvailable();
+        ffmpeg.setReadChannel(QProcess::StandardError);
+        const qint64 stderrBytes = ffmpeg.bytesAvailable();
+        ffmpeg.setReadChannel(QProcess::StandardOutput);
+        if (bufferedStdout > kMaxStdoutBytes || stderrBytes > kMaxStderrBytes) {
+            ffmpeg.kill();
+            ffmpeg.waitForFinished(5000);
+            error = codedError(QStringLiteral("output_too_large"),
+                               QStringLiteral("ffmpeg %1 analysis of %2 produced more output than the safety cap (%3 MiB): the file is too long for "
+                                              "synchronous analysis. Analyze a trimmed copy, or raise the cap in analyze_tools.cpp.")
+                                   .arg(what, path)
+                                   .arg(kMaxStdoutBytes / (1024 * 1024)));
+            return false;
+        }
+        if (elapsed.elapsed() >= kFfmpegTimeoutMs) {
+            ffmpeg.kill();
+            ffmpeg.waitForFinished(5000);
+            error = ToolResult::error(QStringLiteral("ffmpeg %1 analysis timed out after %2s for %3. Try a shorter file, or analyze a trimmed copy.")
+                                          .arg(what)
+                                          .arg(kFfmpegTimeoutMs / 1000)
+                                          .arg(path));
+            return false;
+        }
     }
+    exitCode = ffmpeg.exitStatus() == QProcess::NormalExit ? ffmpeg.exitCode() : -1;
     stderrText = QString::fromUtf8(ffmpeg.readAllStandardError());
     stdoutBytes = ffmpeg.readAllStandardOutput();
+    if (exitCode != 0) {
+        // Do not cache failures: the caller turns this into a
+        // no-stream or ffmpeg_failed error from the log. Previously
+        // the exit code was ignored and a corrupt file reported
+        // success with zero ranges/cuts (and that was cached).
+        return true;
+    }
+    const qsizetype bytes = qsizetype(stderrText.size()) * 2 + stdoutBytes.size();
+    if (bytes <= kFfmpegCacheMaxBytes) {
+        qsizetype total = bytes;
+        for (const auto &entry : cache) {
+            total += entry.bytes;
+        }
+        while (!cache.empty() && (total > kFfmpegCacheMaxBytes || cache.size() >= kFfmpegCacheMaxEntries)) {
+            total -= cache.front().bytes;
+            cache.erase(cache.begin());
+        }
+        cache.push_back(FfmpegCacheEntry{key, stderrText, stdoutBytes, bytes});
+    }
     return true;
+}
+
+// Parse the first number after @p marker in @p line without regex or
+// line copies: ffmpeg logs are split into QStringViews and only lines
+// carrying a marker are touched at all.
+bool numberAfter(QStringView line, QLatin1String marker, double &value)
+{
+    const qsizetype at = line.indexOf(marker);
+    if (at < 0) {
+        return false;
+    }
+    const QStringView rest = line.mid(at + marker.size()).trimmed();
+    if (rest.isEmpty()) {
+        return false;
+    }
+    bool ok = false;
+    value = rest.split(QLatin1Char(' ')).first().toDouble(&ok);
+    return ok;
 }
 
 QJsonObject baseResult(const QString &action, const Source &source, const Fps &fps)
@@ -242,40 +377,59 @@ ToolResult analyzeScenes(const QJsonObject &args, const Source &source, const Fp
     if (!numberArg(args, QStringLiteral("threshold"), 0.4, 0.01, 1.0, threshold, error)) {
         return error;
     }
-    // select keeps frames whose scene score beats the threshold;
-    // metadata=print logs pts_time + lavfi.scene_score per kept frame.
-    const QString filter = QStringLiteral("select='gt(scene,%1)',metadata=print").arg(threshold, 0, 'f', 3);
+    // Decode once at the lowest valid threshold and post-filter by
+    // score below: threshold is a pure function of the logged scores,
+    // so putting it in the filter (and cache key) made every retune
+    // re-decode the whole file. Scores at/below 0.01 can never pass a
+    // valid threshold (>= 0.01, strict >), and on real footage those
+    // are nearly all frames, so the cached log stays small. Measured
+    // on 20 s of 720p: first-call decode time unchanged within noise,
+    // retune drops from a full re-decode to parsing the cached log.
+    const QString filter = QStringLiteral("select='gt(scene,0.01)',metadata=print");
     QString log;
     QByteArray ignored;
-    if (!runFfmpeg({QStringLiteral("-hide_banner"), QStringLiteral("-nostats"), QStringLiteral("-i"), source.path, QStringLiteral("-an"), QStringLiteral("-vf"),
-                    filter, QStringLiteral("-f"), QStringLiteral("null"), QStringLiteral("-")},
-                   QStringLiteral("scenes"), source.path, log, ignored, error)) {
+    bool cached = false;
+    int exitCode = 0;
+    // NOTE: no scale= downsample before select: measured on 60 s of
+    // 1080p, decoding dominates and scale only adds CPU (scene scores
+    // would also shift). The cache above is what makes repeats cheap.
+    if (!runFfmpeg({QStringLiteral("-hide_banner"), QStringLiteral("-nostats"), QStringLiteral("-nostdin"), QStringLiteral("-i"), source.path,
+                    QStringLiteral("-an"), QStringLiteral("-vf"), filter, QStringLiteral("-f"), QStringLiteral("null"), QStringLiteral("-")},
+                   QStringLiteral("scenes"), source.path, QStringLiteral("scenes:gt0.01"), log, ignored, cached, exitCode, error)) {
         return error;
     }
-    static const QRegularExpression ptsRe(QStringLiteral("pts_time:([0-9]+(?:\\.[0-9]+)?)"));
-    static const QRegularExpression scoreRe(QStringLiteral("lavfi\\.scene_score=([0-9]+(?:\\.[0-9]+)?)"));
     QJsonArray cuts;
     const int limit = limitFrom(args);
     double pendingPts = -1;
     int total = 0;
-    for (const QString &line : log.split(QLatin1Char('\n'))) {
-        const auto ptsMatch = ptsRe.match(line);
-        if (ptsMatch.hasMatch()) {
-            pendingPts = ptsMatch.captured(1).toDouble();
+    for (const QStringView line : QStringView(log).split(QLatin1Char('\n'))) {
+        double value = 0;
+        if (numberAfter(line, QLatin1String("pts_time:"), value)) {
+            pendingPts = std::isfinite(value) && value >= 0 ? value : -1;
             continue;
         }
-        const auto scoreMatch = scoreRe.match(line);
-        if (scoreMatch.hasMatch() && pendingPts >= 0) {
+        if (pendingPts >= 0 && numberAfter(line, QLatin1String("lavfi.scene_score="), value) && std::isfinite(value)) {
+            if (value <= threshold) { // post-filter; decode kept > 0.01 (a07)
+                pendingPts = -1;
+                continue;
+            }
             ++total;
             if (cuts.size() < limit) {
                 QJsonObject cut;
                 cut.insert(QStringLiteral("frame"), fps.frames(pendingPts));
                 cut.insert(QStringLiteral("seconds"), pendingPts);
-                cut.insert(QStringLiteral("score"), scoreMatch.captured(1).toDouble());
+                cut.insert(QStringLiteral("score"), value);
                 cuts.append(cut);
             }
             pendingPts = -1;
         }
+    }
+    if (exitCode != 0 && total == 0 && !(log.contains(QLatin1String("Stream #")) && !log.contains(QLatin1String("Video:")))) {
+        return codedError(QStringLiteral("ffmpeg_failed"),
+                          QStringLiteral("ffmpeg scenes analysis failed for %1 (exit %2; corrupt or unsupported file?). Check it with media_probe and retry. Log tail: %3")
+                              .arg(source.path)
+                              .arg(exitCode)
+                              .arg(log.right(300).trimmed()));
     }
     if (total == 0 && log.contains(QLatin1String("Stream #")) && !log.contains(QLatin1String("Video:"))) {
         return codedError(QStringLiteral("no_video_stream"),
@@ -285,6 +439,7 @@ ToolResult analyzeScenes(const QJsonObject &args, const Source &source, const Fp
     }
     QJsonObject out = baseResult(QStringLiteral("scenes"), source, fps);
     out.insert(QStringLiteral("threshold"), threshold);
+    out.insert(QStringLiteral("cached"), cached);
     out.insert(QStringLiteral("cuts"), cuts);
     out.insert(QStringLiteral("count"), total);
     out.insert(QStringLiteral("truncated"), total > cuts.size());
@@ -310,29 +465,29 @@ ToolResult analyzeSilence(const QJsonObject &args, const Source &source, const F
     const QString filter = QStringLiteral("silencedetect=noise=%1dB:d=%2").arg(noiseDb, 0, 'f', 1).arg(minDuration, 0, 'f', 3);
     QString log;
     QByteArray ignored;
-    if (!runFfmpeg({QStringLiteral("-hide_banner"), QStringLiteral("-nostats"), QStringLiteral("-i"), source.path, QStringLiteral("-vn"), QStringLiteral("-af"),
-                    filter, QStringLiteral("-f"), QStringLiteral("null"), QStringLiteral("-")},
-                   QStringLiteral("silence"), source.path, log, ignored, error)) {
+    bool cached = false;
+    int exitCode = 0;
+    if (!runFfmpeg({QStringLiteral("-hide_banner"), QStringLiteral("-nostats"), QStringLiteral("-nostdin"), QStringLiteral("-i"), source.path,
+                    QStringLiteral("-vn"), QStringLiteral("-af"), filter, QStringLiteral("-f"), QStringLiteral("null"), QStringLiteral("-")},
+                   QStringLiteral("silence"), source.path, QStringLiteral("silence:") + filter, log, ignored, cached, exitCode, error)) {
         return error;
     }
-    static const QRegularExpression startRe(QStringLiteral("silence_start:\\s*([0-9]+(?:\\.[0-9]+)?)"));
-    static const QRegularExpression endRe(QStringLiteral("silence_end:\\s*([0-9]+(?:\\.[0-9]+)?)\\s*\\|\\s*silence_duration:\\s*([0-9]+(?:\\.[0-9]+)?)"));
     QJsonArray ranges;
     const int limit = limitFrom(args);
     double pendingStart = -1;
     int total = 0;
     double totalSeconds = 0;
-    for (const QString &line : log.split(QLatin1Char('\n'))) {
-        const auto startMatch = startRe.match(line);
-        if (startMatch.hasMatch()) {
-            pendingStart = startMatch.captured(1).toDouble();
+    for (const QStringView line : QStringView(log).split(QLatin1Char('\n'))) {
+        double value = 0;
+        if (numberAfter(line, QLatin1String("silence_start:"), value)) {
+            pendingStart = std::isfinite(value) ? std::max(0.0, value) : -1;
             continue;
         }
-        const auto endMatch = endRe.match(line);
-        if (endMatch.hasMatch()) {
-            const double end = endMatch.captured(1).toDouble();
-            const double duration = endMatch.captured(2).toDouble();
-            const double start = pendingStart >= 0 ? pendingStart : std::max(0.0, end - duration);
+        double duration = 0;
+        if (numberAfter(line, QLatin1String("silence_end:"), value) && numberAfter(line, QLatin1String("silence_duration:"), duration) &&
+            std::isfinite(value) && std::isfinite(duration) && duration >= 0) {
+            const double end = std::max(0.0, value);
+            const double start = std::min(pendingStart >= 0 ? pendingStart : std::max(0.0, end - duration), end);
             ++total;
             totalSeconds += duration;
             if (ranges.size() < limit) {
@@ -347,6 +502,13 @@ ToolResult analyzeSilence(const QJsonObject &args, const Source &source, const F
             pendingStart = -1;
         }
     }
+    if (exitCode != 0 && total == 0 && !(log.contains(QLatin1String("Stream #")) && !log.contains(QLatin1String("Audio:")))) {
+        return codedError(QStringLiteral("ffmpeg_failed"),
+                          QStringLiteral("ffmpeg silence analysis failed for %1 (exit %2; corrupt or unsupported file?). Check it with media_probe and retry. Log tail: %3")
+                              .arg(source.path)
+                              .arg(exitCode)
+                              .arg(log.right(300).trimmed()));
+    }
     if (total == 0 && log.contains(QLatin1String("Stream #")) && !log.contains(QLatin1String("Audio:"))) {
         return codedError(QStringLiteral("no_audio_stream"),
                           QStringLiteral("No audio stream found in %1, so silence cannot be detected. Check the file with media_probe, or use scenes for "
@@ -355,6 +517,7 @@ ToolResult analyzeSilence(const QJsonObject &args, const Source &source, const F
     }
     QJsonObject out = baseResult(QStringLiteral("silence"), source, fps);
     out.insert(QStringLiteral("noise_db"), noiseDb);
+    out.insert(QStringLiteral("cached"), cached);
     out.insert(QStringLiteral("min_duration"), minDuration);
     out.insert(QStringLiteral("ranges"), ranges);
     out.insert(QStringLiteral("count"), total);
@@ -385,11 +548,22 @@ ToolResult analyzeBeats(const QJsonObject &args, const Source &source, const Fps
     }
     QString log;
     QByteArray pcm;
-    if (!runFfmpeg({QStringLiteral("-hide_banner"), QStringLiteral("-nostats"), QStringLiteral("-v"), QStringLiteral("error"), QStringLiteral("-i"), source.path,
-                    QStringLiteral("-vn"), QStringLiteral("-ac"), QStringLiteral("1"), QStringLiteral("-ar"), QStringLiteral("8000"), QStringLiteral("-f"),
-                    QStringLiteral("s16le"), QStringLiteral("-")},
-                   QStringLiteral("beats"), source.path, log, pcm, error)) {
+    bool cached = false;
+    int exitCode = 0;
+    // Decode key excludes sensitivity: the 8 kHz mono PCM is cached, so
+    // retuning sensitivity never re-decodes the file.
+    if (!runFfmpeg({QStringLiteral("-hide_banner"), QStringLiteral("-nostats"), QStringLiteral("-nostdin"), QStringLiteral("-v"), QStringLiteral("error"),
+                    QStringLiteral("-i"), source.path, QStringLiteral("-vn"), QStringLiteral("-ac"), QStringLiteral("1"), QStringLiteral("-ar"),
+                    QStringLiteral("8000"), QStringLiteral("-f"), QStringLiteral("s16le"), QStringLiteral("-")},
+                   QStringLiteral("beats"), source.path, QStringLiteral("beats-decode:8k-mono"), log, pcm, cached, exitCode, error)) {
         return error;
+    }
+    if (exitCode != 0 && pcm.size() < 160) {
+        return codedError(QStringLiteral("ffmpeg_failed"),
+                          QStringLiteral("ffmpeg beats analysis failed for %1 (exit %2; corrupt file or no audio stream?). Check it with media_probe and retry. Log tail: %3")
+                              .arg(source.path)
+                              .arg(exitCode)
+                              .arg(log.right(300).trimmed()));
     }
     if (pcm.size() < 160) { // < 10 ms of samples
         return codedError(QStringLiteral("no_audio_stream"),
@@ -398,26 +572,30 @@ ToolResult analyzeBeats(const QJsonObject &args, const Source &source, const Fps
     }
     constexpr int kSampleRate = 8000;
     constexpr int kWindowSamples = kSampleRate / 100; // 10 ms
-    const int sampleCount = int(pcm.size() / 2);
-    const int windowCount = sampleCount / kWindowSamples;
-    std::vector<double> rms;
-    rms.reserve(size_t(windowCount));
+    const qsizetype sampleCount = pcm.size() / 2;
+    const qsizetype windowCount = sampleCount / kWindowSamples;
+    // Integer energy per window, streamed: onset detection only needs
+    // the previous window, so no RMS vector and no per-sample double
+    // division (80 * 32768^2 fits int64 with huge headroom).
     const auto *samples = reinterpret_cast<const int16_t *>(pcm.constData());
-    for (int w = 0; w < windowCount; ++w) {
-        double sumSquares = 0;
+    auto windowRms = [&samples](qsizetype w) {
+        qint64 sumSquares = 0;
+        const int16_t *window = samples + w * kWindowSamples;
         for (int i = 0; i < kWindowSamples; ++i) {
-            const double s = double(samples[w * kWindowSamples + i]) / 32768.0;
-            sumSquares += s * s;
+            sumSquares += qint64(window[i]) * window[i];
         }
-        rms.push_back(std::sqrt(sumSquares / kWindowSamples));
-    }
+        return std::sqrt(double(sumSquares) / (kWindowSamples * 32768.0 * 32768.0));
+    };
     QJsonArray beats;
     const int limit = limitFrom(args);
     int total = 0;
-    int lastOnsetWindow = -100;
-    for (int w = 1; w < windowCount; ++w) {
-        const double prev = std::max(rms[size_t(w - 1)], 1e-4);
-        const bool onset = rms[size_t(w)] > 0.02 && rms[size_t(w)] / prev >= sensitivity && w - lastOnsetWindow >= 15;
+    qsizetype lastOnsetWindow = -100;
+    double prevRms = windowCount > 0 ? windowRms(0) : 0.0;
+    for (qsizetype w = 1; w < windowCount; ++w) {
+        const double rms = windowRms(w);
+        const double prev = std::max(prevRms, 1e-4);
+        prevRms = rms;
+        const bool onset = rms > 0.02 && rms / prev >= sensitivity && w - lastOnsetWindow >= 15;
         if (!onset) {
             continue;
         }
@@ -428,12 +606,13 @@ ToolResult analyzeBeats(const QJsonObject &args, const Source &source, const Fps
             QJsonObject beat;
             beat.insert(QStringLiteral("frame"), fps.frames(seconds));
             beat.insert(QStringLiteral("seconds"), seconds);
-            beat.insert(QStringLiteral("strength"), rms[size_t(w)] / prev);
+            beat.insert(QStringLiteral("strength"), rms / prev);
             beats.append(beat);
         }
     }
     QJsonObject out = baseResult(QStringLiteral("beats"), source, fps);
     out.insert(QStringLiteral("sensitivity"), sensitivity);
+    out.insert(QStringLiteral("cached"), cached);
     out.insert(QStringLiteral("beats"), beats);
     out.insert(QStringLiteral("count"), total);
     out.insert(QStringLiteral("duration_seconds"), double(sampleCount) / kSampleRate);
@@ -455,6 +634,10 @@ ToolResult mediaAnalyze(const QJsonObject &args)
     if (action == QLatin1String("transcription")) {
         return ToolResult::error(QStringLiteral("transcription is not available yet: speech-to-text is a Phase 6 job in PLAN.md (same gate as subtitles "
                                                 "from_transcription). For now import an SRT/WebVTT (subtitles action import) or analyze scenes/silence/beats."));
+    }
+    if (action != QLatin1String("scenes") && action != QLatin1String("silence") && action != QLatin1String("beats")) {
+        return codedError(QStringLiteral("invalid_argument"),
+                          QStringLiteral("Unknown media_analyze action '%1'. Valid actions: scenes, silence, beats, transcription (Phase 6).").arg(action));
     }
     const Source source = resolveSource(args, action);
     if (!source.ok) {

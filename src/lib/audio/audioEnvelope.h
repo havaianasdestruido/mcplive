@@ -93,7 +93,7 @@ private:
     size_t m_offset;
     const int m_clipId;
     const size_t m_startpos;
-    size_t m_envelopeSize;
+    size_t m_envelopeSize = 0;
 
 Q_SIGNALS:
     void envelopeReady(AudioEnvelope *envelope);

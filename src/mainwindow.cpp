@@ -117,9 +117,11 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include <QFileDialog>
 #include <QMenu>
 #include <QMenuBar>
+#include <QPointer>
 #include <QProxyStyle>
 #include <QPushButton>
 #include <QScreen>
+#include <QSet>
 #include <QStandardPaths>
 #include <QStatusBar>
 #include <QStyleFactory>
@@ -462,6 +464,13 @@ void MainWindow::init()
     QAction *cleanHistory = actionCollection()->action(QStringLiteral("clear_undo_history"));
 
     m_undoView = new QUndoView();
+    // History entries are single-line labels of uniform height; without
+    // this the list view measures items as the (unbounded) undo stack
+    // grows, and batched layout keeps a large history from relayouting
+    // in one GUI-thread pass when the dock is shown.
+    m_undoView->setUniformItemSizes(true);
+    m_undoView->setLayoutMode(QListView::Batched);
+    m_undoView->setBatchSize(100);
     m_undoView->setCleanIcon(QIcon::fromTheme(QStringLiteral("edit-clear")));
     m_undoView->setEmptyLabel(i18n("Clean"));
     m_undoView->setGroup(m_commandStack);
@@ -544,8 +553,10 @@ void MainWindow::init()
     basketButton->setIcon(QIcon::fromTheme(QStringLiteral("favorite")));
 
     auto *toolButtonAction = qobject_cast<QWidgetAction *>(actionCollection()->action(QStringLiteral("favorite_effects")));
-    toolButtonAction->setDefaultWidget(basketButton);
-    connect(toolButtonAction, &QAction::triggered, basketButton, &QToolButton::showMenu);
+    if (toolButtonAction) {
+        toolButtonAction->setDefaultWidget(basketButton);
+        connect(toolButtonAction, &QAction::triggered, basketButton, &QToolButton::showMenu);
+    }
     connect(m_effectBasket, &EffectBasket::activateAsset, menu, &QMenu::close);
 
     // Render button
@@ -554,7 +565,9 @@ void MainWindow::init()
     timelineRender->setMenu(tlrMenu);
     connect(this, &MainWindow::setRenderProgress, timelineRender, &ProgressButton::setProgress);
     auto *renderButtonAction = qobject_cast<QWidgetAction *>(actionCollection()->action(QStringLiteral("project_render_button")));
-    renderButtonAction->setDefaultWidget(timelineRender);
+    if (renderButtonAction) {
+        renderButtonAction->setDefaultWidget(timelineRender);
+    }
 
     // Timeline preview button
     ProgressButton *timelinePreview = new ProgressButton(i18n("Rendering preview"), 1000, this);
@@ -562,15 +575,17 @@ void MainWindow::init()
     timelinePreview->setMenu(tlMenu);
     connect(this, &MainWindow::setPreviewProgress, timelinePreview, &ProgressButton::setProgress);
     auto *previewButtonAction = qobject_cast<QWidgetAction *>(actionCollection()->action(QStringLiteral("timeline_preview_button")));
-    previewButtonAction->setDefaultWidget(timelinePreview);
+    if (previewButtonAction) {
+        previewButtonAction->setDefaultWidget(timelinePreview);
+    }
 
     // Since not all widgets are added yet, don't use the Save flag now
     setupGUI(KXmlGuiWindow::ToolBar | KXmlGuiWindow::StatusBar | KXmlGuiWindow::Create);
 
     // Remove secondary cut shortcut conflicting with extract action
     QAction *officialCut = actionCollection()->action(KStandardAction::name(KStandardAction::Cut));
-    QList<QKeySequence> cutShortcuts = officialCut->shortcuts();
-    if (cutShortcuts.size() > 1) {
+    QList<QKeySequence> cutShortcuts = officialCut ? officialCut->shortcuts() : QList<QKeySequence>();
+    if (officialCut && cutShortcuts.size() > 1) {
         if (cutShortcuts.at(1) == QKeySequence(Qt::SHIFT | Qt::Key_Delete)) {
             cutShortcuts.takeLast();
             officialCut->setShortcuts(cutShortcuts);
@@ -580,15 +595,19 @@ void MainWindow::init()
     // First delete the default help action
     QAction *officialHelp = actionCollection()->action(KStandardAction::name(KStandardAction::HelpContents));
     // Save and later restore any custom shortcuts
-    QList<QKeySequence> helpShortcuts = officialHelp->shortcuts();
-    actionCollection()->removeAction(officialHelp);
+    QList<QKeySequence> helpShortcuts = officialHelp ? officialHelp->shortcuts() : QList<QKeySequence>();
+    if (officialHelp) {
+        actionCollection()->removeAction(officialHelp);
+    }
     // Now recreate our own
     KStandardAction::helpContents(this, &MainWindow::appHelpActivated, actionCollection());
     officialHelp = actionCollection()->action(KStandardAction::name(KStandardAction::HelpContents));
-    officialHelp->setShortcuts(helpShortcuts);
+    if (officialHelp) {
+        officialHelp->setShortcuts(helpShortcuts);
+    }
     // Replug it in the Help menu
-    QMenu *helpMenu = static_cast<QMenu *>(factory()->container(QStringLiteral("help"), this));
-    if (helpMenu) {
+    QMenu *helpMenu = factory() ? qobject_cast<QMenu *>(factory()->container(QStringLiteral("help"), this)) : nullptr;
+    if (helpMenu && officialHelp) {
         QAction *whatsThis = actionCollection()->action(KStandardAction::name(KStandardAction::WhatsThis));
         helpMenu->insertAction(whatsThis, officialHelp);
     }
@@ -702,11 +721,15 @@ void MainWindow::init()
 
     QAction *const showMenuBarAction = actionCollection()->action(KStandardAction::name(KStandardAction::ShowMenubar));
     // FIXME: workaround for BUG 171080
-    showMenuBarAction->setChecked(!menuBar()->isHidden());
+    if (showMenuBarAction) {
+        showMenuBarAction->setChecked(!menuBar()->isHidden());
+    }
 
     // after the QMenuBar has been initialised
-    m_hamburgerMenu->setMenuBar(menuBar());
-    m_hamburgerMenu->setShowMenuBarAction(showMenuBarAction);
+    if (m_hamburgerMenu) {
+        m_hamburgerMenu->setMenuBar(menuBar());
+        m_hamburgerMenu->setShowMenuBarAction(showMenuBarAction);
+    }
 
     connect(toolBar(), &KToolBar::visibilityChanged, this, [&](bool visible) {
         if (visible && !toolBar()->actions().contains(m_hamburgerMenu)) {
@@ -778,9 +801,10 @@ void MainWindow::loadBins(QStringList binInfo)
             ix = 1;
             bin = m_binWidgets.at(ix);
         }
-        auto toDelete = bin->parentWidget();
+        QWidget *toDelete = bin->parentWidget();
         m_binWidgets.takeAt(ix);
-        delete toDelete;
+        // No dock parent: delete the Bin itself instead of leaking it.
+        delete (toDelete ? toDelete : static_cast<QWidget *>(bin));
     }
 
     // Create missing bins
@@ -806,6 +830,9 @@ void MainWindow::loadContainerActions()
     // Build all actions using the static_cast<QMenu *>(factory()->container method
     // That need to be rebuild when updating the ui.rc file
 
+    if (!factory()) {
+        return;
+    }
     // Ensure the "Monitor Config" menu doesn't replace the settings dialog on Mac because of text heuristics
     auto *monitorConfig = qobject_cast<QMenu *>(factory()->container(QStringLiteral("monitor_config"), this));
     if (monitorConfig) {
@@ -813,25 +840,27 @@ void MainWindow::loadContainerActions()
     }
 
     // Connect monitor overlay info menu.
-    QMenu *monitorOverlay = static_cast<QMenu *>(factory()->container(QStringLiteral("monitor_config_overlay"), this));
+    QMenu *monitorOverlay = qobject_cast<QMenu *>(factory()->container(QStringLiteral("monitor_config_overlay"), this));
     if (monitorOverlay) {
-        connect(monitorOverlay, &QMenu::triggered, this, &MainWindow::slotSwitchMonitorOverlay);
+        connect(monitorOverlay, &QMenu::triggered, this, &MainWindow::slotSwitchMonitorOverlay, Qt::UniqueConnection);
 
-        m_projectMonitor->setupMenu(static_cast<QMenu *>(factory()->container(QStringLiteral("monitor_go"), this)), monitorOverlay, m_playZone,
-                                    m_playZoneFromCursor, m_loopZone, m_loopClip);
-        m_clipMonitor->setupMenu(static_cast<QMenu *>(factory()->container(QStringLiteral("monitor_go"), this)), monitorOverlay, m_playZone,
-                                 m_playZoneFromCursor, m_loopZone, nullptr);
+        QMenu *monitorGo = qobject_cast<QMenu *>(factory()->container(QStringLiteral("monitor_go"), this));
+        m_projectMonitor->setupMenu(monitorGo, monitorOverlay, m_playZone, m_playZoneFromCursor, m_loopZone, m_loopClip);
+        m_clipMonitor->setupMenu(monitorGo, monitorOverlay, m_playZone, m_playZoneFromCursor, m_loopZone, nullptr);
     }
 
-    QMenu *clipInTimeline = static_cast<QMenu *>(factory()->container(QStringLiteral("clip_in_timeline"), this));
-    clipInTimeline->setIcon(QIcon::fromTheme(QStringLiteral("go-jump")));
+    if (QMenu *clipInTimeline = qobject_cast<QMenu *>(factory()->container(QStringLiteral("clip_in_timeline"), this))) {
+        clipInTimeline->setIcon(QIcon::fromTheme(QStringLiteral("go-jump")));
+    }
 
-    QMenu *m = static_cast<QMenu *>(factory()->container(QStringLiteral("video_effects_menu"), this));
-    connect(m, &QMenu::triggered, this, &MainWindow::slotAddEffect);
+    if (QMenu *m = qobject_cast<QMenu *>(factory()->container(QStringLiteral("video_effects_menu"), this))) {
+        connect(m, &QMenu::triggered, this, &MainWindow::slotAddEffect, Qt::UniqueConnection);
+    }
 
-    QMenu *addMenu = static_cast<QMenu *>(factory()->container(QStringLiteral("generators"), this));
-    Generators::getGenerators(KdenliveSettings::producerslist(), addMenu);
-    connect(addMenu, &QMenu::triggered, this, &MainWindow::buildGenerator);
+    if (QMenu *addMenu = qobject_cast<QMenu *>(factory()->container(QStringLiteral("generators"), this))) {
+        Generators::getGenerators(KdenliveSettings::producerslist(), addMenu);
+        connect(addMenu, &QMenu::triggered, this, &MainWindow::buildGenerator, Qt::UniqueConnection);
+    }
 }
 
 MainWindow::~MainWindow()
@@ -924,8 +953,11 @@ bool MainWindow::queryClose()
 
 void MainWindow::buildGenerator(QAction *action)
 {
+    if (!action) {
+        return;
+    }
     Generators gen(action->data().toString(), this);
-    if (gen.exec() == QDialog::Accepted) {
+    if (gen.exec() == QDialog::Accepted && pCore->activeBin()) {
         pCore->activeBin()->slotAddClipToProject(gen.getSavedClip());
     }
 }
@@ -956,10 +988,12 @@ void MainWindow::saveNewToolbarConfig()
     }
 
     // hack to be able to insert the hamburger menu at the first position
-    QAction *const firstChild = toolBar()->actionAt(toolBar()->height() / 2, toolBar()->height() / 2);
-    QAction *const separator = toolBar()->insertSeparator(firstChild);
-    toolBar()->insertAction(separator, m_hamburgerMenu);
-    m_hamburgerMenu->hideActionsOf(toolBar());
+    if (m_hamburgerMenu && toolBar()) {
+        QAction *const firstChild = toolBar()->actionAt(toolBar()->height() / 2, toolBar()->height() / 2);
+        QAction *const separator = toolBar()->insertSeparator(firstChild);
+        toolBar()->insertAction(separator, m_hamburgerMenu);
+        m_hamburgerMenu->hideActionsOf(toolBar());
+    }
 }
 
 void MainWindow::slotReloadEffects(const QStringList &paths)
@@ -977,7 +1011,8 @@ void MainWindow::configureNotifications()
 
 void MainWindow::slotFullScreen()
 {
-    KToggleFullScreenAction::setFullScreen(this, actionCollection()->action(QStringLiteral("fullscreen"))->isChecked());
+    QAction *fullscreen = actionCollection()->action(QStringLiteral("fullscreen"));
+    KToggleFullScreenAction::setFullScreen(this, fullscreen && fullscreen->isChecked());
 }
 
 void MainWindow::slotConnectMonitors()
@@ -990,7 +1025,7 @@ void MainWindow::slotConnectMonitors()
 
 void MainWindow::createSplitOverlay(std::shared_ptr<Mlt::Filter> filter)
 {
-    if (m_assetPanel->effectStackOwner().type == KdenliveObjectType::TimelineClip) {
+    if (m_assetPanel && getCurrentTimeline() && m_assetPanel->effectStackOwner().type == KdenliveObjectType::TimelineClip) {
         getCurrentTimeline()->controller()->createSplitOverlay(m_assetPanel->effectStackOwner().itemId, filter);
         m_projectMonitor->activateSplit();
     } else {
@@ -1084,7 +1119,7 @@ void MainWindow::slotEditProjectSettings(int ix)
 {
     KdenliveDoc *project = pCore->currentDoc();
     QPair<int, int> p = getCurrentTimeline()->getAvTracksCount();
-    int channels = project->getDocumentProperty(QStringLiteral("audioChannels"), QStringLiteral("2")).toInt();
+    int channels = project->audioChannels();
     std::unique_ptr<ProjectSettings> w(new ProjectSettings(project, project->metadata(), p.second, p.first, channels, true, !project->isModified(), this));
     if (ix > 0) {
         w->tabWidget->setCurrentIndex(ix);
@@ -1429,7 +1464,21 @@ void MainWindow::slotUpdateMousePosition(int pos, int duration)
     if (pos >= 0) {
         m_mousePosition = pos;
     }
-    switch (m_timeFormatButton->currentItem()) {
+    // Driven by every timeline mouse-move event (and, through duplicated
+    // connections in the past, possibly several times per move). The button
+    // text only depends on (position, duration, format, fps): if none of
+    // them changed, setText() would still allocate two timecode strings and
+    // emit QAction::changed, forcing a toolbar relayout/repaint per event.
+    const int format = m_timeFormatButton->currentItem();
+    const double fps = pCore->getCurrentFps();
+    if (m_mousePosition == m_mousePositionShown && duration == m_mouseDurationShown && format == m_timeFormatShown && fps == m_mouseFpsShown) {
+        return;
+    }
+    m_mousePositionShown = m_mousePosition;
+    m_mouseDurationShown = duration;
+    m_timeFormatShown = format;
+    m_mouseFpsShown = fps;
+    switch (format) {
     case 0:
         m_timeFormatButton->setText(pCore->currentDoc()->timecode().getTimecodeFromFrames(m_mousePosition) + QStringLiteral(" / ") +
                                     pCore->currentDoc()->timecode().getTimecodeFromFrames(duration));
@@ -1466,8 +1515,14 @@ void MainWindow::slotUpdateDocumentState(bool modified)
 void MainWindow::connectDocument()
 {
     KdenliveDoc *project = pCore->currentDoc();
-    connect(project, &KdenliveDoc::startAutoSave, pCore->projectManager(), &ProjectManager::slotStartAutoSave);
-    connect(project, &KdenliveDoc::reloadEffects, this, &MainWindow::slotReloadEffects);
+    // connectDocument()/connectTimeline() run on every project open and
+    // every timeline-tab switch, while several senders (monitors, library,
+    // mixer, effect lists, the document itself across tab switches) outlive
+    // the call. Without UniqueConnection / disconnect-first, each switch
+    // stacked another copy of these slots, so e.g. docModified updated the
+    // window title N times per edit after N switches.
+    connect(project, &KdenliveDoc::startAutoSave, pCore->projectManager(), &ProjectManager::slotStartAutoSave, Qt::UniqueConnection);
+    connect(project, &KdenliveDoc::reloadEffects, this, &MainWindow::slotReloadEffects, Qt::UniqueConnection);
     KdenliveSettings::setProject_fps(pCore->getCurrentFps());
     slotSwitchTimelineZone(project->getDocumentProperty(QStringLiteral("enableTimelineZone")).toInt() == 1);
     slotUpdateProjectDuration(getCurrentTimeline()->model()->duration() - 1);
@@ -1476,15 +1531,21 @@ void MainWindow::connectDocument()
     pCore->guidesList()->refreshDar();
     connect(m_projectMonitor, &Monitor::multitrackView, getCurrentTimeline()->controller(), &TimelineController::slotMultitrackView, Qt::UniqueConnection);
     connect(m_projectMonitor, &Monitor::activateTrack, getCurrentTimeline()->controller(), &TimelineController::activateTrackAndSelect, Qt::UniqueConnection);
+    // Lambda connections cannot be UniqueConnection: drop any previous one
+    // for this controller/receiver pair before reconnecting.
+    disconnect(getCurrentTimeline()->controller(), &TimelineController::timelineClipSelected, this, nullptr);
     connect(getCurrentTimeline()->controller(), &TimelineController::timelineClipSelected, this, [&](bool selected) {
         m_loopClip->setEnabled(selected);
         Q_EMIT pCore->library()->enableAddSelection(selected);
     });
     connect(pCore->library(), &LibraryWidget::saveTimelineSelection, getCurrentTimeline()->controller(), &TimelineController::saveTimelineSelection,
             Qt::UniqueConnection);
-    connect(pCore->mixer(), &MixerManager::purgeCache, m_projectMonitor, &Monitor::purgeCache);
+    connect(pCore->mixer(), &MixerManager::purgeCache, m_projectMonitor, &Monitor::purgeCache, Qt::UniqueConnection);
+    disconnect(m_projectMonitor, &Monitor::zoneUpdated, project, nullptr);
     connect(m_projectMonitor, &Monitor::zoneUpdated, project, [project](const QPoint &) { project->setModified(); });
+    disconnect(m_clipMonitor, &Monitor::zoneUpdated, project, nullptr);
     connect(m_clipMonitor, &Monitor::zoneUpdated, project, [project](const QPoint &) { project->setModified(); });
+    disconnect(project, &KdenliveDoc::docModified, this, &MainWindow::slotUpdateDocumentState);
     connect(project, &KdenliveDoc::docModified, this, &MainWindow::slotUpdateDocumentState);
 
     if (m_renderWidget) {
@@ -1500,11 +1561,12 @@ void MainWindow::connectDocument()
     setWindowModified(project->isModified());
     m_saveAction->setEnabled(project->isModified());
     m_normalEditTool->setChecked(true);
-    connect(m_projectMonitor, &Monitor::durationChanged, this, &MainWindow::slotUpdateProjectDuration);
-    connect(m_projectMonitor, &Monitor::zoneDurationChanged, this, &MainWindow::slotUpdateZoneDuration);
-    connect(m_effectList2, &EffectListWidget::reloadFavorites, getCurrentTimeline(), &TimelineWidget::updateEffectFavorites);
-    connect(m_compositionList, &TransitionListWidget::reloadFavorites, getCurrentTimeline(), &TimelineWidget::updateTransitionFavorites);
-    connect(pCore.get(), &Core::processDragEnd, getCurrentTimeline(), &TimelineWidget::endDrag);
+    connect(m_projectMonitor, &Monitor::durationChanged, this, &MainWindow::slotUpdateProjectDuration, Qt::UniqueConnection);
+    connect(m_projectMonitor, &Monitor::zoneDurationChanged, this, &MainWindow::slotUpdateZoneDuration, Qt::UniqueConnection);
+    connect(m_effectList2, &EffectListWidget::reloadFavorites, getCurrentTimeline(), &TimelineWidget::updateEffectFavorites, Qt::UniqueConnection);
+    connect(m_compositionList, &TransitionListWidget::reloadFavorites, getCurrentTimeline(), &TimelineWidget::updateTransitionFavorites,
+            Qt::UniqueConnection);
+    connect(pCore.get(), &Core::processDragEnd, getCurrentTimeline(), &TimelineWidget::endDrag, Qt::UniqueConnection);
 
     // Load master effect zones
     getCurrentTimeline()->controller()->updateMasterZones(getCurrentTimeline()->model()->getMasterEffectZones());
@@ -1541,9 +1603,13 @@ void MainWindow::slotEditKeys()
 {
     KShortcutsDialog *dialog = new KShortcutsDialog(KShortcutsEditor::AllActions, KShortcutsEditor::LetterShortcutsAllowed, this);
 
+    // Parent the action to the dialog: dialog is WA_DeleteOnClose, so an
+    // action parented to MainWindow (and a raw dialog capture) outlives it
+    // and dialogFinished would dereference a freed dialog (UAF).
     KNSWidgets::Action *downloadKeybordSchemes =
-        new KNSWidgets::Action(i18n("Download New Keyboard Schemes…"), QStringLiteral(":data/kdenlive_keyboardschemes.knsrc"), this);
-    connect(downloadKeybordSchemes, &KNSWidgets::Action::dialogFinished, this, [&, dialog](const QList<KNSCore::Entry> &changedEntries) {
+        new KNSWidgets::Action(i18n("Download New Keyboard Schemes…"), QStringLiteral(":data/mcplive_keyboardschemes.knsrc"), dialog);
+    QPointer<KShortcutsDialog> dialogGuard(dialog);
+    connect(downloadKeybordSchemes, &KNSWidgets::Action::dialogFinished, this, [dialogGuard](const QList<KNSCore::Entry> &changedEntries) {
         if (changedEntries.count() > 0) {
             for (auto &entry : changedEntries) {
                 const QStringList files = entry.installedFiles();
@@ -1580,7 +1646,9 @@ void MainWindow::slotEditKeys()
                     }
                 }
             }
-            dialog->refreshSchemes();
+            if (dialogGuard) {
+                dialogGuard->refreshSchemes();
+            }
         }
     });
 
@@ -1625,13 +1693,18 @@ void MainWindow::slotShowPreferencePage(Kdenlive::ConfigPage page, int option)
     // KConfigDialog didn't find an instance of this dialog, so lets
     // create it :
 
-    // Get the mappable actions in localized form
+    // Get the mappable actions in localized form. Only the JogShuttle page
+    // reads this map, and the dialog is deleted on close, so building it
+    // (one hash lookup + accelerator strip + QMap insert per action) on
+    // every settings opening is pure waste in non-jogshuttle builds.
     QMap<QString, QString> actions;
+#ifdef USE_JOGSHUTTLE
     KActionCollection *collection = actionCollection();
     for (const QString &action_name : std::as_const(m_actionNames)) {
         const QString action_text = KLocalizedString::removeAcceleratorMarker(collection->action(action_name)->text());
         actions[action_text] = action_name;
     }
+#endif
 
     auto *dialog = new KdenliveSettingsDialog(actions, m_gpuAllowed, this);
     dialog->setAttribute(Qt::WA_DeleteOnClose);
@@ -1645,7 +1718,11 @@ void MainWindow::slotShowPreferencePage(Kdenlive::ConfigPage page, int option)
     connect(dialog, &KdenliveSettingsDialog::restartKdenlive, this, &MainWindow::slotRestart);
     connect(dialog, &KdenliveSettingsDialog::updateLibraryFolder, pCore.get(), &Core::updateLibraryPath);
     connect(dialog, &KdenliveSettingsDialog::resetView, this, &MainWindow::resetTimelineTracks);
-    connect(KdenliveSettings::self(), &KdenliveSettings::window_backgroundChanged, pCore->monitorManager(), &MonitorManager::updateBgColor);
+    // UniqueConnection: this runs on every settings-dialog creation, but
+    // sender (settings singleton) and receiver (MonitorManager) both
+    // outlive the dialog, so plain connect() accumulated duplicates.
+    connect(KdenliveSettings::self(), &KdenliveSettings::window_backgroundChanged, pCore->monitorManager(), &MonitorManager::updateBgColor,
+            Qt::UniqueConnection);
 
     dialog->show();
     if (page != Kdenlive::NoPage) {
@@ -2231,6 +2308,12 @@ void MainWindow::slotShowZoomSliderToolTip(int zoomlevel)
 
 void MainWindow::slotUpdateZoomSliderToolTip(int zoomlevel)
 {
+    // Called on every zoom step (wheel zoom fires many per second, often
+    // clamped to the same level): the tooltip only depends on the level.
+    if (zoomlevel == m_zoomToolTipShown) {
+        return;
+    }
+    m_zoomToolTipShown = zoomlevel;
     int max = m_zoomSlider->maximum() + 1;
     m_zoomSlider->setToolTip(i18n("Zoom Level: %1/%2", max - zoomlevel, max));
 }
@@ -2614,10 +2697,12 @@ void MainWindow::slotClipInProjectTree(ObjectId ownerId, bool seekToStart)
 
 void MainWindow::slotSelectClipInTimeline()
 {
-    pCore->monitorManager()->activateMonitor(Kdenlive::ProjectMonitor);
     auto *action = qobject_cast<QAction *>(sender());
-    int clipId = action->data().toInt();
-    getCurrentTimeline()->controller()->focusItem(clipId);
+    if (!action || !getCurrentTimeline()) {
+        return;
+    }
+    pCore->monitorManager()->activateMonitor(Kdenlive::ProjectMonitor);
+    getCurrentTimeline()->controller()->focusItem(action->data().toInt());
 }
 
 /** Gets called when the window gets hidden */
@@ -2630,6 +2715,9 @@ void MainWindow::hideEvent(QHideEvent * /*event*/)
 
 void MainWindow::slotUpdateTimelineView(QAction *action)
 {
+    if (!action || !getCurrentTimeline()) {
+        return;
+    }
     int viewMode = action->data().toInt();
     KdenliveSettings::setAudiotracksbelow(viewMode);
     getCurrentTimeline()->model()->_resetView();
@@ -2655,7 +2743,11 @@ void MainWindow::loadClipActions()
 
 void MainWindow::loadDockActions()
 {
-    QList<QAction *> list = kdenliveCategoryMap.value(QStringLiteral("interface"))->actions();
+    KActionCategory *interfaceCategory = kdenliveCategoryMap.value(QStringLiteral("interface"), nullptr);
+    if (!interfaceCategory || !m_scopesManager) {
+        return;
+    }
+    QList<QAction *> list = interfaceCategory->actions();
     // Sort actions
     QMap<QString, QAction *> sorted;
     QMap<QString, QAction *> bins;
@@ -2691,17 +2783,23 @@ void MainWindow::loadDockActions()
         }
         const QString actionName = a->data().toString();
         if (m_binsListMenu && actionName.contains(QLatin1String("project_bin"))) {
-            bins.insert(actionName, a);
-            binsList << actionName;
+            if (!bins.contains(actionName)) {
+                bins.insert(actionName, a);
+                binsList << actionName;
+            }
             continue;
         }
         if (scopesNames.contains(actionName.section(QLatin1Char('#'), 1))) {
-            scopes.insert(actionName, a);
-            scopesList << actionName;
+            if (!scopes.contains(actionName)) {
+                scopes.insert(actionName, a);
+                scopesList << actionName;
+            }
             continue;
         }
-        sorted.insert(actionName, a);
-        sortedList << actionName;
+        if (!sorted.contains(actionName)) {
+            sorted.insert(actionName, a);
+            sortedList << actionName;
+        }
     }
     QList<QAction *> orderedList;
     QCollator order;
@@ -2805,12 +2903,12 @@ void MainWindow::buildDynamicActions()
                         clipId = id;
                     }
                     std::shared_ptr<ProjectClip> clip = pCore->projectItemModel()->getClipByBinID(clipId);
-                    if (clip->audioStreamsCount() > 1) {
+                    if (clip && clip->audioStreamsCount() > 1) {
                         clipStreamSelection.insert(clipId, clip->activeFfmpegStreams());
                     }
                 }
             }
-            const QString tData = transcodeData.first();
+            const QString tData = transcodeData.isEmpty() ? QString() : transcodeData.first();
             int clipIn = -1;
             int clipOut = -1;
             for (const QString &id : ids) {
@@ -2824,6 +2922,9 @@ void MainWindow::buildDynamicActions()
                     clipOut = -1;
                 }
                 std::shared_ptr<ProjectClip> clip = pCore->projectItemModel()->getClipByBinID(clipId);
+                if (!clip) {
+                    continue;
+                }
                 TranscodeSeek::TranscodeInfo info;
                 info.url = clip->clipUrl();
                 info.type = clip->clipType();
@@ -2880,13 +2981,27 @@ void MainWindow::updateDockMenu()
         guiActions = new KActionCategory(i18n("Interface"), actionCollection());
     }
 
-    QList<KDDockWidgets::QtWidgets::DockWidget *> docks = findChildren<KDDockWidgets::QtWidgets::DockWidget *>();
-    for (auto dock : std::as_const(docks)) {
-        QAction *dockInfo = dock->toggleAction();
-        if (!dockInfo || existing.contains(dockInfo)) {
-            continue;
+    // Discover docks not registered through addDock(). A plain
+    // findChildren<DockWidget *>() recursed through the whole window --
+    // timeline QML tree, bin tree, monitors -- on every bin add/remove and
+    // dynamic-action rebuild, even though addDock() already registers every
+    // in-tree dock. Walk manually and prune at each DockWidget: dock
+    // contents are never searched (docks are only ever added to the main
+    // dock window or as tabs, never inside another dock's content).
+    const QSet<QAction *> existingSet(existing.cbegin(), existing.cend());
+    QList<QObject *> stack{this};
+    while (!stack.isEmpty()) {
+        QObject *object = stack.takeLast();
+        for (QObject *child : object->children()) {
+            if (auto *dock = qobject_cast<KDDockWidgets::QtWidgets::DockWidget *>(child)) {
+                QAction *dockInfo = dock->toggleAction();
+                if (dockInfo && !existingSet.contains(dockInfo)) {
+                    guiActions->addAction(dock->objectName(), dockInfo);
+                }
+                continue; // prune: do not descend into dock contents
+            }
+            stack.append(child);
         }
-        guiActions->addAction(dock->objectName(), dockInfo);
     }
     kdenliveCategoryMap.insert(QStringLiteral("interface"), guiActions);
     loadDockActions();
@@ -2902,7 +3017,9 @@ QList<QAction *> MainWindow::getExtraActions(const QString &name)
 
 void MainWindow::slotTranscode(const QStringList &urls)
 {
-    Q_ASSERT(!urls.isEmpty());
+    if (urls.isEmpty() || !pCore->activeBin()) {
+        return;
+    }
     QString params;
     QString desc;
     ClipTranscode *d = new ClipTranscode(urls, params, QStringList(), desc, pCore->activeBin()->getCurrentFolder());
@@ -2927,6 +3044,9 @@ void MainWindow::slotFriendlyTranscode(const QString &binId, bool checkProfile)
     sourceProps.insert(QStringLiteral("kdenlive:clipname"), clip->clipName());
     sourceProps.insert(QStringLiteral("kdenlive:proxy"), clip->getProducerProperty(QStringLiteral("kdenlive:proxy")));
     sourceProps.insert(QStringLiteral("_fullreload"), QStringLiteral("1"));
+    if (!pCore->activeBin()) {
+        return;
+    }
     ClipTranscode *d = new ClipTranscode(urls, params, QStringList(), desc, pCore->activeBin()->getCurrentFolder());
     connect(d, &ClipTranscode::addClip, [&, binId, sourceProps](const QUrl &url, const QString & /*folderInfo*/) {
         QMap<QString, QString> newProps;
@@ -3024,7 +3144,9 @@ void MainWindow::applyZoomLevelButtonStyling()
 
 void MainWindow::slotRemoveFocus()
 {
-    getCurrentTimeline()->setFocus();
+    if (getCurrentTimeline()) {
+        getCurrentTimeline()->setFocus();
+    }
 }
 
 void MainWindow::slotShutdown()
@@ -3079,6 +3201,9 @@ void MainWindow::slotFocusTimecode()
 
 void MainWindow::slotSwitchMonitorOverlay(QAction *action)
 {
+    if (!action) {
+        return;
+    }
     if (pCore->monitorManager()->isActive(Kdenlive::ClipMonitor)) {
         m_clipMonitor->switchMonitorInfo(action->data().toInt());
     } else {
@@ -3132,6 +3257,7 @@ void MainWindow::slotArchiveProject()
     if (d->exec() != 0) {
         m_messageLabel->setMessage(i18n("Archiving project"), OperationCompletedMessage);
     }
+    delete d; // was leaked (parented to MainWindow) on every archive
 }
 
 void MainWindow::slotDownloadResources()
@@ -3159,6 +3285,9 @@ void MainWindow::slotProcessImportKeyframes(GraphicsRectItem type, const QString
 
 void MainWindow::slotAlignPlayheadToMousePos()
 {
+    if (!getCurrentTimeline()) {
+        return;
+    }
     pCore->monitorManager()->activateMonitor(Kdenlive::ProjectMonitor);
     getCurrentTimeline()->controller()->seekToMouse();
 }
@@ -3195,21 +3324,27 @@ void MainWindow::triggerKey(QKeyEvent *ev)
 KDDockWidgets::QtWidgets::DockWidget *MainWindow::addDock(const QString &title, const QString &objectName, QWidget *widget, KDDockWidgets::Location area,
                                                           KDDockWidgets::QtWidgets::DockWidget *otherDockWidget, const QSize preferredSize)
 {
+    if (!widget || !mainDockWindow) {
+        qWarning() << "addDock: refusing dock" << objectName << "without widget/main dock window";
+        return nullptr;
+    }
     auto dock = new KDDockWidgets::QtWidgets::DockWidget(objectName);
     qDebug() << "Building dock: " << objectName;
-    Q_ASSERT(widget != nullptr);
     widget->setProperty("_breeze_force_frame", false);
     dock->setTitle(title);
     dock->setWidget(widget);
     dock->setObjectName(objectName);
-    dock->toggleAction()->setData(QStringLiteral("%1#%2").arg(title, objectName));
-    if (area == KDDockWidgets::Location_None) {
+    if (dock->toggleAction()) {
+        dock->toggleAction()->setData(QStringLiteral("%1#%2").arg(title, objectName));
+    }
+    if (area == KDDockWidgets::Location_None && otherDockWidget) {
         // Add widget as tab
         qDebug() << "Creating dock: " << objectName;
-        Q_ASSERT(otherDockWidget != nullptr);
         otherDockWidget->addDockWidgetAsTab(dock, preferredSize);
     } else {
-        mainDockWindow->addDockWidget(dock, area, otherDockWidget, preferredSize);
+        // No tab host (or explicit area): dock into the main window rather
+        // than dereferencing a null otherDockWidget in release builds.
+        mainDockWindow->addDockWidget(dock, area == KDDockWidgets::Location_None ? KDDockWidgets::Location_OnRight : area, otherDockWidget, preferredSize);
     }
     KActionCategory *guiActions = nullptr;
     if (kdenliveCategoryMap.contains(QStringLiteral("interface"))) {
@@ -3218,38 +3353,56 @@ KDDockWidgets::QtWidgets::DockWidget *MainWindow::addDock(const QString &title, 
         guiActions = new KActionCategory(i18n("Interface"), actionCollection());
     }
     auto dockAction = dock->toggleAction();
-    connect(dockAction, &QAction::triggered, this, [dock](bool dockVisible) {
-        if (!dockVisible && !KdenliveSettings::showtitlebars()) {
-            // Hack: when titlebar is hidden and a standalone widget is hidden through its
-            // menu action, empty space is not automatically reused. So we hack around by
-            // showing widget again, then hiding
-            dock->open();
-            dock->close();
-        }
-    });
-    guiActions->addAction(objectName, dockAction);
-    const QString actionText = KLocalizedString::removeAcceleratorMarker(dockAction->text());
+    QPointer<KDDockWidgets::QtWidgets::DockWidget> dockGuard(dock);
+    if (dockAction) {
+        connect(dockAction, &QAction::triggered, this, [dockGuard](bool dockVisible) {
+            if (!dockGuard) {
+                return;
+            }
+            auto *dock = dockGuard.data();
+            if (!dockVisible && !KdenliveSettings::showtitlebars()) {
+                // Hack: when titlebar is hidden and a standalone widget is hidden through its
+                // menu action, empty space is not automatically reused. So we hack around by
+                // showing widget again, then hiding
+                dock->open();
+                dock->close();
+            }
+        });
+        guiActions->addAction(objectName, dockAction);
+    }
+    const QString actionText = dockAction ? KLocalizedString::removeAcceleratorMarker(dockAction->text()) : title;
     QAction *action = new QAction(i18n("Raise %1", actionText), this);
     action->setData(QStringLiteral("_raise"));
-    connect(action, &QAction::triggered, this, [dock]() {
-        dock->open();
-        dock->setAsCurrentTab();
-        dock->setFocus(Qt::OtherFocusReason);
+    connect(action, &QAction::triggered, this, [dockGuard]() {
+        if (!dockGuard) {
+            return;
+        }
+        dockGuard->open();
+        dockGuard->setAsCurrentTab();
+        dockGuard->setFocus(Qt::OtherFocusReason);
     });
     guiActions->addAction("raise_" + dock->objectName(), action);
+    // Docks are not all immortal: secondary bins are deleted on close /
+    // project switch. Retire the raise action with its dock so a stale
+    // shortcut cannot fire into freed memory (the QPointer above is the
+    // second line of defence). Keep the QAction object alive, disabled:
+    // the Interface category may still list the pointer.
+    connect(dock, &QObject::destroyed, this, [this, action]() {
+        actionCollection()->removeAction(action);
+        action->setEnabled(false);
+    });
     kdenliveCategoryMap.insert(QStringLiteral("interface"), guiActions);
     return dock;
 }
 
 bool MainWindow::isMixedTabbed() const
 {
-    return m_mixerDock->asDockWidgetController()->isTabbed();
-    return false;
+    return m_mixerDock && m_mixerDock->asDockWidgetController() && m_mixerDock->asDockWidgetController()->isTabbed();
 }
 
 void MainWindow::slotUpdateMonitorOverlays(int id, int code)
 {
-    QMenu *monitorOverlay = static_cast<QMenu *>(factory()->container(QStringLiteral("monitor_config_overlay"), this));
+    QMenu *monitorOverlay = factory() ? qobject_cast<QMenu *>(factory()->container(QStringLiteral("monitor_config_overlay"), this)) : nullptr;
     if (!monitorOverlay) {
         return;
     }
@@ -3265,6 +3418,9 @@ void MainWindow::slotUpdateMonitorOverlays(int id, int code)
 
 void MainWindow::raiseMonitor(bool clipMonitor, bool raise)
 {
+    if ((clipMonitor && !m_clipMonitorDock) || (!clipMonitor && !m_projectMonitorDock)) {
+        return;
+    }
     if (clipMonitor) {
         if (raise) {
             m_clipMonitorDock->open();
@@ -3399,6 +3555,7 @@ void MainWindow::slotManageCache()
     QPointer<TemporaryData> d(new TemporaryData(pCore->currentDoc(), false, this));
     connect(d, &TemporaryData::disableProxies, this, &MainWindow::slotDisableProxies);
     d->exec();
+    delete d; // was leaked (parented to MainWindow) on every cache check
 }
 
 void MainWindow::slotUpdateCompositing(bool checked)
@@ -3807,7 +3964,13 @@ bool MainWindow::eventFilter(QObject *object, QEvent *event)
         applyZoomLevelButtonStyling();
 
         for (KDDockWidgets::Core::Group *group : KDDockWidgets::DockRegistry::self()->groups()) {
-            auto tab_bar = static_cast<KDDockWidgets::QtWidgets::TabBar *>(group->tabBar()->view());
+            if (!group || !group->tabBar() || !group->tabBar()->view()) {
+                continue;
+            }
+            auto *tab_bar = qobject_cast<KDDockWidgets::QtWidgets::TabBar *>(KDDockWidgets::QtCommon::View_qt::asQWidget(group->tabBar()->view()));
+            if (!tab_bar) {
+                continue;
+            }
             if (QProxyStyle *style = qobject_cast<QProxyStyle *>(tab_bar->style())) {
                 style->setBaseStyle(QStyleFactory::create(qApp->style()->name()));
                 tab_bar->setPalette(qApp->palette());
@@ -3828,7 +3991,7 @@ void MainWindow::slotRemoveBinDock(const QString &name)
     QWidget *toDelete = nullptr;
     int ix = 0;
     for (auto &b : m_binWidgets) {
-        if (b->parentWidget()->objectName() == name) {
+        if (b->parentWidget() && b->parentWidget()->objectName() == name) {
             toDelete = b->parentWidget();
             m_binWidgets.takeAt(ix);
             break;
@@ -3854,7 +4017,7 @@ void MainWindow::addBin(Bin *bin, const QString &binName, bool updateCount, cons
     });
     connect(bin, &Bin::requestBinCloseForFolder, this, [this](const QString &folderId) {
         for (auto &b : m_binWidgets) {
-            if (b->rootFolderId() == folderId) {
+            if (b->rootFolderId() == folderId && b->parentWidget()) {
                 Q_EMIT removeBinDock(b->parentWidget()->objectName());
             }
         }
@@ -3883,9 +4046,16 @@ void MainWindow::addBin(Bin *bin, const QString &binName, bool updateCount, cons
             bin->setupGeneratorMenu();
         }
         connect(bin, &Bin::requestShowClipProperties, getBin(), &Bin::showClipProperties, Qt::QueuedConnection);
-        connect(bin, &Bin::requestBinClose, this, [this, binDock]() { Q_EMIT removeBinDock(binDock->objectName()); });
-        binDock->open();
-        binDock->setAsCurrentTab();
+        QPointer<KDDockWidgets::QtWidgets::DockWidget> binDockGuard(binDock);
+        connect(bin, &Bin::requestBinClose, this, [this, binDockGuard]() {
+            if (binDockGuard) {
+                Q_EMIT removeBinDock(binDockGuard->objectName());
+            }
+        });
+        if (binDock) {
+            binDock->open();
+            binDock->setAsCurrentTab();
+        }
     }
     if (updateCount) {
         KdenliveSettings::setBinsCount(m_binWidgets.size());
@@ -3897,25 +4067,27 @@ void MainWindow::addBin(Bin *bin, const QString &binName, bool updateCount, cons
 
 void MainWindow::cleanBins()
 {
-    // Close secondary bins
-    QWidget *wid = QApplication::focusWidget();
+    // Close secondary bins. QPointer: the focus widget may live inside a
+    // bin deleted by an earlier loop iteration; a raw pointer was then
+    // dereferenced by isAncestorOf() on the next iteration.
+    QPointer<QWidget> wid = QApplication::focusWidget();
     bool binHasFocus = false;
     while (m_binWidgets.size() > 1) {
         int ix = 0;
         auto bin = m_binWidgets.at(ix);
-        if (!binHasFocus && (bin == wid || bin->isAncestorOf(wid))) {
+        if (!binHasFocus && wid && (bin == wid.data() || bin->isAncestorOf(wid.data()))) {
             binHasFocus = true;
         }
         if (bin->isMainBin()) {
             ix = 1;
             bin = m_binWidgets.at(ix);
-            if (!binHasFocus && (bin == wid || bin->isAncestorOf(wid))) {
+            if (!binHasFocus && wid && (bin == wid.data() || bin->isAncestorOf(wid.data()))) {
                 binHasFocus = true;
             }
         }
-        auto toDelete = bin->parentWidget();
+        QWidget *toDelete = bin->parentWidget();
         m_binWidgets.takeAt(ix);
-        delete toDelete;
+        delete (toDelete ? toDelete : static_cast<QWidget *>(bin));
     }
 
     // Clean main bins last
@@ -4007,9 +4179,14 @@ Bin *MainWindow::getBin()
 
 Bin *MainWindow::activeBin()
 {
+    // getBin() already returned nullptr for the empty case; activeBin()
+    // crashed on first() during startup/shutdown when no bin existed yet.
+    if (m_binWidgets.isEmpty()) {
+        return nullptr;
+    }
     if (!pCore->lastActiveBin.isEmpty()) {
         for (auto &bin : m_binWidgets) {
-            if (bin->parentWidget()->objectName() == pCore->lastActiveBin) {
+            if (bin->parentWidget() && bin->parentWidget()->objectName() == pCore->lastActiveBin) {
                 return bin;
             }
         }
@@ -4184,11 +4361,11 @@ bool MainWindow::raiseTimeline(const QUuid &uuid)
 
 void MainWindow::connectTimelineApplication(TimelineWidget *timeline)
 {
-    connect(timeline, &TimelineWidget::zoomIn, this, &MainWindow::slotZoomIn);
-    connect(timeline, &TimelineWidget::zoomOut, this, &MainWindow::slotZoomOut);
-    connect(timeline, &TimelineWidget::processingDrag, this, &MainWindow::enableUndo);
-    connect(timeline, &TimelineWidget::markerActivated, pCore->guidesList(), &GuidesList::markerActivated);
-    connect(timeline, &TimelineWidget::updateTimelineMousePos, this, &MainWindow::slotUpdateMousePosition);
+    connect(timeline, &TimelineWidget::zoomIn, this, &MainWindow::slotZoomIn, Qt::UniqueConnection);
+    connect(timeline, &TimelineWidget::zoomOut, this, &MainWindow::slotZoomOut, Qt::UniqueConnection);
+    connect(timeline, &TimelineWidget::processingDrag, this, &MainWindow::enableUndo, Qt::UniqueConnection);
+    connect(timeline, &TimelineWidget::markerActivated, pCore->guidesList(), &GuidesList::markerActivated, Qt::UniqueConnection);
+    connect(timeline, &TimelineWidget::updateTimelineMousePos, this, &MainWindow::slotUpdateMousePosition, Qt::UniqueConnection);
 }
 
 void MainWindow::connectTimeline()
@@ -4203,14 +4380,19 @@ void MainWindow::connectTimeline()
     pCore->projectManager()->setActiveTimeline(uuid);
     connect(m_projectMonitor, &Monitor::multitrackView, getCurrentTimeline()->controller(), &TimelineController::slotMultitrackView, Qt::UniqueConnection);
     connect(m_projectMonitor, &Monitor::activateTrack, getCurrentTimeline()->controller(), &TimelineController::activateTrackAndSelect, Qt::UniqueConnection);
+    // connectTimeline() runs on every tab switch and disconnectTimeline()
+    // never removed the timelineClipSelected lambda or the docModified
+    // connection below, so both accumulated one copy per switch.
+    disconnect(getCurrentTimeline()->controller(), &TimelineController::timelineClipSelected, this, nullptr);
     connect(getCurrentTimeline()->controller(), &TimelineController::timelineClipSelected, this, [&](bool selected) {
         m_loopClip->setEnabled(selected);
         Q_EMIT pCore->library()->enableAddSelection(selected);
     });
     connect(pCore->library(), &LibraryWidget::saveTimelineSelection, getCurrentTimeline()->controller(), &TimelineController::saveTimelineSelection,
             Qt::UniqueConnection);
-    connect(getCurrentTimeline()->controller(), &TimelineController::durationChanged, pCore->projectManager(), &ProjectManager::adjustProjectDuration);
-    connect(pCore.get(), &Core::processDragEnd, getCurrentTimeline(), &TimelineWidget::endDrag);
+    connect(getCurrentTimeline()->controller(), &TimelineController::durationChanged, pCore->projectManager(), &ProjectManager::adjustProjectDuration,
+            Qt::UniqueConnection);
+    connect(pCore.get(), &Core::processDragEnd, getCurrentTimeline(), &TimelineWidget::endDrag, Qt::UniqueConnection);
     pCore->monitorManager()->activateMonitor(Kdenlive::ProjectMonitor);
 
     KdenliveDoc *project = pCore->currentDoc();
@@ -4219,6 +4401,7 @@ void MainWindow::connectTimeline()
     pCore->monitorManager()->projectMonitor()->adjustRulerSize(getCurrentTimeline()->model()->duration() - 1, project->getFilteredGuideModel(uuid));
     pCore->monitorManager()->projectMonitor()->loadZone(getCurrentTimeline()->controller()->zoneIn(), getCurrentTimeline()->controller()->zoneOut());
 
+    disconnect(project, &KdenliveDoc::docModified, this, &MainWindow::slotUpdateDocumentState);
     connect(project, &KdenliveDoc::docModified, this, &MainWindow::slotUpdateDocumentState);
     slotUpdateDocumentState(project->isModified());
 
@@ -4239,7 +4422,8 @@ void MainWindow::connectTimeline()
     getCurrentTimeline()->model()->rebuildMixer();
 
     // Audio record actions
-    connect(pCore.get(), &Core::recordAudio, getCurrentTimeline()->controller(), &TimelineController::switchRecording, Qt::DirectConnection);
+    connect(pCore.get(), &Core::recordAudio, getCurrentTimeline()->controller(), &TimelineController::switchRecording,
+            static_cast<Qt::ConnectionType>(Qt::DirectConnection | Qt::UniqueConnection));
 
     // switch to active subtitle model
     pCore->subtitleWidget()->setModel(getCurrentTimeline()->model()->getSubtitleModel());

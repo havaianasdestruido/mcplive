@@ -6,6 +6,7 @@
 #include "interchange_import.h"
 
 #include "bin/clipcreator.hpp"
+#include "bin/model/markerlistmodel.hpp"
 #include "bin/projectclip.h"
 #include "bin/projectitemmodel.h"
 #include "core.h"
@@ -16,7 +17,9 @@
 #include "mcp/tools/toolregistry.h"
 #include "mcp/transaction.h"
 #include "profiles/profilemodel.hpp"
+#include "timeline2/model/clipmodel.hpp"
 #include "timeline2/model/timelineitemmodel.hpp"
+#include "utils/gentime.h"
 #include "transitions/transitionsrepository.hpp"
 #include "undohelper.hpp"
 
@@ -25,6 +28,7 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
+#include <QHash>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -53,6 +57,7 @@ constexpr int kMaxItemsPerTrack = 2000;
 constexpr int kMaxTotalClips = 2000;
 constexpr int kMaxNameChars = 512;
 constexpr double kMaxSeconds = 24.0 * 3600.0; // one day of timeline
+constexpr double kMaxTimelineSeconds = 7.0 * 24.0 * 3600.0; // whole-track cursor cap
 
 struct ResolvedTimeline {
     KdenliveDoc *doc = nullptr;
@@ -104,12 +109,23 @@ ResolvedTimeline resolveTimeline(const QJsonObject &args)
 double projectFps()
 {
     if (const auto &profile = pCore->getCurrentProfile(); profile && profile->frame_rate_den() > 0 && profile->frame_rate_num() > 0) {
-        return double(profile->frame_rate_num()) / profile->frame_rate_den();
+        const double fps = double(profile->frame_rate_num()) / profile->frame_rate_den();
+        // A corrupt/hostile profile (e.g. 100000/1) would overflow
+        // every frame conversion below; fall back to a sane rate.
+        if (fps >= 1.0 && fps <= 240.0) {
+            return fps;
+        }
     }
     return 25.0;
 }
 
 // ------------------------------------------------------------ OTIO parsing
+
+struct OtioMarker {
+    QString comment;
+    int frame = 0; // guide: timeline frame; clip: offset from trimmed start
+    int type = -1;
+};
 
 struct OtioClip {
     QString name;
@@ -118,6 +134,7 @@ struct OtioClip {
     int startFrame = 0;    // timeline position
     int inFrame = 0;       // source in (project fps)
     int durationFrames = 0;
+    std::vector<OtioMarker> markers;
 };
 
 struct OtioTransition {
@@ -139,6 +156,7 @@ struct OtioPlan {
     std::vector<OtioTrack> tracks;
     QJsonArray missing;
     QJsonArray skipped;
+    std::vector<OtioMarker> markers; // timeline guides
     int durationFrames = 0;
     int clipCount = 0;
 };
@@ -148,10 +166,19 @@ QString schemaOf(const QJsonObject &obj)
     return obj.value(QStringLiteral("OTIO_SCHEMA")).toString();
 }
 
-bool schemaIs(const QJsonObject &obj, const QString &prefix)
+// Takes the already-extracted schema string: the previous form
+// re-extracted OTIO_SCHEMA and allocated prefix+'.' on every check
+// (several per clip). Extract once, compare without allocating.
+bool schemaIs(const QString &schema, const char *prefix)
 {
-    const QString schema = schemaOf(obj);
-    return schema == prefix || schema.startsWith(prefix + QLatin1Char('.'));
+    const QLatin1String wanted(prefix);
+    return schema == wanted
+        || (schema.startsWith(wanted) && schema.size() > wanted.size() && schema.at(wanted.size()) == QLatin1Char('.'));
+}
+
+bool schemaIs(const QJsonObject &obj, const char *prefix)
+{
+    return schemaIs(schemaOf(obj), prefix);
 }
 
 QString cappedName(const QJsonObject &obj)
@@ -168,10 +195,54 @@ int rationalToFrames(const QJsonValue &value, double fps)
     const QJsonObject obj = value.toObject();
     const double rate = obj.value(QStringLiteral("rate")).toDouble(0);
     const double v = obj.value(QStringLiteral("value")).toDouble(-1);
-    if (!std::isfinite(rate) || !std::isfinite(v) || rate <= 0 || rate > 1000 || v < 0 || v / rate > kMaxSeconds) {
+    if (!std::isfinite(rate) || !std::isfinite(v) || !std::isfinite(fps) || fps < 1.0 || fps > 240.0 || rate <= 0 || rate > 1000 || v < 0 || v / rate > kMaxSeconds) {
         return -1;
     }
     return int(std::llround(v * fps / rate));
+}
+
+/** RationalTime -> seconds. Returns -1 on invalid input. Positions are
+ *  accumulated in seconds and rounded once, so converting many short
+ *  clips between frame rates does not accumulate rounding drift. */
+double rationalToSeconds(const QJsonValue &value)
+{
+    if (!value.isObject()) {
+        return -1;
+    }
+    const QJsonObject obj = value.toObject();
+    const double rate = obj.value(QStringLiteral("rate")).toDouble(0);
+    const double v = obj.value(QStringLiteral("value")).toDouble(-1);
+    if (!std::isfinite(rate) || !std::isfinite(v) || rate <= 0 || rate > 1000 || v < 0 || v / rate > kMaxSeconds) {
+        return -1;
+    }
+    return v / rate;
+}
+
+std::vector<OtioMarker> parseMarkers(const QJsonObject &obj, double fps)
+{
+    std::vector<OtioMarker> out;
+    for (const QJsonValue &value : obj.value(QStringLiteral("markers")).toArray()) {
+        const QJsonObject marker = value.toObject();
+        if (!schemaIs(marker, "Marker")) {
+            continue;
+        }
+        const int frame = rationalToFrames(marker.value(QStringLiteral("marked_range")).toObject().value(QStringLiteral("start_time")), fps);
+        if (frame < 0) {
+            continue;
+        }
+        OtioMarker m;
+        m.comment = marker.value(QStringLiteral("comment")).toString().left(kMaxNameChars);
+        m.frame = frame;
+        const QJsonObject kdenlive = marker.value(QStringLiteral("metadata")).toObject().value(QStringLiteral("kdenlive")).toObject();
+        if (kdenlive.contains(QStringLiteral("type"))) {
+            m.type = kdenlive.value(QStringLiteral("type")).toInt(-1);
+        }
+        out.push_back(m);
+        if (out.size() >= 10000) {
+            break;
+        }
+    }
+    return out;
 }
 
 void addSkipped(OtioPlan &plan, const QString &what, const QString &reason)
@@ -187,6 +258,7 @@ void addSkipped(OtioPlan &plan, const QString &what, const QString &reason)
 QString resolveMediaPath(const QString &targetUrl, const QDir &otioDir, QString &reason)
 {
     QString path = targetUrl.trimmed();
+    const bool wasFileUrl = path.startsWith(QLatin1String("file:"), Qt::CaseInsensitive);
     if (path.isEmpty()) {
         reason = QStringLiteral("empty target_url");
         return QString();
@@ -198,10 +270,30 @@ QString resolveMediaPath(const QString &targetUrl, const QDir &otioDir, QString 
             reason = QStringLiteral("file: URL does not name a local file");
             return QString();
         }
+    } else if (path.startsWith(QLatin1String("\\\\"))) {
+        reason = QStringLiteral("UNC/network path refused (only local files inside the allowed roots are imported)");
+        return QString();
+    } else if (path.size() > 2 && path.at(1) == QLatin1Char(':') && path.at(0).isLetter() &&
+               (path.at(2) == QLatin1Char('/') || path.at(2) == QLatin1Char('\\'))) {
+        // Windows drive path: falls through to the canonical +
+        // allowed-roots checks below.
     } else if (path.contains(QLatin1String("://"))) {
         // Never fetch remote media from an untrusted timeline (§8).
         reason = QStringLiteral("remote URL refused (only local files inside the allowed roots are imported)");
         return QString();
+    } else if (path.contains(QLatin1Char(':')) && !path.startsWith(QLatin1Char('/')) &&
+               path.indexOf(QLatin1Char(':')) < path.indexOf(QLatin1Char('/'))) {
+        // Scheme-like target without "//" ("https:...", "concat:...",
+        // "pipe:..."): never hand it to the media prober as a path.
+        reason = QStringLiteral("non-file URL scheme refused (only local files inside the allowed roots are imported)");
+        return QString();
+    }
+    if (!wasFileUrl) {
+        // target_url is a URL: "media/my%20clip.mp4" names "my clip.mp4".
+        // (file: URLs were already decoded by QUrl::toLocalFile above;
+        // decoding twice would corrupt a literal "%20" in a file name.
+        // The canonical + allowed-roots checks below still apply.)
+        path = QUrl::fromPercentEncoding(path.toUtf8());
     }
     QFileInfo info(path);
     if (info.isRelative()) {
@@ -221,14 +313,14 @@ QString resolveMediaPath(const QString &targetUrl, const QDir &otioDir, QString 
 
 bool parseOtio(const QJsonObject &root, const QDir &otioDir, double fps, OtioPlan &plan, QString &error)
 {
-    if (!schemaIs(root, QStringLiteral("Timeline"))) {
+    if (!schemaIs(root, "Timeline")) {
         error = QStringLiteral("Not an OTIO timeline: root OTIO_SCHEMA is '%1', expected Timeline.*. Export a .otio timeline (not a clip/stack fragment) and retry.")
                     .arg(schemaOf(root));
         return false;
     }
     plan.timelineName = cappedName(root);
     const QJsonObject stack = root.value(QStringLiteral("tracks")).toObject();
-    if (!schemaIs(stack, QStringLiteral("Stack"))) {
+    if (!schemaIs(stack, "Stack")) {
         error = QStringLiteral("OTIO timeline has no tracks Stack. The file may be truncated or from an unsupported OTIO version.");
         return false;
     }
@@ -242,9 +334,15 @@ bool parseOtio(const QJsonObject &root, const QDir &otioDir, double fps, OtioPla
         return false;
     }
 
+    plan.markers = parseMarkers(stack, fps);
+    plan.tracks.reserve(size_t(trackArray.size()));
+    // Same target_url repeated across slices: resolveMediaPath does
+    // canonicalFilePath (realpath) + stats + allowed-roots checks,
+    // so memoize per distinct URL.
+    QHash<QString, QPair<QString, QString>> mediaCache; // url -> {path, reason}
     for (const QJsonValue &trackValue : trackArray) {
         const QJsonObject trackObj = trackValue.toObject();
-        if (!schemaIs(trackObj, QStringLiteral("Track"))) {
+        if (!schemaIs(trackObj, "Track")) {
             addSkipped(plan, schemaOf(trackObj), QStringLiteral("only Track children of the timeline stack are imported (nested stacks are skipped)"));
             continue;
         }
@@ -258,27 +356,45 @@ bool parseOtio(const QJsonObject &root, const QDir &otioDir, double fps, OtioPla
             continue;
         }
         const QJsonArray children = trackObj.value(QStringLiteral("children")).toArray();
+        track.clips.reserve(size_t(children.size()));
         if (children.size() > kMaxItemsPerTrack) {
             error = QStringLiteral("Track '%1' has %2 items; the import cap is %3 per track.").arg(track.name).arg(children.size()).arg(kMaxItemsPerTrack);
             return false;
         }
-        int cursor = 0;
+        // Positions accumulate in seconds and round once (no per-clip
+        // frame-rate drift); the whole track is capped so 2000 day-long
+        // clips/gaps cannot overflow the frame cursor on a crafted file.
+        double cursorSeconds = 0;
+        auto cursorFrame = [&]() { return int(std::llround(cursorSeconds * fps)); };
+        const auto advanceCursor = [&](double seconds) {
+            if (!(seconds >= 0) || cursorSeconds + seconds > kMaxTimelineSeconds) {
+                return false;
+            }
+            cursorSeconds += seconds;
+            return true;
+        };
         for (const QJsonValue &childValue : children) {
             const QJsonObject child = childValue.toObject();
-            if (schemaIs(child, QStringLiteral("Gap"))) {
+            const QString childSchema = schemaOf(child);
+            if (schemaIs(childSchema, "Gap")) {
                 const QJsonObject range = child.value(QStringLiteral("source_range")).toObject();
-                const int dur = rationalToFrames(range.value(QStringLiteral("duration")), fps);
+                const double dur = rationalToSeconds(range.value(QStringLiteral("duration")));
                 if (dur < 0) {
                     addSkipped(plan, cappedName(child), QStringLiteral("gap with invalid source_range duration"));
                     continue;
                 }
-                cursor += dur;
+                if (!advanceCursor(dur)) {
+                    error = QStringLiteral("OTIO track '%1' exceeds the %2-day import duration cap. Split the timeline and import in parts.")
+                                .arg(track.name)
+                                .arg(int(kMaxTimelineSeconds / 86400.0));
+                    return false;
+                }
                 continue;
             }
-            if (schemaIs(child, QStringLiteral("Transition"))) {
+            if (schemaIs(childSchema, "Transition")) {
                 const int inOff = rationalToFrames(child.value(QStringLiteral("in_offset")), fps);
                 const int outOff = rationalToFrames(child.value(QStringLiteral("out_offset")), fps);
-                if (track.clips.empty() || inOff < 0 || outOff < 0 || inOff + outOff < 1) {
+                if (track.clips.empty() || inOff < 0 || outOff < 0 || inOff + outOff < 1 || inOff > track.clips.back().durationFrames) {
                     addSkipped(plan, cappedName(child),
                                QStringLiteral("transition not between two clips or with invalid in/out offsets"));
                     continue;
@@ -290,9 +406,18 @@ bool parseOtio(const QJsonObject &root, const QDir &otioDir, double fps, OtioPla
                 track.transitions.push_back(tr);
                 continue;
             }
-            if (!schemaIs(child, QStringLiteral("Clip"))) {
+            if (!schemaIs(childSchema, "Clip")) {
                 addSkipped(plan, cappedName(child).isEmpty() ? schemaOf(child) : cappedName(child),
-                           QStringLiteral("unsupported OTIO item %1 (only Clip/Gap/Transition are imported)").arg(schemaOf(child)));
+                           QStringLiteral("unsupported OTIO item %1 (only Clip/Gap/Transition are imported)").arg(childSchema));
+                // Keep later clips at their timeline positions.
+                const double skippedDur =
+                    rationalToSeconds(child.value(QStringLiteral("source_range")).toObject().value(QStringLiteral("duration")));
+                if (skippedDur > 0 && !advanceCursor(skippedDur)) {
+                    error = QStringLiteral("OTIO track '%1' exceeds the %2-day import duration cap. Split the timeline and import in parts.")
+                                .arg(track.name)
+                                .arg(int(kMaxTimelineSeconds / 86400.0));
+                    return false;
+                }
                 continue;
             }
             if (plan.clipCount >= kMaxTotalClips) {
@@ -301,36 +426,65 @@ bool parseOtio(const QJsonObject &root, const QDir &otioDir, double fps, OtioPla
             }
             OtioClip clip;
             clip.name = cappedName(child);
-            clip.startFrame = cursor;
+            clip.startFrame = cursorFrame();
+            clip.markers = parseMarkers(child, fps);
 
             const QJsonObject range = child.value(QStringLiteral("source_range")).toObject();
-            const QJsonObject mediaRef = child.value(QStringLiteral("media_reference")).toObject();
+            // OTIO >= 0.14 (and our own export_otio) writes
+            // media_references{<key>: ref} + active_media_reference_key;
+            // older/hand-written files use the singular media_reference.
+            QJsonObject mediaRef = child.value(QStringLiteral("media_reference")).toObject();
+            if (mediaRef.isEmpty()) {
+                const QJsonObject refs = child.value(QStringLiteral("media_references")).toObject();
+                const QString activeKey = child.value(QStringLiteral("active_media_reference_key")).toString();
+                mediaRef = refs.value(activeKey).toObject();
+                if (mediaRef.isEmpty()) {
+                    mediaRef = refs.value(QStringLiteral("DEFAULT_MEDIA")).toObject();
+                }
+                if (mediaRef.isEmpty() && !refs.isEmpty()) {
+                    mediaRef = refs.begin().value().toObject();
+                }
+            }
             const QJsonObject avail = mediaRef.value(QStringLiteral("available_range")).toObject();
 
-            int duration = rationalToFrames(range.value(QStringLiteral("duration")), fps);
-            if (duration < 0) {
-                duration = rationalToFrames(avail.value(QStringLiteral("duration")), fps);
+            double durationSeconds = rationalToSeconds(range.value(QStringLiteral("duration")));
+            if (durationSeconds < 0) {
+                durationSeconds = rationalToSeconds(avail.value(QStringLiteral("duration")));
             }
-            if (duration < 1) {
+            if (durationSeconds <= 0) {
                 addSkipped(plan, clip.name, QStringLiteral("clip has no usable source_range/available_range duration"));
                 continue;
             }
-            clip.durationFrames = duration;
+            // Round the absolute end once: no per-clip drift, and a
+            // sub-frame clip still occupies the frame it lands in.
+            clip.durationFrames = std::max(1, int(std::llround((cursorSeconds + durationSeconds) * fps)) - clip.startFrame);
             const int in = rationalToFrames(range.value(QStringLiteral("start_time")), fps);
             clip.inFrame = in > 0 ? in : 0;
 
-            if (schemaIs(mediaRef, QStringLiteral("ExternalReference"))) {
-                QString reason;
-                clip.mediaPath = resolveMediaPath(mediaRef.value(QStringLiteral("target_url")).toString(), otioDir, reason);
-                if (clip.mediaPath.isEmpty()) {
-                    clip.missingReason = reason;
+            const QString mediaSchema = schemaOf(mediaRef);
+            if (schemaIs(mediaSchema, "ExternalReference")) {
+                const QString targetUrl = mediaRef.value(QStringLiteral("target_url")).toString();
+                auto cached = mediaCache.constFind(targetUrl);
+                if (cached == mediaCache.constEnd()) {
+                    QString reason;
+                    const QString resolved = resolveMediaPath(targetUrl, otioDir, reason);
+                    cached = mediaCache.insert(targetUrl, {resolved, reason});
                 }
-            } else if (schemaIs(mediaRef, QStringLiteral("MissingReference")) || mediaRef.isEmpty()) {
+                clip.mediaPath = cached.value().first;
+                if (clip.mediaPath.isEmpty()) {
+                    clip.missingReason = cached.value().second;
+                }
+            } else if (schemaIs(mediaSchema, "MissingReference") || mediaRef.isEmpty()) {
                 clip.missingReason = QStringLiteral("OTIO MissingReference (no media attached in the source timeline)");
             } else {
                 addSkipped(plan, clip.name,
-                           QStringLiteral("media reference %1 is not imported (generators/color clips: recreate with title_edit/bin tools)").arg(schemaOf(mediaRef)));
-                cursor += duration;
+                           QStringLiteral("media reference %1 is not imported (generators/color clips: recreate with title_edit/bin tools)").arg(mediaSchema));
+                if (!advanceCursor(durationSeconds)) {
+                    error = QStringLiteral("OTIO track '%1' exceeds the %2-day import duration cap. Split the timeline and import in parts.")
+                                .arg(track.name)
+                                .arg(int(kMaxTimelineSeconds / 86400.0));
+                    return false;
+                }
                 continue;
             }
             if (!clip.missingReason.isEmpty()) {
@@ -344,10 +498,19 @@ bool parseOtio(const QJsonObject &root, const QDir &otioDir, double fps, OtioPla
             }
             track.clips.push_back(clip);
             ++plan.clipCount;
-            cursor += duration;
+            if (!advanceCursor(durationSeconds)) {
+                error = QStringLiteral("OTIO track '%1' exceeds the %2-day import duration cap. Split the timeline and import in parts.")
+                            .arg(track.name)
+                            .arg(int(kMaxTimelineSeconds / 86400.0));
+                return false;
+            }
         }
-        track.durationFrames = cursor;
-        plan.durationFrames = std::max(plan.durationFrames, cursor);
+        track.durationFrames = cursorFrame();
+        // Export writes the full track duration (incl. trailing gap) in
+        // the track source_range even when children end earlier.
+        const int declared = rationalToFrames(trackObj.value(QStringLiteral("source_range")).toObject().value(QStringLiteral("duration")), fps);
+        track.durationFrames = std::max(track.durationFrames, declared);
+        plan.durationFrames = std::max(plan.durationFrames, track.durationFrames);
         plan.tracks.push_back(std::move(track));
     }
     if (plan.tracks.empty()) {
@@ -387,6 +550,14 @@ QJsonObject planJson(const OtioPlan &plan, const QString &path)
         tracks.append(t);
     }
     out.insert(QStringLiteral("tracks"), tracks);
+    QJsonArray markers;
+    for (const OtioMarker &marker : plan.markers) {
+        QJsonObject m;
+        m.insert(QStringLiteral("comment"), marker.comment);
+        m.insert(QStringLiteral("frame"), marker.frame);
+        markers.append(m);
+    }
+    out.insert(QStringLiteral("markers"), markers);
     out.insert(QStringLiteral("missing"), plan.missing);
     out.insert(QStringLiteral("skipped"), plan.skipped);
     return out;
@@ -425,7 +596,12 @@ ToolResult applyPlan(const ResolvedTimeline &tl, const OtioPlan &plan, const QSt
     }
 
     // 1. Import unique media into the bin (reuse clips already there).
-    QMap<QString, QString> binIdByPath;
+    QHash<QString, QString> binIdByPath;
+    // Existing bin clips by absolute path, built lazily once:
+    // getClipByUrl() rescans every bin item (constructing a
+    // QFileInfo per item) for each unique media path: O(unique x bin).
+    QHash<QString, QString> existingByPath;
+    bool existingBuilt = false;
     QStringList newBinIds;
     Fun undo = []() { return true; };
     Fun redo = []() { return true; };
@@ -435,9 +611,22 @@ ToolResult applyPlan(const ResolvedTimeline &tl, const OtioPlan &plan, const QSt
             if (clip.mediaPath.isEmpty() || binIdByPath.contains(clip.mediaPath)) {
                 continue;
             }
-            const QStringList existing = binModel->getClipByUrl(QFileInfo(clip.mediaPath));
-            if (!existing.isEmpty()) {
-                binIdByPath.insert(clip.mediaPath, existing.first());
+            if (!existingBuilt) {
+                existingBuilt = true;
+                for (const QString &id : binModel->getAllClipIds()) {
+                    if (auto existingClip = binModel->getClipByBinID(id)) {
+                        const QString url = existingClip->url();
+                        if (!url.isEmpty()) {
+                            existingByPath.insert(QFileInfo(url).absoluteFilePath(), id);
+                        }
+                    }
+                }
+            }
+            // clip.mediaPath is canonical; also try it verbatim so a
+            // bin clip stored under the canonical spelling matches.
+            const QString existingId = existingByPath.value(clip.mediaPath);
+            if (!existingId.isEmpty()) {
+                binIdByPath.insert(clip.mediaPath, existingId);
                 continue;
             }
             const QString binId = ClipCreator::createClipFromFile(clip.mediaPath, QStringLiteral("-1"), binModel, undo, redo);
@@ -459,18 +648,27 @@ ToolResult applyPlan(const ResolvedTimeline &tl, const OtioPlan &plan, const QSt
     // as bin_import; reentrancy is refused by runMutation's busy gate).
     QElapsedTimer timer;
     timer.start();
-    auto allSettled = [&]() {
-        for (const QString &binId : newBinIds) {
+    QStringList pending = newBinIds;
+    while (!pending.isEmpty() && timer.elapsed() < 30000) {
+        // Drop settled ids so each pass only re-checks what is left,
+        // instead of rescanning every new clip every 60 ms.
+        pending.removeIf([&](const QString &binId) {
             auto clip = binModel->getClipByBinID(binId);
-            if (clip && clip->clipStatus() == FileStatus::StatusWaiting) {
-                return false;
-            }
+            return !clip || clip->clipStatus() != FileStatus::StatusWaiting;
+        });
+        if (pending.isEmpty()) {
+            break;
         }
-        return true;
-    };
-    while (!allSettled() && timer.elapsed() < 30000) {
         QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
         QThread::msleep(10);
+    }
+    if (!pCore || pCore->currentDoc() != tl.doc) {
+        // processEvents above lets the GUI switch/close projects
+        // while probes settle; laying clips into a different (or
+        // closed) document than the one resolved is never right.
+        return ToolResult::error(
+            QStringLiteral("The open project changed while OTIO media was probing, so the import was aborted before touching the timeline. "
+                           "Media already added to the bin was left there. Reopen the intended project and retry import_otio."));
     }
 
     // 2. Map OTIO tracks onto sequence tracks, creating what's missing.
@@ -520,12 +718,13 @@ ToolResult applyPlan(const ResolvedTimeline &tl, const OtioPlan &plan, const QSt
         placedIds[t].assign(track.clips.size(), -1);
         for (size_t c = 0; c < track.clips.size(); ++c) {
             const OtioClip &clip = track.clips.at(c);
-            if (clip.mediaPath.isEmpty() || !binIdByPath.contains(clip.mediaPath)) {
+            const auto binIt = binIdByPath.constFind(clip.mediaPath);
+            if (clip.mediaPath.isEmpty() || binIt == binIdByPath.constEnd()) {
                 continue; // already in missing[] / import_failures
             }
             const int at = baseFrame + clip.startFrame;
             int newId = -1;
-            if (!model.requestClipInsertion(binIdByPath.value(clip.mediaPath), targetTrack[t], at, newId, true, false, false) || newId < 0) {
+            if (!model.requestClipInsertion(binIt.value(), targetTrack[t], at, newId, true, false, false) || newId < 0) {
                 QJsonObject entry;
                 entry.insert(QStringLiteral("what"), clip.name);
                 entry.insert(QStringLiteral("reason"),
@@ -533,18 +732,41 @@ ToolResult applyPlan(const ResolvedTimeline &tl, const OtioPlan &plan, const QSt
                 skipped.append(entry);
                 continue;
             }
-            if (clip.inFrame > 0 && model.requestClipSlip(newId, clip.inFrame, true, false) == 0) {
-                QJsonObject entry;
-                entry.insert(QStringLiteral("what"), clip.name);
-                entry.insert(QStringLiteral("reason"), QStringLiteral("source in_frame %1 is outside the media; clip left at in=0").arg(clip.inFrame));
-                skipped.append(entry);
-            }
+            // Resize first, then slip: requestClipSlip(offset) moves the
+            // in point to in-offset and clamps against the media length,
+            // so a full-length clip cannot slip at all, and the offset
+            // must be negative to move the in point forward (same order
+            // and sign as upstream OtioImport).
             if (model.requestItemResize(newId, clip.durationFrames, true, true, -1, false) < 0) {
                 QJsonObject entry;
                 entry.insert(QStringLiteral("what"), clip.name);
                 entry.insert(QStringLiteral("reason"),
                              QStringLiteral("duration %1 frames exceeds available source; clip kept at inserted length").arg(clip.durationFrames));
                 skipped.append(entry);
+            }
+            if (clip.inFrame > 0) {
+                model.requestClipSlip(newId, -clip.inFrame, true, false);
+                if (model.getClipInOut(newId).first != clip.inFrame) {
+                    QJsonObject entry;
+                    entry.insert(QStringLiteral("what"), clip.name);
+                    entry.insert(QStringLiteral("reason"),
+                                 QStringLiteral("source in_frame %1 is outside the media; clip in point is %2").arg(clip.inFrame).arg(model.getClipInOut(newId).first));
+                    skipped.append(entry);
+                }
+            }
+            if (!clip.markers.empty()) {
+                // TimelineModel::getClipPtr / ClipModel::getMarkerModel are
+                // protected (friend is the export handler only). The marker
+                // model lives on the bin clip -- ClipModel::getMarkerModel
+                // itself delegates to getClipByBinID(m_binClipId) -- so go
+                // through the public bin API with the id we inserted from.
+                if (auto binClip = binModel->getClipByBinID(binIt.value())) {
+                    if (auto markerModel = binClip->getMarkerModel()) {
+                        for (const OtioMarker &marker : clip.markers) {
+                            markerModel->addMarker(GenTime(clip.inFrame + marker.frame, projectFps()), marker.comment, marker.type);
+                        }
+                    }
+                }
             }
             placedIds[t][c] = newId;
             QJsonObject entry;
@@ -576,6 +798,10 @@ ToolResult applyPlan(const ResolvedTimeline &tl, const OtioPlan &plan, const QSt
             }
             const int leftId = placedIds[t][size_t(leftIdx)];
             const int rightId = placedIds[t][size_t(rightIdx)];
+            if (tr.durationFrames > std::min(model.getClipPlaytime(leftId), model.getClipPlaytime(rightId))) {
+                skipTransition(QStringLiteral("transition duration exceeds a neighbouring clip, so no mix was created"));
+                continue;
+            }
             if (model.getClipPosition(leftId) + model.getClipPlaytime(leftId) != model.getClipPosition(rightId)) {
                 skipTransition(QStringLiteral("clips do not touch at the cut (gap/overlap), a mix needs touching clips"));
                 continue;
@@ -599,7 +825,20 @@ ToolResult applyPlan(const ResolvedTimeline &tl, const OtioPlan &plan, const QSt
     }
     model.setEditMode(previousMode);
 
+    // 5. Timeline markers -> guides (offset by the append base).
+    int guidesAdded = 0;
+    if (!plan.markers.empty()) {
+        if (auto guideModel = model.getGuideModel()) {
+            for (const OtioMarker &marker : plan.markers) {
+                if (guideModel->addMarker(GenTime(baseFrame + marker.frame, projectFps()), marker.comment, marker.type)) {
+                    ++guidesAdded;
+                }
+            }
+        }
+    }
+
     QJsonObject out = planJson(plan, path);
+    out.insert(QStringLiteral("guides_added"), guidesAdded);
     out.insert(QStringLiteral("sequence_id"), QString(QLatin1String("sequence:") + tl.uuid.toString(QUuid::WithoutBraces)));
     out.insert(QStringLiteral("base_frame"), baseFrame);
     out.insert(QStringLiteral("placed"), placed);
@@ -659,8 +898,43 @@ ToolResult interchangeImport(const QJsonObject &args)
         if (!file.open(QIODevice::ReadOnly)) {
             return ToolResult::error(QStringLiteral("Could not read OTIO file %1 (permissions?).").arg(canonical));
         }
+        // Read with the cap, not readAll(): the size check above is
+        // a stat, and the file can grow (or be swapped) before open.
+        const QByteArray otioBytes = file.read(kMaxOtioBytes + 1);
+        if (otioBytes.size() > kMaxOtioBytes) {
+            return ToolResult::error(QStringLiteral("OTIO file exceeds the %1-byte import cap. Split the timeline and import in parts.").arg(kMaxOtioBytes));
+        }
+        // Depth pre-scan: deeply nested JSON can exhaust the parser
+        // stack long before the byte cap matters. Strings/escapes
+        // are honoured so brackets in names don't count.
+        {
+            int depth = 0;
+            bool inString = false;
+            bool escaped = false;
+            for (const char c : otioBytes) {
+                if (inString) {
+                    if (escaped) {
+                        escaped = false;
+                    } else if (c == '\\') {
+                        escaped = true;
+                    } else if (c == '"') {
+                        inString = false;
+                    }
+                    continue;
+                }
+                if (c == '"') {
+                    inString = true;
+                } else if (c == '{' || c == '[') {
+                    if (++depth > 128) {
+                        return ToolResult::error(QStringLiteral("OTIO file is nested too deeply to be a timeline. Re-export it as .otio and retry."));
+                    }
+                } else if (c == '}' || c == ']') {
+                    --depth;
+                }
+            }
+        }
         QJsonParseError parseError;
-        const QJsonDocument doc = QJsonDocument::fromJson(file.readAll(), &parseError);
+        const QJsonDocument doc = QJsonDocument::fromJson(otioBytes, &parseError);
         if (doc.isNull() || !doc.isObject()) {
             return ToolResult::error(QStringLiteral("OTIO file is not valid JSON (%1 at offset %2). Re-export it as .otio (JSON) and retry.")
                                          .arg(parseError.errorString())

@@ -149,7 +149,13 @@ void TranscodeTask::run()
         } else {
             threadCount = 1;
         }
-        mltParameters.append(QStringLiteral("real_time=-%1").arg(threadCount));
+        // Single-clip transcode: the MLT consumer thread pool
+        // (real_time=-N, N>1) spin-waits and measured slower in both wall
+        // and user CPU than real_time=-1 even on a 14-filter stack
+        // (phase21 profile: heavy 16.88s/-1 vs 20.41s/-4 wall). Keep one
+        // consumer thread and give the parallelism to the encoder, which
+        // scales without spinning. Same choice proxytask already makes.
+        mltParameters.append(QStringLiteral("real_time=-1"));
         mltParameters.append(QStringLiteral("threads=%1").arg(threadCount));
 
         // Ask for progress reporting
@@ -166,12 +172,14 @@ void TranscodeTask::run()
         m_jobProcess = new QProcess();
         // m_jobProcess->setProcessChannelMode(QProcess::MergedChannels);
         QObject::connect(this, &TranscodeTask::jobCanceled, m_jobProcess, &QProcess::kill, Qt::DirectConnection);
-        QObject::connect(m_jobProcess, &QProcess::readyReadStandardError, this, &TranscodeTask::processLogInfo);
+        QObject::connect(m_jobProcess, &QProcess::readyReadStandardError, this, &TranscodeTask::processLogInfo, Qt::DirectConnection);
         m_jobProcess->start(KdenliveSettings::meltpath(), mltParameters);
         AbstractTask::setPreferredPriority(m_jobProcess->processId());
         m_jobProcess->waitForFinished(-1);
         result = m_jobProcess->exitStatus() == QProcess::NormalExit;
-        m_jobProcess->deleteLater();
+        QObject::disconnect(m_jobProcess, nullptr, this, nullptr);
+        delete m_jobProcess;
+        m_jobProcess = nullptr;
     } else {
         m_isFfmpegJob = true;
         QStringList parameters;
@@ -192,6 +200,26 @@ void TranscodeTask::run()
             parameters << QStringLiteral("-ss") << QString::number(GenTime(m_inPoint, pCore->getCurrentFps()).seconds());
         }
         parameters << QStringLiteral("-stats");
+        // Bound FFmpeg's thread use per transcode job, as ProxyTask
+        // already does: transcodes share the transcode pool
+        // (proxythreads concurrent jobs), and without an explicit
+        // limit each job's decoder, filter graph and encoder default
+        // to roughly one thread per core, oversubscribing the CPU
+        // several times over and competing with monitor playback.
+        // Split the cores between the concurrent jobs, capped at 8.
+        // A profile that sets its own -threads (pre- or post-params),
+        // and hardware-decoding profiles (-hwaccel / cuvid), are left
+        // untouched.
+        int threadBudget = 0;
+        if (!m_transcodeParams.contains(QStringLiteral("-threads")) && !m_transcodePreParams.contains(QStringLiteral("-threads")) &&
+            !m_transcodeParams.contains(QStringLiteral("-hwaccel")) && !m_transcodePreParams.contains(QStringLiteral("-hwaccel")) &&
+            !m_transcodeParams.contains(QStringLiteral("_cuvid")) && !m_transcodePreParams.contains(QStringLiteral("_cuvid"))) {
+            const int concurrentJobs = qMax(1, KdenliveSettings::proxythreads());
+            const int idealThreads = qMax(1, QThread::idealThreadCount());
+            threadBudget = qBound(1, idealThreads / concurrentJobs, 8);
+            // Input option: limits decoder threads; must precede -i.
+            parameters << QStringLiteral("-threads") << QString::number(threadBudget);
+        }
         if (!m_transcodePreParams.isEmpty()) {
             parameters << m_transcodePreParams.split(QStringLiteral(" "));
         }
@@ -221,6 +249,34 @@ void TranscodeTask::run()
                 parameters << t;
             }
         }
+        if (threadBudget > 0) {
+            // Output options: limit encoder and filter-graph threads to
+            // the same per-job budget as the decoder (see above). They
+            // must follow the profile params (a later -threads would
+            // win, and profiles with their own were excluded above) and
+            // precede the output file, which the profile's %1 token
+            // already placed: FFmpeg accepts output options after the
+            // output URL only as global options, so insert before the
+            // destination instead of appending.
+            // The profile token is "%1.<ext>", so the destination
+            // parameter starts with destUrl rather than equalling it.
+            int destIndex = -1;
+            for (int i = parameters.size() - 1; i >= 0; --i) {
+                if (parameters.at(i).startsWith(destUrl)) {
+                    destIndex = i;
+                    break;
+                }
+            }
+            const QStringList threadOptions{QStringLiteral("-threads"), QString::number(threadBudget), QStringLiteral("-filter_threads"),
+                                            QString::number(threadBudget)};
+            if (destIndex >= 0) {
+                for (int i = threadOptions.size() - 1; i >= 0; --i) {
+                    parameters.insert(destIndex, threadOptions.at(i));
+                }
+            } else {
+                parameters << threadOptions;
+            }
+        }
         qDebug() << "/// FULL TRANSCODE PARAMS:\n" << parameters << "\n------";
         m_jobProcess = new QProcess();
         QObject::connect(this, &TranscodeTask::jobCanceled, m_jobProcess, &QProcess::kill, Qt::DirectConnection);
@@ -229,7 +285,9 @@ void TranscodeTask::run()
         AbstractTask::setPreferredPriority(m_jobProcess->processId());
         m_jobProcess->waitForFinished(-1);
         result = m_jobProcess->exitStatus() == QProcess::NormalExit;
-        m_jobProcess->deleteLater();
+        QObject::disconnect(m_jobProcess, nullptr, this, nullptr);
+        delete m_jobProcess;
+        m_jobProcess = nullptr;
     }
     destUrl.append(transcoderExt);
     // remove temporary playlist if it exists
@@ -284,49 +342,10 @@ void TranscodeTask::run()
 void TranscodeTask::processLogInfo()
 {
     const QString buffer = QString::fromUtf8(m_jobProcess->readAllStandardError());
-    m_logDetails.append(buffer);
-    if (m_isFfmpegJob) {
-        // Parse FFmpeg output
-        if (m_jobDuration == 0) {
-            if (buffer.contains(QLatin1String("Duration:"))) {
-                const QString data = buffer.section(QStringLiteral("Duration:"), 1, 1).section(QLatin1Char(','), 0, 0).simplified();
-                if (!data.isEmpty()) {
-                    QStringList numbers = data.split(QLatin1Char(':'));
-                    if (numbers.size() < 3) {
-                        return;
-                    }
-                    m_jobDuration = numbers.at(0).toInt() * 3600 + numbers.at(1).toInt() * 60 + numbers.at(2).toInt();
-                }
-            }
-        } else if (buffer.contains(QLatin1String("time="))) {
-            int progress = 0;
-            QString time = buffer.section(QStringLiteral("time="), 1, 1).simplified().section(QLatin1Char(' '), 0, 0);
-            if (!time.isEmpty()) {
-                QStringList numbers = time.split(QLatin1Char(':'));
-                if (numbers.size() < 3) {
-                    progress = time.toInt();
-                    if (progress == 0) {
-                        return;
-                    }
-                } else {
-                    progress = numbers.at(0).toInt() * 3600 + numbers.at(1).toInt() * 60 + qRound(numbers.at(2).toDouble());
-                }
-            }
-            int val = 100 * progress / m_jobDuration;
-            if (m_progress != val) {
-                m_progress = val;
-                QMetaObject::invokeMethod(m_object, "updateJobProgress");
-            }
-            // Q_EMIT jobProgress(int(100.0 * progress / m_jobDuration));
-        }
-    } else {
-        // Parse MLT output
-        if (buffer.contains(QLatin1String("percentage:"))) {
-            int val = buffer.section(QStringLiteral("percentage:"), 1).simplified().section(QLatin1Char(' '), 0, 0).toInt();
-            if (m_progress != val) {
-                m_progress = val;
-                QMetaObject::invokeMethod(m_object, "updateJobProgress");
-            }
-        }
+    AbstractTask::appendJobLogTail(m_logDetails, buffer);
+    const int val = m_isFfmpegJob ? AbstractTask::ffmpegProgressPercent(buffer, m_jobDuration) : AbstractTask::mltProgressPercent(buffer);
+    if (val >= 0 && m_progress != val) {
+        m_progress = val;
+        QMetaObject::invokeMethod(m_object, "updateJobProgress");
     }
 }

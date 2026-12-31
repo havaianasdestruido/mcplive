@@ -944,6 +944,10 @@ void MainWindow::setupActions()
         addAction(QStringLiteral("edit_item_duration"), i18n("Edit Duration"), QIcon::fromTheme(QStringLiteral("measure")), QKeySequence(), clipActionCategory);
     act->setEnabled(false);
 
+    act = addAction(QStringLiteral("edit_timeline_clip_artcraft"), i18n("Open in ArtCraft"), QIcon::fromTheme(QStringLiteral("document-open")), QKeySequence(),
+                    clipActionCategory);
+    act->setEnabled(false);
+
     act =
         addAction(QStringLiteral("edit_item_speed"), i18n("Change Speed"), QIcon::fromTheme(QStringLiteral("speedometer")), QKeySequence(), clipActionCategory);
     act->setEnabled(false);
@@ -1264,35 +1268,58 @@ void MainWindow::updateTimelineSelectionActions(const TimelineController::Select
     const bool restoreAudio = allClipsHaveAudioAndVideo && state.videoOnlyClipCount == clipCount;
     const bool canRemap = singleClipOrPair && state.clipCounts.value(ClipType::Color) == 0 && state.clipCounts.value(ClipType::Image) == 0 &&
                           !state.doesAnyClipHaveSpeedAdjustment;
-    QAction *editRemap = actionCollection()->action(QStringLiteral("edit_item_remap"));
-    editRemap->setEnabled(canRemap);
-    editRemap->setChecked(canRemap && state.doesAnyClipHaveTimeRemap);
-    actionCollection()
-        ->action(QStringLiteral("edit_item_speed"))
-        ->setEnabled(allItemsAreClips && state.clipCounts.value(ClipType::Color) == 0 && state.clipCounts.value(ClipType::Image) == 0 &&
-                     !state.doesAnyClipHaveTimeRemap);
-
-    QAction *splitClip = actionCollection()->action(QStringLiteral("clip_split"));
-    splitClip->setEnabled(restoreVideo || restoreAudio);
-    splitClip->setText(restoreVideo ? i18n("Restore video") : i18n("Restore audio"));
-    actionCollection()->action(QStringLiteral("delete_timeline_selection"))->setEnabled(itemCount > 0 || state.hasSelectedMix);
-    actionCollection()->action(QStringLiteral("extract_clip"))->setEnabled(hasClips);
-    actionCollection()->action(QStringLiteral("save_to_bin"))->setEnabled(singleClipOrPair);
-    actionCollection()->action(QStringLiteral("clip_enable_all"))->setEnabled(hasClips && !state.allEnabled);
-    actionCollection()->action(QStringLiteral("clip_disable_all"))->setEnabled(hasClips && !state.allDisabled);
-    actionCollection()->action(QStringLiteral("set_audio_align_ref"))->setEnabled((singleClip && state.audioOnlyClipCount == 1) || state.isAvSplitPair);
-    actionCollection()->action(QStringLiteral("align_audio"))->setEnabled(itemCount > 0);
-    actionCollection()->action(QStringLiteral("set_timecode_ref"))->setEnabled(itemCount > 0);
-    actionCollection()->action(QStringLiteral("align_timecode"))->setEnabled(itemCount > 0);
-    actionCollection()->action(QStringLiteral("edit_item_duration"))->setEnabled(itemCount > 0);
-    actionCollection()->action(QStringLiteral("clip_in_project_tree"))->setEnabled(singleClipOrPair);
-    actionCollection()->action(QStringLiteral("duplicate_timeline_clip"))->setEnabled(hasClips);
-    actionCollection()->action(QStringLiteral("paste_effects"))->setEnabled(hasClips);
-    actionCollection()->action(QStringLiteral("delete_effects"))->setEnabled(hasClips);
-    actionCollection()->action(QStringLiteral("group_clip"))->setEnabled(itemCount > 1);
-    actionCollection()->action(QStringLiteral("ungroup_clip"))->setEnabled(state.hasGroupedItems);
-    actionCollection()->action(QStringLiteral("send_sequence"))->setEnabled(itemCount > 1);
-    actionCollection()->action(QStringLiteral("copy_to_sequence"))->setEnabled(itemCount > 1);
-    actionCollection()->action(QStringLiteral("edit_cut"))->setEnabled(itemCount > 0);
-    actionCollection()->action(QStringLiteral("edit_copy"))->setEnabled(itemCount > 0);
+    const bool canSpeed = allItemsAreClips && state.clipCounts.value(ClipType::Color) == 0 && state.clipCounts.value(ClipType::Image) == 0 &&
+                          !state.doesAnyClipHaveTimeRemap;
+    // selectionStateChanged is emitted on every selection/mix change,
+    // including repeats with identical derived state while dragging a
+    // selection. Everything below is a pure function of these booleans, so
+    // skip the ~20 actionCollection hash lookups, setEnabled/setChecked
+    // notifications and the i18n() setText when nothing actually changed.
+    const quint32 signature = (canRemap ? 1u << 0 : 0) | (canRemap && state.doesAnyClipHaveTimeRemap ? 1u << 1 : 0) | (canSpeed ? 1u << 2 : 0) |
+                              (restoreVideo ? 1u << 3 : 0) | (restoreAudio ? 1u << 4 : 0) | (itemCount > 0 ? 1u << 5 : 0) |
+                              (state.hasSelectedMix ? 1u << 6 : 0) | (hasClips ? 1u << 7 : 0) | (singleClipOrPair ? 1u << 8 : 0) |
+                              (state.allEnabled ? 1u << 9 : 0) | (state.allDisabled ? 1u << 10 : 0) |
+                              ((singleClip && state.audioOnlyClipCount == 1) || state.isAvSplitPair ? 1u << 11 : 0) | (itemCount > 1 ? 1u << 12 : 0) |
+                              (state.hasGroupedItems ? 1u << 13 : 0);
+    if (signature == m_selectionActionsState) {
+        return;
+    }
+    m_selectionActionsState = signature;
+    // action() returns nullptr for a not-yet-created action; dereferencing
+    // it unconditionally crashed if selection changed before setup finished.
+    const auto setEnabled = [this](const QString &name, bool enabled) {
+        if (QAction *action = actionCollection()->action(name)) {
+            action->setEnabled(enabled);
+        }
+    };
+    if (QAction *editRemap = actionCollection()->action(QStringLiteral("edit_item_remap"))) {
+        editRemap->setEnabled(canRemap);
+        editRemap->setChecked(canRemap && state.doesAnyClipHaveTimeRemap);
+    }
+    setEnabled(QStringLiteral("edit_item_speed"), canSpeed);
+    if (QAction *splitClip = actionCollection()->action(QStringLiteral("clip_split"))) {
+        splitClip->setEnabled(restoreVideo || restoreAudio);
+        splitClip->setText(restoreVideo ? i18n("Restore video") : i18n("Restore audio"));
+    }
+    setEnabled(QStringLiteral("delete_timeline_selection"), itemCount > 0 || state.hasSelectedMix);
+    setEnabled(QStringLiteral("extract_clip"), hasClips);
+    setEnabled(QStringLiteral("save_to_bin"), singleClipOrPair);
+    setEnabled(QStringLiteral("clip_enable_all"), hasClips && !state.allEnabled);
+    setEnabled(QStringLiteral("clip_disable_all"), hasClips && !state.allDisabled);
+    setEnabled(QStringLiteral("set_audio_align_ref"), (singleClip && state.audioOnlyClipCount == 1) || state.isAvSplitPair);
+    setEnabled(QStringLiteral("align_audio"), itemCount > 0);
+    setEnabled(QStringLiteral("set_timecode_ref"), itemCount > 0);
+    setEnabled(QStringLiteral("align_timecode"), itemCount > 0);
+    setEnabled(QStringLiteral("edit_item_duration"), itemCount > 0);
+    setEnabled(QStringLiteral("edit_timeline_clip_artcraft"), singleClipOrPair);
+    setEnabled(QStringLiteral("clip_in_project_tree"), singleClipOrPair);
+    setEnabled(QStringLiteral("duplicate_timeline_clip"), hasClips);
+    setEnabled(QStringLiteral("paste_effects"), hasClips);
+    setEnabled(QStringLiteral("delete_effects"), hasClips);
+    setEnabled(QStringLiteral("group_clip"), itemCount > 1);
+    setEnabled(QStringLiteral("ungroup_clip"), state.hasGroupedItems);
+    setEnabled(QStringLiteral("send_sequence"), itemCount > 1);
+    setEnabled(QStringLiteral("copy_to_sequence"), itemCount > 1);
+    setEnabled(QStringLiteral("edit_cut"), itemCount > 0);
+    setEnabled(QStringLiteral("edit_copy"), itemCount > 0);
 }

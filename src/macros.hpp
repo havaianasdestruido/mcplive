@@ -5,6 +5,9 @@
 
 #pragma once
 
+#include "undohelper.hpp"
+#include <QReadWriteLock>
+
 /** This file contains a collection of macros that can be used in model related classes.
     The class only needs to have the following members:
     - For Push_undo : std::weak_ptr<DocUndoStack> m_undoStack;  this is a pointer to the undoStack
@@ -22,26 +25,47 @@
 */
 #define LOCK_IN_LAMBDA(lambda)                                                                                                                                 \
     lambda = [this, lambda = std::move(lambda)]() {                                                                                                            \
-        m_lock.lockForWrite();                                                                                                                                 \
-        bool res_lambda = lambda();                                                                                                                            \
-        m_lock.unlock();                                                                                                                                       \
-        return res_lambda;                                                                                                                                     \
+        /* RAII: manual lock/unlock left m_lock locked forever (deadlock on   */                                                                             \
+        /* every later model access) if the lambda threw (bad_alloc,        */                                                                             \
+        /* std::out_of_range from .at() in undo/redo operations).           */                                                                             \
+        QWriteLocker locker(&m_lock);                                                                                                                          \
+        return lambda();                                                                                                                                       \
     };
 
 /** This convenience macro locks the mutex for reading.
 Note that it might happen that a thread is executing a write operation that requires
 reading a Read-protected property. In that case, we try to write lock it first (this will be granted since the lock is recursive)
+
+mcplive perf: the previous implementation heap-allocated two locker objects
+(2x new + 2x delete, plus a redundant unlock/relock) on every READ_LOCK(),
+and READ_LOCK() sits in the hottest model paths (TimelineItemModel::data()
+per role per delegate, index()/parent()/rowCount(), every clip/track/group
+getter, often nested several deep). This stack RAII guard preserves the exact
+locking semantics -- write lock if tryLockForWrite() succeeds (free lock or
+recursive write already held by this thread), otherwise a (recursive) read
+lock -- with zero allocation. The guard name is counter-unique so two READ_LOCK()
+in one scope no longer collide either.
 */
-#define READ_LOCK()                                                                                                                                            \
-    std::unique_ptr<QReadLocker> rlocker(new QReadLocker(nullptr));                                                                                            \
-    std::unique_ptr<QWriteLocker> wlocker(new QWriteLocker(nullptr));                                                                                          \
-    if (m_lock.tryLockForWrite()) {                                                                                                                            \
-        /*we yield ownership of the lock to the WriteLocker*/                                                                                                  \
-        m_lock.unlock();                                                                                                                                       \
-        wlocker.reset(new QWriteLocker(&m_lock));                                                                                                              \
-    } else {                                                                                                                                                   \
-        rlocker.reset(new QReadLocker(&m_lock));                                                                                                               \
+class ReadLockGuard
+{
+public:
+    explicit ReadLockGuard(QReadWriteLock *lock)
+        : m_lock(lock)
+    {
+        if (!m_lock->tryLockForWrite()) {
+            m_lock->lockForRead();
+        }
     }
+    ~ReadLockGuard() { m_lock->unlock(); }
+    ReadLockGuard(const ReadLockGuard &) = delete;
+    ReadLockGuard &operator=(const ReadLockGuard &) = delete;
+
+private:
+    QReadWriteLock *m_lock;
+};
+#define READ_LOCK_CONCAT_(a, b) a##b
+#define READ_LOCK_CONCAT(a, b) READ_LOCK_CONCAT_(a, b)
+#define READ_LOCK() ReadLockGuard READ_LOCK_CONCAT(readLockGuard_, __COUNTER__)(&m_lock)
 
 /** @brief This macro takes some lambdas that represent undo/redo for an operation and the text (name) associated with this operation
  * The lambdas are transformed to make sure they lock access to the class they operate on.
@@ -58,17 +82,17 @@ reading a Read-protected property. In that case, we try to write lock it first (
 /** @brief This macro takes as parameter one atomic operation and its reverse, and update
  * the undo and redo functional stacks/queue accordingly
  * This should be used in the rare case where we don't need a lock mutex. In general, prefer the other version
- * undo and redo are moved into the new lambdas: copying them would copy all the functions they contain, which makes building a long chain quadratic
+ * mcplive perf: undo/redo are flat chains (see undohelper.hpp), not nested
+ * lambdas. Order and short-circuiting are unchanged: undo runs reverse
+ * first, then the previous undo steps, both regardless of each other's
+ * result; redo runs the previous redo steps first, then operation,
+ * likewise. Copying the finished chain into the undo command is O(1)
+ * instead of a recursive copy of every nested std::function, and
+ * executing/destroying a large composite no longer recurses per step.
  */
 #define UPDATE_UNDO_REDO_NOLOCK(operation, reverse, undo, redo)                                                                                                \
-    undo = [reverse, undo = std::move(undo)]() {                                                                                                               \
-        bool v = reverse();                                                                                                                                    \
-        return undo() && v;                                                                                                                                    \
-    };                                                                                                                                                         \
-    redo = [operation, redo = std::move(redo)]() {                                                                                                             \
-        bool v = redo();                                                                                                                                       \
-        return operation() && v;                                                                                                                               \
-    };
+    undoChainPrependAlways(undo, reverse);                                                                                                                     \
+    undoChainAppendAlways(redo, operation);
 /** @brief This macro takes as parameter one atomic operation and its reverse, and update
  *  the undo and redo functional stacks/queue accordingly
  *  It will also ensure that operation and reverse are dealing with mutexes

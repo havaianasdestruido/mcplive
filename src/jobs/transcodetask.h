@@ -36,7 +36,7 @@ private:
     int m_outPoint;
     bool m_checkProfile;
     TranscodeSeek::TranscodeInfo m_transcodeInfo;
-    QProcess *m_jobProcess;
+    QProcess *m_jobProcess{nullptr};
     QString m_errorMessage;
     QString m_logDetails;
 };

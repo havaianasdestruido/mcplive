@@ -250,7 +250,10 @@ void LayoutManagerDialog::importLayout()
         }
         QFile::remove(newFile);
     }
-    srcFile.copy(newFile);
+    if (!srcFile.copy(newFile)) {
+        KMessageBox::error(this, i18n("Could not copy layout to file: %1", newFile));
+        return;
+    }
 
     // Add to list
     auto *item = new QListWidgetItem(layoutName, m_listWidget);
@@ -285,33 +288,38 @@ void LayoutManagerDialog::exportLayout()
     QString fileName = UiUtils::getSaveFileName(this, i18n("Export Layout"), layoutId + ".json", i18n("Kdenlive Layout (*.json)"), QStringLiteral(".json"));
     if (fileName.isEmpty()) return;
 
-    bool result = false;
-    if (QFile::exists(fileName)) {
-        QFile::remove(fileName);
-    }
-    // First export the horizontal layout
+    bool result = true;
+    bool exportedAny = false;
     if (!layout.path.isEmpty()) {
-        QFile src(layout.path);
-        result = src.copy(fileName);
-    }
-    // Next export the vertical layout if any
-    QFileInfo info(fileName);
-    QDir folder = info.dir();
-    QString baseName = info.baseName();
-    fileName = folder.absoluteFilePath(baseName + QStringLiteral("_vertical.json"));
-    if (QFile::exists(fileName)) {
-        if (KMessageBox::warningContinueCancel(this, i18n("Overwrite existing file for vertical layout %1?", fileName)) != KMessageBox::Continue) {
-            if (result) {
-                QMessageBox::information(this, i18n("Export Layout"), i18n("Horizontal layout exported successfully."));
-            }
-            return;
+        if (QFile::exists(fileName)) {
+            QFile::remove(fileName);
         }
-        QFile::remove(fileName);
+        QFile src(layout.path);
+        result = src.copy(fileName) && result;
+        exportedAny = true;
     }
+    // Next export the vertical layout if any. Previously the vertical
+    // copy overwrote `result`, so a failed horizontal export followed by
+    // a successful vertical one reported full success, and the overwrite
+    // prompt appeared even for layouts with no vertical variant.
     if (!layout.verticalPath.isEmpty()) {
+        QFileInfo info(fileName);
+        const QString verticalFileName = info.dir().absoluteFilePath(info.baseName() + QStringLiteral("_vertical.json"));
+        if (QFile::exists(verticalFileName)) {
+            if (KMessageBox::warningContinueCancel(this, i18n("Overwrite existing file for vertical layout %1?", verticalFileName)) != KMessageBox::Continue) {
+                if (exportedAny && result) {
+                    QMessageBox::information(this, i18n("Export Layout"), i18n("Horizontal layout exported successfully."));
+                }
+                return;
+            }
+            QFile::remove(verticalFileName);
+        }
         QFile src(layout.verticalPath);
-        result = src.copy(fileName);
+        result = src.copy(verticalFileName) && result;
+        exportedAny = true;
+        fileName = verticalFileName;
     }
+    result = result && exportedAny;
     if (!result) {
         QMessageBox::critical(this, i18n("Export Layout"), i18n("Cannot write to file %1", QUrl::fromLocalFile(fileName).fileName()));
         return;

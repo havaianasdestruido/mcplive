@@ -12,6 +12,7 @@
 
 #include <QAction>
 #include <QDropEvent>
+#include <QFileInfo>
 #include <QInputDialog>
 #include <QMimeData>
 #include <QProgressBar>
@@ -458,10 +459,38 @@ void LibraryWidget::slotMoveData(const QList<QUrl> &urls, QString dest)
     if (!dir.exists()) {
         return;
     }
+    // a14: the drop destination must stay inside the library folder
+    // (a symlinked subfolder must not redirect writes elsewhere),
+    // and an external drop is a download: KIO would happily fetch
+    // http/ftp/smb/... into the library under a server-chosen name
+    // (url.fileName() can be ".." or contain backslashes) with no
+    // size cap. Only https with a plain file name is accepted now;
+    // local files keep working exactly as before.
+    const QString canonicalDest = QFileInfo(dir.absolutePath()).canonicalFilePath();
+    const QString canonicalLibrary = QFileInfo(m_directory.absolutePath()).canonicalFilePath();
+    if (canonicalDest.isEmpty() || canonicalLibrary.isEmpty() ||
+        (canonicalDest != canonicalLibrary && !canonicalDest.startsWith(canonicalLibrary + QLatin1Char('/')))) {
+        showMessage(i18n("Drop destination is outside the library folder"), KMessageWidget::Warning);
+        return;
+    }
     for (const QUrl &url : urls) {
-        if (!url.toLocalFile().startsWith(m_directory.absolutePath())) {
-            // Dropped an external file, attempt to copy it to library
-            KIO::FileCopyJob *copyJob = KIO::file_copy(url, QUrl::fromLocalFile(dir.absoluteFilePath(url.fileName())));
+        if (!url.isLocalFile()) {
+            const QString fileName = QFileInfo(url.fileName()).fileName();
+            if (url.scheme() != QLatin1String("https") || !url.userInfo().isEmpty() || fileName.isEmpty() ||
+                fileName == QLatin1String(".") || fileName == QLatin1String("..") || fileName.contains(QLatin1Char('\\'))) {
+                showMessage(i18n("Only https links with a plain file name can be dropped into the library"), KMessageWidget::Warning);
+                continue;
+            }
+            KIO::FileCopyJob *copyJob = KIO::file_copy(url, QUrl::fromLocalFile(dir.absoluteFilePath(fileName)));
+            connect(copyJob, &KJob::result, this, &LibraryWidget::slotDownloadFinished);
+            connect(copyJob, SIGNAL(percent(KJob *, ulong)), this, SLOT(slotDownloadProgress(KJob *, ulong)));
+        } else if (!url.toLocalFile().startsWith(m_directory.absolutePath())) {
+            // Dropped an external local file, copy it to the library
+            const QString fileName = QFileInfo(url.toLocalFile()).fileName();
+            if (fileName.isEmpty()) {
+                continue;
+            }
+            KIO::FileCopyJob *copyJob = KIO::file_copy(url, QUrl::fromLocalFile(dir.absoluteFilePath(fileName)));
             connect(copyJob, &KJob::result, this, &LibraryWidget::slotDownloadFinished);
             connect(copyJob, SIGNAL(percent(KJob *, ulong)), this, SLOT(slotDownloadProgress(KJob *, ulong)));
         } else {
@@ -597,7 +626,7 @@ void LibraryWidget::slotItemsDeleted(const KFileItemList &list)
                 // warning, we also need to remove all subfolders since they will be recreated
                 QList<QTreeWidgetItem *> subList;
                 for (QTreeWidgetItem *folder : std::as_const(m_folders)) {
-                    if (folder->data(0, Qt::UserRole).toString().startsWith(path)) {
+                    if (folder->data(0, Qt::UserRole).toString().startsWith(path + QLatin1Char('/'))) {
                         subList << folder;
                     }
                 }

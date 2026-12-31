@@ -38,13 +38,42 @@ QString requireJobId(const QJsonObject &args, const QString &action, ToolResult 
     return id;
 }
 
+bool parseJobState(const QString &name, JobState &state)
+{
+    if (name == QLatin1String("queued")) {
+        state = JobState::Queued;
+    } else if (name == QLatin1String("running")) {
+        state = JobState::Running;
+    } else if (name == QLatin1String("done")) {
+        state = JobState::Done;
+    } else if (name == QLatin1String("failed")) {
+        state = JobState::Failed;
+    } else if (name == QLatin1String("cancelled")) {
+        state = JobState::Cancelled;
+    } else {
+        return false;
+    }
+    return true;
+}
+
 ToolResult jobsList(const QJsonObject &args)
 {
     const QString kindFilter = args.value(QStringLiteral("kind")).toString().trimmed();
-    const QString stateFilter = args.value(QStringLiteral("state")).toString().trimmed();
+    // Cap the payload: retained terminal jobs carry result/detail
+    // objects, and a long session would otherwise return all 200.
+    int limit = args.value(QStringLiteral("limit")).toInt(50);
+    limit = qBound(1, limit, 200);
+    // Parse the state filter once instead of allocating jobStateName()
+    // for every job on every poll. An unknown state name matches
+    // nothing, as the old string comparison did.
+    const QString stateName = args.value(QStringLiteral("state")).toString().trimmed();
+    JobState stateFilter = JobState::Queued;
+    const bool stateFilterValid = parseJobState(stateName, stateFilter);
+    const bool hasStateFilter = !stateName.isEmpty();
 
     QJsonArray jobs;
     int active = 0;
+    int matched = 0;
     for (const Job &job : JobRegistry::instance().list()) {
         if (!jobStateIsTerminal(job.state)) {
             ++active;
@@ -52,21 +81,33 @@ ToolResult jobsList(const QJsonObject &args)
         if (!kindFilter.isEmpty() && job.kind != kindFilter) {
             continue;
         }
-        if (!stateFilter.isEmpty() && jobStateName(job.state) != stateFilter) {
+        if (hasStateFilter && (!stateFilterValid || job.state != stateFilter)) {
             continue;
         }
-        jobs.append(job.toJson());
+        ++matched;
+        if (int(jobs.size()) < limit) {
+            jobs.append(job.toJson());
+        }
     }
 
     QJsonObject out;
     out.insert(QStringLiteral("action"), QStringLiteral("list"));
     out.insert(QStringLiteral("jobs"), jobs);
     out.insert(QStringLiteral("count"), int(jobs.size()));
+    out.insert(QStringLiteral("matched_count"), matched);
     out.insert(QStringLiteral("active_count"), active);
-    if (jobs.isEmpty()) {
+    if (matched > int(jobs.size())) {
+        out.insert(QStringLiteral("truncated"), true);
+        out.insert(QStringLiteral("hint"),
+                   QStringLiteral("Only the newest %1 of %2 matching jobs are shown; raise \"limit\" (max 200) "
+                                  "or filter by kind/state.")
+                       .arg(int(jobs.size()))
+                       .arg(matched));
+    } else if (jobs.isEmpty()) {
         out.insert(QStringLiteral("hint"),
                    QStringLiteral("No jobs match. Jobs are created by long-running work (render start, proxy, "
-                                  "transcription); finished jobs stay listed until pruned."));
+                                  "transcription, model download, python-deps install); finished jobs stay "
+                                  "listed until pruned."));
     }
     return ToolResult::ok(out);
 }
@@ -164,7 +205,15 @@ void registerJobsTools(ToolRegistry &registry)
     properties.insert(QStringLiteral("job_id"),
                       stringProp(QStringLiteral("\"job:<uuid>\" from render start or jobs list; required for status/cancel.")));
     properties.insert(QStringLiteral("kind"),
-                      stringProp(QStringLiteral("list filter: only jobs of this kind (render, proxy, transcode, analyze, transcription).")));
+                      stringProp(QStringLiteral("list filter: only jobs of this kind (render, proxy, transcode, analyze, transcription, "
+                                                "model-download, python-deps, model-verify).")));
+    QJsonObject limitProp;
+    limitProp.insert(QStringLiteral("type"), QStringLiteral("integer"));
+    limitProp.insert(QStringLiteral("minimum"), 1);
+    limitProp.insert(QStringLiteral("maximum"), 200);
+    limitProp.insert(QStringLiteral("description"),
+                     QStringLiteral("list: max jobs returned, newest first (default 50). matched_count reports the full match count."));
+    properties.insert(QStringLiteral("limit"), limitProp);
     properties.insert(QStringLiteral("state"),
                       enumProp({QStringLiteral("queued"), QStringLiteral("running"), QStringLiteral("done"),
                                 QStringLiteral("failed"), QStringLiteral("cancelled")},
@@ -189,9 +238,11 @@ void registerJobsTools(ToolRegistry &registry)
     ToolDef def;
     def.name = QStringLiteral("jobs");
     def.title = QStringLiteral("Async jobs");
-    def.description = QStringLiteral("Inspect and cancel asynchronous jobs (render, proxy, transcode, analysis, transcription) "
+    def.description = QStringLiteral("Inspect and cancel asynchronous jobs (render, proxy, transcode, analysis, transcription, "
+                                     "model downloads, python-deps installs) "
                                      "that run outside the editing thread. action \"list\" returns {jobs[{id, kind, state, "
-                                     "progress 0..1, message, result?}], count, active_count} newest first; \"status\" {job_id} "
+                                     "progress 0..1, message, elapsed_ms, bytes_done?/bytes_total?/eta_seconds?, result?}], "
+                                     "count, matched_count, active_count} newest first; \"status\" {job_id} "
                                      "returns one job including its result/error; \"cancel\" {job_id} stops queued/running work "
                                      "(not destructive: no project data is lost and the record stays queryable, but read-only "
                                      "permission mode refuses it). Poll status instead of blocking on long work.");

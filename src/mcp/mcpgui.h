@@ -10,6 +10,7 @@
 
 #include <map>
 #include <memory>
+#include <set>
 
 class QAction;
 class KActionCollection;
@@ -18,6 +19,7 @@ class QMainWindow;
 
 namespace Mcp {
 
+class AgenticPanel;
 class LocalSocketTransport;
 class Server;
 
@@ -63,14 +65,30 @@ private:
     void onClientConnected(quint64 clientId);
     void onClientDisconnected(quint64 clientId);
     void onMessage(quint64 clientId, const QJsonObject &message);
+    // Erase one client's server/identity/notification registration.
+    // Only called when no dispatch for that client is on the stack:
+    // erasing mid-dispatch (disconnect/stop during an elicitation or
+    // bin_import event pump) must wait for onMessage to unwind.
+    void eraseClient(quint64 clientId);
+    void refreshUndoButton();
 
     QMainWindow *m_window = nullptr;
     QAction *m_toggleAction = nullptr;
     QAction *m_disconnectAction = nullptr;
     QLabel *m_statusLabel = nullptr;
+    AgenticPanel *m_panel = nullptr;
     std::unique_ptr<LocalSocketTransport> m_transport;
-    std::map<quint64, std::unique_ptr<Server>> m_servers;
+    std::map<quint64, std::shared_ptr<Server>> m_servers;
     std::map<quint64, quint64> m_notifIds;
+    // Clients with a handleMessage() frame on the stack, and clients
+    // that disconnected while dispatching (erased by onMessage once
+    // the frame unwinds, never from inside the pump).
+    std::map<quint64, int> m_dispatchDepth;
+    std::set<quint64> m_pendingErase;
+    // Bumped on every start/stop: a response produced by a dispatch
+    // from a previous transport generation is never sent to a new
+    // client that happens to reuse the same clientId.
+    quint64 m_generation = 0;
     QString m_socketName;
 };
 

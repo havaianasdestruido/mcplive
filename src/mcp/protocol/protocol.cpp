@@ -7,9 +7,15 @@
 
 #include <QCryptographicHash>
 #include <QDateTime>
+#include <QHash>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QMessageAuthenticationCode>
+#include <QHash>
+#include <QMutex>
+#include <QMutexLocker>
+
+#include <iterator>
 #include <QRandomGenerator>
 
 namespace Mcp
@@ -35,6 +41,12 @@ QStringList supportedProtocolVersions()
     return versions;
 }
 
+bool isSupportedProtocolVersion(QStringView version)
+{
+    return version == QStringView(u"2026-07-28") || version == QStringView(u"2025-11-25")
+        || version == QStringView(u"2025-06-18") || version == QStringView(u"2025-03-26");
+}
+
 QString serverName()
 {
     return QStringLiteral("mcplive");
@@ -49,10 +61,15 @@ QString serverVersion()
 
 QJsonObject serverInfo()
 {
-    QJsonObject info;
-    info.insert(QStringLiteral("name"), serverName());
-    info.insert(QStringLiteral("title"), QStringLiteral("mcplive"));
-    info.insert(QStringLiteral("version"), serverVersion());
+    // Built once: makeResultResponse() embeds this in every modern
+    // response. The returned copy shares storage until mutated.
+    static const QJsonObject info = [] {
+        QJsonObject object;
+        object.insert(QStringLiteral("name"), serverName());
+        object.insert(QStringLiteral("title"), QStringLiteral("mcplive"));
+        object.insert(QStringLiteral("version"), serverVersion());
+        return object;
+    }();
     return info;
 }
 
@@ -424,44 +441,101 @@ QByteArray &requestStateSecret()
     return secret;
 }
 
-QByteArray requestStateBinding(const QString &tool, const QJsonObject &arguments, qint64 expiresAtMs)
+QByteArray requestStateBinding(const QString &tool, const QJsonObject &arguments, const QString &context,
+                               const QByteArray &nonce, qint64 expiresAtMs)
 {
+    QCryptographicHash hash(QCryptographicHash::Sha256);
+    // NUL separators: concatenated fields must not be repartitionable
+    // into a different (tool, context, arguments) triple.
+    hash.addData(tool.toUtf8());
+    hash.addData(QByteArray(1, '\0'));
+    hash.addData(context.toUtf8());
+    hash.addData(QByteArray(1, '\0'));
     QJsonObject bound = arguments;
     bound.remove(QStringLiteral("confirm_token"));
-    QCryptographicHash hash(QCryptographicHash::Sha256);
-    hash.addData(tool.toUtf8());
+    bound.remove(QStringLiteral("dry_run"));
     hash.addData(QJsonDocument(bound).toJson(QJsonDocument::Compact));
+    hash.addData(QByteArray(1, '\0'));
+    hash.addData(nonce);
+    hash.addData(QByteArray(1, '\0'));
     hash.addData(QByteArray::number(expiresAtMs));
     return hash.result();
 }
 
-} // namespace
-
-QString mintRequestState(const QString &tool, const QJsonObject &arguments, int ttlSeconds)
+// Consumed requestStates (nonce hex -> expiry), for single-use.
+// Bounded and purged on use; a flood of valid presentations can at
+// worst make later verifications fail closed until entries expire.
+QHash<QString, qint64> &consumedRequestStates()
 {
-    const qint64 expiresAtMs = QDateTime::currentMSecsSinceEpoch() + static_cast<qint64>(qBound(10, ttlSeconds, 3600)) * 1000;
-    const QByteArray binding = requestStateBinding(tool, arguments, expiresAtMs);
-    const QByteArray mac = QMessageAuthenticationCode::hash(binding, requestStateSecret(), QCryptographicHash::Sha256);
-    // v1.<expiryMs>.<mac hex>; the binding itself is recomputed on verify.
-    return QStringLiteral("v1.") + QString::number(expiresAtMs) + QLatin1Char('.') + QString::fromLatin1(mac.toHex());
+    static QHash<QString, qint64> consumed;
+    return consumed;
 }
 
-bool verifyRequestState(const QString &state, const QString &tool, const QJsonObject &arguments)
+QMutex &consumedRequestStatesMutex()
 {
+    static QMutex mutex;
+    return mutex;
+}
+
+bool consumeRequestStateNonce(const QString &nonceHex, qint64 expiresAtMs)
+{
+    QMutexLocker locker(&consumedRequestStatesMutex());
+    QHash<QString, qint64> &consumed = consumedRequestStates();
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    for (auto it = consumed.begin(); it != consumed.end();) {
+        it = it.value() <= now ? consumed.erase(it) : std::next(it);
+    }
+    if (consumed.contains(nonceHex) || consumed.size() >= 65536) {
+        return false;
+    }
+    consumed.insert(nonceHex, expiresAtMs);
+    return true;
+}
+
+} // namespace
+
+QString mintRequestState(const QString &tool, const QJsonObject &arguments, const QString &context, int ttlSeconds)
+{
+    const qint64 expiresAtMs = QDateTime::currentMSecsSinceEpoch() + static_cast<qint64>(qBound(10, ttlSeconds, 3600)) * 1000;
+    QByteArray nonce(16, Qt::Uninitialized);
+    QRandomGenerator::system()->fillRange(reinterpret_cast<quint32 *>(nonce.data()), nonce.size() / 4);
+    const QByteArray binding = requestStateBinding(tool, arguments, context, nonce, expiresAtMs);
+    const QByteArray mac = QMessageAuthenticationCode::hash(binding, requestStateSecret(), QCryptographicHash::Sha256);
+    // v2.<expiryMs>.<nonce hex>.<mac hex>; binding recomputed on verify.
+    return QStringLiteral("v2.") + QString::number(expiresAtMs) + QLatin1Char('.')
+        + QString::fromLatin1(nonce.toHex()) + QLatin1Char('.') + QString::fromLatin1(mac.toHex());
+}
+
+bool verifyRequestState(const QString &state, const QString &tool, const QJsonObject &arguments, const QString &context)
+{
+    if (state.size() > 256) {
+        return false;
+    }
     const QStringList parts = state.split(QLatin1Char('.'));
-    if (parts.size() != 3 || parts.at(0) != QStringLiteral("v1")) {
+    if (parts.size() != 4 || parts.at(0) != QStringLiteral("v2")) {
         return false;
     }
     bool ok = false;
     const qint64 expiresAtMs = parts.at(1).toLongLong(&ok);
-    if (!ok || expiresAtMs <= QDateTime::currentMSecsSinceEpoch()) {
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    // Mint caps TTL at 3600s; a later expiry was never issued here.
+    if (!ok || expiresAtMs <= now || expiresAtMs > now + 3600 * 1000) {
         return false;
     }
-    const QByteArray binding = requestStateBinding(tool, arguments, expiresAtMs);
-    const QByteArray expected = QMessageAuthenticationCode::hash(binding, requestStateSecret(), QCryptographicHash::Sha256);
+    const QString nonceHex = parts.at(2);
+    if (nonceHex.size() != 32) {
+        return false;
+    }
+    for (const QChar c : nonceHex) {
+        if (!((c >= QLatin1Char('0') && c <= QLatin1Char('9')) || (c >= QLatin1Char('a') && c <= QLatin1Char('f')))) {
+            return false;
+        }
+    }
     // fromHex silently ignores non-hex characters, so validate the
-    // exact shape first: 64 lowercase hex chars (SHA-256 MAC).
-    const QString macHex = parts.at(2);
+    // exact shape first: 64 lowercase hex chars (SHA-256 MAC). Shape
+    // validation also runs before the binding hash + HMAC below, so
+    // a malformed state from the client costs no crypto.
+    const QString macHex = parts.at(3);
     if (macHex.size() != 64) {
         return false;
     }
@@ -471,15 +545,21 @@ bool verifyRequestState(const QString &state, const QString &tool, const QJsonOb
         }
     }
     const QByteArray presented = QByteArray::fromHex(macHex.toLatin1());
+    const QByteArray binding = requestStateBinding(tool, arguments, context, QByteArray::fromHex(nonceHex.toLatin1()), expiresAtMs);
+    const QByteArray expected = QMessageAuthenticationCode::hash(binding, requestStateSecret(), QCryptographicHash::Sha256);
     if (presented.size() != expected.size()) {
         return false;
     }
-    // Constant-time compare: requestState is a bearer proof of consent.
     quint8 diff = 0;
     for (int i = 0; i < expected.size(); ++i) {
         diff |= static_cast<quint8>(presented.at(i)) ^ static_cast<quint8>(expected.at(i));
     }
-    return diff == 0;
+    if (diff != 0) {
+        return false;
+    }
+    // Single-use: consume only after the MAC proves this state was
+    // really issued, so forged states cannot fill the consumed set.
+    return consumeRequestStateNonce(nonceHex, expiresAtMs);
 }
 
 

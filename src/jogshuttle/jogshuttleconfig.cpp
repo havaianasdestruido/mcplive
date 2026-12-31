@@ -34,7 +34,14 @@ QStringList JogShuttleConfig::actionMap(const QString &actionsConfig)
             continue;
         }
         // skip the 'button' prefix
-        int button_id = QStringView(parts[0]).mid(BUTTON_PREFIX.size()).toInt();
+        bool idOk = false;
+        const int button_id = QStringView(parts[0]).mid(BUTTON_PREFIX.size()).toInt(&idOk);
+        // Reject negative/absurd ids from a hand-edited config: they would
+        // index actionMap out of bounds or grow it without limit.
+        if (!parts[0].startsWith(BUTTON_PREFIX) || !idOk || button_id < 0 || button_id > 1024) {
+            fprintf(stderr, "Invalid button configuration: %s", mapping.toLatin1().constData());
+            continue;
+        }
         // fprintf(stderr, " - Handling map key='%s' (ID=%d), value='%s'\n", parts[0].data().toLatin1(), button_id, parts[1].data().toLatin1()); // DBG
         while (actionMap.size() <= button_id) {
             actionMap << QString();

@@ -45,7 +45,9 @@ const QString FFTTools::cfgSignature(const int size)
 // https://cplusplus.syntaxerrors.info/index.php?title=Cannot_declare_member_function_%E2%80%98static_int_Foo::bar%28%29%E2%80%99_to_have_static_linkage
 const QVector<float> FFTTools::window(const WindowType windowType, const int size, const float param)
 {
-    Q_ASSERT(size > 0);
+    if (size <= 0) {
+        return QVector<float>();
+    }
 
     // Deliberately avoid converting size to a float
     // to keep mid an integer.
@@ -111,6 +113,9 @@ void FFTTools::fftNormalized(const audioShortVector &audioFrame, const uint chan
     QTime start = QTime::currentTime();
 #endif
 
+    if (numChannels == 0 || channel >= numChannels || freqSpectrum == nullptr || windowSize > 1048576) {
+        return;
+    }
     const uint numSamples = uint(audioFrame.size()) / numChannels;
 
     if (((windowSize & 1) != 0u) || windowSize < 2) {
@@ -133,6 +138,9 @@ void FFTTools::fftNormalized(const audioShortVector &audioFrame, const uint chan
         qCDebug(KDENLIVE_LOG) << "Creating FFT configuration with size " << windowSize;
 #endif
         myCfg = kiss_fftr_alloc(int(windowSize), 0, nullptr, nullptr);
+        if (myCfg == nullptr) {
+            return;
+        }
         m_fftCfgs.insert(cfgSig, myCfg);
     }
 
@@ -231,12 +239,19 @@ const QVector<float> FFTTools::interpolatePeakPreserving(const QVector<float> &i
     QTime start = QTime::currentTime();
 #endif
 
+    if (in.isEmpty() || targetSize == 0 || targetSize > 1048576) {
+        return QVector<float>(targetSize > 1048576 ? 0 : int(targetSize), fill);
+    }
     if (right == 0) {
-        Q_ASSERT(in.size() > 0);
         right = uint(in.size()) - 1;
     }
-    Q_ASSERT(targetSize > 0);
-    Q_ASSERT(left < right);
+    if (left >= right) {
+        // right-left below is unsigned: an inverted range underflowed.
+        return QVector<float>(int(targetSize), in.value(int(qMin(left, uint(in.size()) - 1))));
+    }
+    if (targetSize == 1) {
+        return QVector<float>{in.value(int(qMin(left, uint(in.size() - 1))))};
+    }
 
     QVector<float> out(static_cast<int>(targetSize));
 

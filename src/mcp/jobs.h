@@ -46,6 +46,9 @@ struct Job {
     QString error; // failure reason when state == Failed
     qint64 createdMs = 0; // epoch ms
     qint64 updatedMs = 0;
+    qint64 bytesDone = -1; // -1 = unknown (not a byte-counted job)
+    qint64 bytesTotal = -1; // -1 = unknown total
+    double bytesPerSec = 0.0; // EMA rate from updateProgressBytes; 0 = unknown
     QJsonObject result; // filled on completion (e.g. output path + validation)
     QJsonObject detail; // creator-supplied context (preset, output path, ...)
     std::function<void()> cancelCallback; // asks the worker to stop; may be empty
@@ -63,11 +66,43 @@ public:
     /** Create a queued job; returns its "job:<uuid>" id. */
     QString create(const QString &kind, const QJsonObject &detail = {}, std::function<void()> cancelCallback = {});
 
+    /** create() with an atomic per-kind concurrency cap: when
+     *  @p maxActive queued/running jobs of @p kind already exist,
+     *  returns empty and fills @p error instead of minting a job.
+     *  Heavy audio backends (transcribe/separate/denoise) use this so
+     *  a looping client cannot spawn unbounded backend processes;
+     *  the check and the insert share the registry lock, so racing
+     *  starts cannot both slip past the cap. maxActive < 1 = no cap. */
+    QString createCapped(const QString &kind, const QJsonObject &detail, std::function<void()> cancelCallback,
+                         int maxActive, QString &error);
+
     /** queued -> running (no-op from any other state). */
     void markRunning(const QString &id, const QString &message = {});
 
-    /** Update progress 0..1 (+ optional message); implies running. */
+    /** Update progress 0..1 (+ optional message); implies running.
+     *  Non-finite progress is ignored (a NaN from a 0/0 division in a
+     *  worker must not poison the job or its JSON). Change-callback
+     *  notifications for progress are coalesced (see jobs.cpp): the
+     *  registry state itself is always current for get()/list(). */
     void updateProgress(const QString &id, double progress, const QString &message = {});
+
+    /** Byte-counted progress for downloads/installs: derives progress
+     *  from done/total (when total > 0), tracks an EMA transfer rate
+     *  and exposes bytes_done/bytes_total/bytes_per_sec/eta_seconds
+     *  in toJson() so clients show honest ETA instead of inventing
+     *  one. done may restart lower on a resume-from-zero; the rate
+     *  resets then instead of going negative. */
+    void updateProgressBytes(const QString &id, qint64 bytesDone, qint64 bytesTotal, const QString &message = {});
+
+    /** Id of a queued/running job of @p kind whose detail[@p detailKey]
+     *  equals @p detailValue, or empty. Lets download-style creators
+     *  dedupe ("already downloading model X") through the registry
+     *  instead of a side table that can disagree with job state. */
+    QString findActive(const QString &kind, const QString &detailKey, const QString &detailValue) const;
+
+    /** True when the job exists and was cancelled; workers that cannot
+     *  be interrupted (blocking hash, pip) poll this between stages. */
+    bool isCancelled(const QString &id) const;
 
     void complete(const QString &id, const QJsonObject &result = {}, const QString &message = {});
     void fail(const QString &id, const QString &error);

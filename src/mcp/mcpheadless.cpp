@@ -25,6 +25,7 @@
 #include <QFileInfo>
 #include <QJsonObject>
 #include <QObject>
+#include <QSet>
 #include <QSocketNotifier>
 #include <QUrl>
 
@@ -86,7 +87,8 @@ int runHeadless(const HeadlessOptions &options)
     // mode keeps the redirect too, so logs land in one predictable place.
     installStderrLogRedirect();
 
-    if (!options.stdio && options.httpPort == 0) {
+    const bool httpEnabled = options.httpEnabled || options.httpPort != 0;
+    if (!options.stdio && !httpEnabled) {
         qCritical() << "MCP: no transport selected (neither stdio nor HTTP); nothing to serve.";
         return EXIT_FAILURE;
     }
@@ -105,11 +107,18 @@ int runHeadless(const HeadlessOptions &options)
     }
 
     QString httpToken;
-    if (options.httpPort != 0) {
+    if (httpEnabled) {
         httpToken = qEnvironmentVariable("MCPLIVE_MCP_TOKEN");
-        if (httpToken.isEmpty()) {
-            qCritical() << "MCP: --mcp-http requires a bearer token in the MCPLIVE_MCP_TOKEN environment variable; refusing to start HTTP "
-                           "unauthenticated.";
+        // Length alone accepts "aaaa...a" (32x). Require some alphabet
+        // spread as a cheap entropy floor; a generated token passes
+        // trivially, a typed placeholder does not.
+        QSet<QChar> distinct;
+        for (const QChar ch : httpToken) {
+            distinct.insert(ch);
+        }
+        if (httpToken.size() < 32 || distinct.size() < 8) {
+            qCritical() << "MCP: --mcp-http requires a bearer token of at least 32 characters in the MCPLIVE_MCP_TOKEN environment "
+                           "variable; refusing to start HTTP weakly authenticated.";
             return EXIT_FAILURE;
         }
     }
@@ -153,7 +162,7 @@ int runHeadless(const HeadlessOptions &options)
     // missing the transport it asked for.
     std::unique_ptr<Server> httpServer;
     std::unique_ptr<HttpTransport> httpTransport;
-    if (options.httpPort != 0) {
+    if (httpEnabled) {
         httpServer = makeMcpServer(QStringLiteral("headless"));
         httpTransport = std::make_unique<HttpTransport>();
         QObject::connect(httpTransport.get(), &HttpTransport::messageReceived, httpServer.get(),
@@ -164,12 +173,15 @@ int runHeadless(const HeadlessOptions &options)
                              httpTransport->sendResponse(requestId, response.has_value() ? response.value() : QJsonObject());
                          });
         if (!httpTransport->listen(options.httpPort, httpToken)) {
-            qCritical() << "MCP: failed to listen for HTTP on 127.0.0.1:" << options.httpPort << "(port already in use?)";
+            qCritical() << "MCP: failed to listen for HTTP on loopback:" << httpTransport->listenError();
             cleanCoreHeadless();
             qApp->processEvents();
             return EXIT_FAILURE;
         }
-        qInfo() << "MCP: serving over HTTP on 127.0.0.1:" << httpTransport->serverPort() << "(bearer token from MCPLIVE_MCP_TOKEN)";
+        // The actual port is the discovery mechanism for ephemeral
+        // mode; the token itself is never logged.
+        qInfo() << "MCP: serving over HTTP on 127.0.0.1:" << httpTransport->serverPort()
+                << "and [::1] when available (bearer token from MCPLIVE_MCP_TOKEN)";
     }
 
     std::unique_ptr<Server> stdioServer;
@@ -181,6 +193,7 @@ int runHeadless(const HeadlessOptions &options)
         stdioTransport->setOutputFd(mcpStdoutFd);
         {
             Server *server = stdioServer.get();
+            server->setRequireLegacyInitialize(true);
             StdioTransport *transport = stdioTransport.get();
             const quint64 notifId = Notifications::registerClient([transport](const QJsonObject &message) { transport->sendMessage(message); });
             server->setNotificationsClientId(notifId);

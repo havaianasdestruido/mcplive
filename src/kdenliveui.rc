@@ -95,6 +95,7 @@
       </Menu>
       <Action name="show_clip_properties"/>
       <Action name="edit_clip"/>
+      <Action name="edit_clip_artcraft"/>
       <Action name="renamefile"/>
       <Action name="delete_clip"/>
       <Separator/>

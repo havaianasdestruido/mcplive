@@ -30,40 +30,43 @@ void AudioCorrelationInfo::setMax(qint64 max)
     m_max = max;
 }
 
-qint64 AudioCorrelationInfo::max() const
-{
-    if (m_max <= 0) {
-        size_t width = size();
-        qint64 max = 0;
-        for (size_t i = 0; i < width; ++i) {
-            if (m_correlationVector[i] > max) {
-                max = m_correlationVector[i];
-            }
-        }
-        Q_ASSERT(max > 0);
-        return max;
-    }
-    return m_max;
-}
-
-size_t AudioCorrelationInfo::maxIndex() const
+void AudioCorrelationInfo::computeMax() const
 {
     qint64 max = 0;
     size_t index = 0;
-    size_t width = size();
-
+    const size_t width = size();
     for (size_t i = 0; i < width; ++i) {
         if (m_correlationVector[i] > max) {
             max = m_correlationVector[i];
             index = i;
         }
     }
+    m_max = max;
+    m_maxIndex = index;
+    m_maxIndexValid = true;
+}
 
-    return index;
+qint64 AudioCorrelationInfo::max() const
+{
+    if (m_max <= 0) {
+        computeMax();
+        Q_ASSERT(m_max > 0);
+    }
+    return m_max;
+}
+
+size_t AudioCorrelationInfo::maxIndex() const
+{
+    if (!m_maxIndexValid) {
+        computeMax();
+    }
+    return m_maxIndex;
 }
 
 qint64 *AudioCorrelationInfo::correlationVector()
 {
+    m_max = -1;
+    m_maxIndexValid = false;
     return m_correlationVector;
 }
 
@@ -79,10 +82,13 @@ QImage AudioCorrelationInfo::toImage(size_t height) const
         return img;
     }
 
+    // Same pixels as the old setPixel() loop, without its per-pixel
+    // bounds check and format dispatch (width can be ~216k columns).
+    const QRgb barColor = qRgb(50, 50, 50);
     for (int x = 0; x < int(width); ++x) {
         int val = img.height() * int(m_correlationVector[x] / maxVal);
         for (int y = img.height() - 1; y > img.height() - val - 1; --y) {
-            img.setPixel(x, y, qRgb(50, 50, 50));
+            reinterpret_cast<QRgb *>(img.scanLine(y))[x] = barColor;
         }
     }
 

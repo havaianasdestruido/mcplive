@@ -22,9 +22,13 @@
 #include "utils/gentime.h"
 
 #include <QDateTime>
+#include <QDir>
+#include <QFile>
 #include <QFileInfo>
+#include <QHash>
 #include <QJsonArray>
 #include <QJsonObject>
+#include <QModelIndex>
 #include <QString>
 #include <QUuid>
 
@@ -80,10 +84,10 @@ bool hasConfirmToken(const QJsonObject &args)
 // Same destructive gate shape as writetools_project: first call (no
 // token) returns an error carrying a fresh confirm_token; the caller
 // repeats the exact call with the token to proceed.
-ToolResult confirmRequired(const QString &summaryText, QJsonObject summary)
+ToolResult confirmRequired(const QJsonObject &args, const QString &summaryText, QJsonObject summary)
 {
     summary.insert(QStringLiteral("requires_confirmation"), true);
-    summary.insert(QStringLiteral("confirm_token"), issueConfirmToken(QStringLiteral("interchange"), summary));
+    summary.insert(QStringLiteral("confirm_token"), issueBoundConfirmToken(QStringLiteral("interchange"), args, summary));
     summary.insert(QStringLiteral("summary"), summaryText);
     return ToolResult::error(summaryText + QStringLiteral(" Repeat the same call with the returned confirm_token to proceed."), summary);
 }
@@ -159,6 +163,24 @@ struct ClipData {
     int pos = 0;
     int in = 0;
     int out = 0;
+    // Captured during the ordering pass so the emit pass does not
+    // repeat getMixInfo (a reverse QMap key scan per call) and
+    // getClipPtr for every clip.
+    MixInfo startMix;
+    std::shared_ptr<ClipModel> clipModel;
+};
+
+// Bin-clip facts reused by every timeline slice of the same source.
+struct BinInfo {
+    bool found = false;
+    QString wireId;
+    QString url;
+    QString name;
+    QString colorResource;
+    double mediaFps = 0;
+    int64_t frameDuration = 0;
+    bool hasUrl = false;
+    bool isColor = false;
 };
 
 } // namespace
@@ -193,6 +215,12 @@ ToolResult handleInterchangeExport(const QJsonObject &args)
                                  structured);
     }
     const QFileInfo info(path);
+    if (info.isSymLink()) {
+        // sec-a3: confirmation names the link, the write truncates its
+        // target. Refuse, like render does.
+        return ToolResult::error(QStringLiteral("Refusing to export over the symbolic link %1 (target %2). Pass the real target path or remove the link.")
+                                     .arg(path, info.symLinkTarget()));
+    }
     if (!info.absoluteDir().exists()) {
         return ToolResult::error(QStringLiteral("Destination folder does not exist: %1. Create it first or pick another path.")
                                      .arg(info.absoluteDir().absolutePath()));
@@ -215,7 +243,7 @@ ToolResult handleInterchangeExport(const QJsonObject &args)
         summary.insert(QStringLiteral("path"), path);
         summary.insert(QStringLiteral("existing_size_bytes"), double(info.size()));
         summary.insert(QStringLiteral("existing_modified"), info.lastModified().toString(Qt::ISODate));
-        return confirmRequired(QStringLiteral("Exporting would overwrite the existing file %1.").arg(path), summary);
+        return confirmRequired(args, QStringLiteral("Exporting would overwrite the existing file %1.").arg(path), summary);
     }
 
     const ResolvedTimeline resolved = resolveTimeline(args);
@@ -254,15 +282,32 @@ ToolResult handleInterchangeExport(const QJsonObject &args)
     QList<int> orderedTrackIds;
     QList<int> audioTrackIds;
     const int tracksCount = timeline->getTracksCount();
+    orderedTrackIds.reserve(tracksCount);
+    audioTrackIds.reserve(tracksCount);
     for (int index = 0; index < tracksCount; ++index) {
         const int trackId = timeline->getTrackIndexFromPosition(index);
         if (timeline->isAudioTrack(trackId)) {
-            audioTrackIds.prepend(trackId);
+            audioTrackIds.append(trackId);
         } else {
             orderedTrackIds.append(trackId);
         }
     }
+    std::reverse(audioTrackIds.begin(), audioTrackIds.end()); // was prepend() per track: O(tracks^2)
     orderedTrackIds << audioTrackIds;
+
+    // Track id -> item-model row, built once. Enumerating a track's
+    // children through the model is O(items); TrackModel::
+    // getClipByRow(i) advances an iterator i steps, so the obvious
+    // per-track loop over it is O(clips^2) per track.
+    QHash<int, int> trackRow;
+    trackRow.reserve(timeline->rowCount());
+    for (int row = 0; row < timeline->rowCount(); ++row) {
+        const int id = timeline->data(timeline->index(row, 0), TimelineModel::ItemIdRole).toInt();
+        if (timeline->isTrack(id)) {
+            trackRow.insert(id, row);
+        }
+    }
+    QHash<QString, BinInfo> binInfoCache;
 
     int clipCount = 0;
     for (int trackId : orderedTrackIds) {
@@ -284,40 +329,57 @@ ToolResult handleInterchangeExport(const QJsonObject &args)
 
         // Order clips by position; mixes adjust in/out to remove overlaps.
         std::vector<ClipData> orderedClips;
-        for (int i = 0; i < track->getClipsCount(); ++i) {
-            const int clipId = track->getClipByRow(i);
+        const int row = trackRow.value(trackId, -1);
+        if (row < 0) {
+            continue;
+        }
+        const QModelIndex trackIndex = timeline->index(row, 0);
+        const int items = timeline->rowCount(trackIndex);
+        orderedClips.reserve(size_t(items));
+        for (int i = 0; i < items; ++i) {
+            const int clipId = timeline->data(timeline->index(i, 0, trackIndex), TimelineModel::ItemIdRole).toInt();
+            if (!timeline->isClip(clipId) || timeline->getClipTrackId(clipId) != trackId) {
+                continue;
+            }
             int clipPos = timeline->getClipPosition(clipId);
             std::pair<int, int> clipInOut = timeline->getClipInOut(clipId);
             const auto mixInfo = track->getMixInfo(clipId);
-            if (mixInfo.first.firstClipId != -1 && mixInfo.first.secondClipId != -1) {
-                auto clipModel = timeline->getClipPtr(clipId);
+            std::shared_ptr<ClipModel> clipModel = timeline->getClipPtr(clipId);
+            if (mixInfo.first.firstClipId != -1 && mixInfo.first.secondClipId != -1 && clipModel) {
                 const int offset = clipModel->getMixDuration() - clipModel->getMixCutPosition();
                 clipPos += offset;
                 clipInOut.first += offset;
             }
             if (mixInfo.second.firstClipId != -1 && mixInfo.second.secondClipId != -1) {
-                auto clipModel = timeline->getClipPtr(mixInfo.second.secondClipId);
-                clipInOut.second -= clipModel->getMixCutPosition();
+                if (auto partner = timeline->getClipPtr(mixInfo.second.secondClipId)) {
+                    clipInOut.second -= partner->getMixCutPosition();
+                }
             }
-            orderedClips.push_back({clipId, clipPos, clipInOut.first, clipInOut.second});
+            orderedClips.push_back({clipId, clipPos, clipInOut.first, clipInOut.second, mixInfo.first, clipModel});
         }
         std::sort(orderedClips.begin(), orderedClips.end(), [](const ClipData &a, const ClipData &b) { return a.pos < b.pos; });
 
+        // Blank before each clip from the sorted positions (cursor), not
+        // TrackModel::getBlankSizeNearClip: that resolves the clip in the
+        // MLT playlists with linear scans (is_blank_at/get_clip_index_at/
+        // clip_start), so calling it per clip made export O(clips^2) per
+        // track. Positions here are already mix-adjusted, so a mix partner
+        // yields blank 0 exactly as the playlist query did.
+        int cursor = 0;
         for (const ClipData &clip : orderedClips) {
-            const int blankSize = track->getBlankSizeNearClip(clip.id, false);
+            const int blankSize = clip.pos > cursor ? clip.pos - cursor : 0;
+            cursor = std::max(cursor, clip.pos + (clip.out - clip.in + 1));
             if (blankSize > 0) {
                 OTIO_NS::SerializableObject::Retainer<OTIO_NS::Gap> otioGap(
                     new OTIO_NS::Gap(OTIO_NS::TimeRange(OTIO_NS::RationalTime(0.0, fps), OTIO_NS::RationalTime(blankSize, fps))));
                 otioTrack->append_child(otioGap);
             }
 
-            const auto mixInfo = track->getMixInfo(clip.id);
-            if (mixInfo.first.firstClipId != -1 && mixInfo.first.secondClipId != -1) {
-                auto clipModel = timeline->getClipPtr(clip.id);
+            if (clip.startMix.firstClipId != -1 && clip.startMix.secondClipId != -1 && clip.clipModel) {
                 OTIO_NS::SerializableObject::Retainer<OTIO_NS::Transition> otioTransition(new OTIO_NS::Transition(
                     "Transition", OTIO_NS::Transition::Type::SMPTE_Dissolve,
-                    OTIO_NS::RationalTime(clipModel->getMixDuration() - clipModel->getMixCutPosition(), fps),
-                    OTIO_NS::RationalTime(mixInfo.first.mixOffset, fps)));
+                    OTIO_NS::RationalTime(clip.clipModel->getMixDuration() - clip.clipModel->getMixCutPosition(), fps),
+                    OTIO_NS::RationalTime(clip.startMix.mixOffset, fps)));
                 otioTrack->append_child(otioTransition);
             }
 
@@ -325,27 +387,47 @@ ToolResult handleInterchangeExport(const QJsonObject &args)
             OTIO_NS::SerializableObject::Retainer<OTIO_NS::MediaReference> otioMediaReference;
             QString binWireId;
             const QString clipBinId = timeline->getClipBinId(clip.id);
-            if (std::shared_ptr<ProjectClip> projectClip = pCore->projectItemModel()->getClipByBinID(clipBinId)) {
-                binWireId = binClipWireId(projectClip);
-                const double mediaFps = projectClip->getOriginalFps() > 0 ? projectClip->getOriginalFps() : fps;
-                // frameDuration() here is on a loaded bin clip (same call
-                // upstream OtioExport makes), not a fresh title clip.
-                const OTIO_NS::TimeRange availableRange(OTIO_NS::RationalTime(0, mediaFps),
-                                                        OTIO_NS::RationalTime(int64_t(projectClip->frameDuration()), mediaFps));
-                if (projectClip->hasUrl()) {
-                    otioMediaReference = new OTIO_NS::ExternalReference(projectClip->url().toStdString(), availableRange);
-                } else if (ClipType::ProducerType::Color == projectClip->clipType()) {
+            auto binIt = binInfoCache.find(clipBinId);
+            if (binIt == binInfoCache.end()) {
+                BinInfo info;
+                if (std::shared_ptr<ProjectClip> projectClip = pCore->projectItemModel()->getClipByBinID(clipBinId)) {
+                    info.found = true;
+                    info.wireId = binClipWireId(projectClip);
+                    info.mediaFps = projectClip->getOriginalFps() > 0 ? projectClip->getOriginalFps() : fps;
+                    // frameDuration() here is on a loaded bin clip (same
+                    // call upstream OtioExport makes), not a fresh title.
+                    info.frameDuration = int64_t(projectClip->frameDuration());
+                    info.hasUrl = projectClip->hasUrl();
+                    info.url = projectClip->url();
+                    info.isColor = ClipType::ProducerType::Color == projectClip->clipType();
+                    info.name = projectClip->name();
+                    if (info.isColor) {
+                        info.colorResource = QFileInfo(projectClip->getProducerProperty(QStringLiteral("resource"))).fileName();
+                    }
+                }
+                binIt = binInfoCache.insert(clipBinId, info);
+            }
+            const BinInfo &binInfo = binIt.value();
+            if (binInfo.found) {
+                binWireId = binInfo.wireId;
+                const OTIO_NS::TimeRange availableRange(OTIO_NS::RationalTime(0, binInfo.mediaFps),
+                                                        OTIO_NS::RationalTime(binInfo.frameDuration, binInfo.mediaFps));
+                if (binInfo.hasUrl) {
+                    otioMediaReference = new OTIO_NS::ExternalReference(binInfo.url.toStdString(), availableRange);
+                } else if (binInfo.isColor) {
                     OTIO_NS::AnyDictionary parameters;
-                    parameters["color"] = QFileInfo(projectClip->getProducerProperty(QStringLiteral("resource"))).fileName().toStdString();
+                    parameters["color"] = binInfo.colorResource.toStdString();
                     OTIO_NS::AnyDictionary otioParameters;
                     otioParameters["kdenlive"] = parameters;
-                    otioMediaReference = new OTIO_NS::GeneratorReference(projectClip->name().toStdString(), "kdenlive:SolidColor", availableRange, otioParameters);
+                    otioMediaReference = new OTIO_NS::GeneratorReference(binInfo.name.toStdString(), "kdenlive:SolidColor", availableRange, otioParameters);
                 }
             }
 
             OTIO_NS::SerializableObject::Retainer<OTIO_NS::Clip> otioClip(
                 new OTIO_NS::Clip(timeline->getClipName(clip.id).toStdString(), otioMediaReference.value,
-                                  OTIO_NS::TimeRange(OTIO_NS::RationalTime(clip.in, fps), OTIO_NS::RationalTime(clip.out - clip.in + 1, fps))));
+                                  OTIO_NS::TimeRange(OTIO_NS::RationalTime(qMax(0, clip.in), fps),
+                                                     // Corrupt in/out must not produce a negative duration.
+                                                     OTIO_NS::RationalTime(qMax(1, clip.out - clip.in + 1), fps))));
             {
                 OTIO_NS::AnyDictionary mcp;
                 mcp["clip_id"] = displayId("clip", clip.id).toStdString();
@@ -359,8 +441,8 @@ ToolResult handleInterchangeExport(const QJsonObject &args)
             otioTrack->append_child(otioClip);
             ++clipCount;
 
-            if (std::shared_ptr<ClipModel> clipModel = timeline->getClipPtr(clip.id)) {
-                if (std::shared_ptr<MarkerListModel> markerModel = clipModel->getMarkerModel()) {
+            if (clip.clipModel) {
+                if (std::shared_ptr<MarkerListModel> markerModel = clip.clipModel->getMarkerModel()) {
                     for (const CommentedTime &marker : markerModel->getAllMarkers()) {
                         const int position = marker.time().frames(fps) - clip.in;
                         exportMarker(marker, OTIO_NS::TimeRange(OTIO_NS::RationalTime(position, fps), OTIO_NS::RationalTime(1, fps)),
@@ -371,16 +453,27 @@ ToolResult handleInterchangeExport(const QJsonObject &args)
         }
     }
 
+    // Serialize to a temp sibling, then commit atomically: writing
+    // dest directly followed symlinks and truncated a file created
+    // after the exists() check.
+    const QString tempPath = info.absoluteDir().filePath(
+        QStringLiteral(".mcplive-otio-%1.otio").arg(QUuid::createUuid().toString(QUuid::WithoutBraces)));
     OTIO_NS::ErrorStatus otioError;
-    const bool written = otioTimeline->to_json_file(path.toStdString(), &otioError);
+    const bool written = otioTimeline->to_json_file(tempPath.toStdString(), &otioError);
     if (!written || OTIO_NS::is_error(otioError)) {
+        QFile::remove(tempPath);
         const QString details = QString::fromStdString(otioError.details);
         return ToolResult::error(QStringLiteral("OTIO export failed writing %1%2. Check the folder is writable and has space, then retry.")
                                      .arg(path, details.isEmpty() ? QString() : QString(QLatin1String(": ") + details)));
     }
-    const QFileInfo writtenInfo(path);
+    const QFileInfo writtenInfo(tempPath);
     if (!writtenInfo.exists() || writtenInfo.size() == 0) {
+        QFile::remove(tempPath);
         return ToolResult::error(QStringLiteral("OTIO export reported success but %1 is missing/empty. Check the destination folder and retry.").arg(path));
+    }
+    QString commitError;
+    if (!commitTempFile(tempPath, path, overwrite, commitError)) {
+        return ToolResult::error(commitError);
     }
 
     QJsonObject result;

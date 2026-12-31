@@ -28,6 +28,7 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include <QListWidget>
 #include <QMenu>
 #include <QMenuBar>
+#include <QSaveFile>
 #include <QVBoxLayout>
 
 #include <KColorScheme>
@@ -128,8 +129,13 @@ LayoutManagement::LayoutManagement(QObject *parent)
 
 void LayoutManagement::startAutoSave()
 {
-    m_autosaveContainer->setAutoFillBackground(true);
-    m_autosaveLabel->show();
+    // Autosaves can retrigger while the indicator is still up; only the
+    // hide timer needs extending then, not another show()/background
+    // change forcing a relayout of the menu-bar corner widget.
+    if (!m_autosaveLabel->isVisible()) {
+        m_autosaveContainer->setAutoFillBackground(true);
+        m_autosaveLabel->show();
+    }
     m_autosaveDisplayTimer.start();
 }
 
@@ -195,6 +201,16 @@ void LayoutManagement::initializeLayouts()
             load->setEnabled(false);
         }
     }
+    // Layouts deleted in the manager shrink allLayouts, but the surplus
+    // load_layoutN actions kept their old text/data/shortcut and stayed
+    // triggerable, pointing at layouts that no longer exist.
+    for (int i = allLayouts.count(); i < m_layoutActions.count(); ++i) {
+        QAction *stale = m_layoutActions.at(i);
+        stale->setText(QString());
+        stale->setIcon(QIcon());
+        stale->setData(QString());
+        stale->setEnabled(false);
+    }
 
     // Required to trigger a refresh of the container buttons
     main->menuBar()->resize(main->menuBar()->sizeHint());
@@ -222,11 +238,14 @@ bool LayoutManagement::slotLoadLayout(LayoutInfo layout, bool onlyIfNoPrevious)
         return false;
     }
 
-    // Set as current layout
-    m_currentLayoutId = layout.internalId;
-
-    // Parse layout data
+    // Parse layout data. Restoring moves/resizes every dock one by one;
+    // without suspending updates each intermediate geometry paints the
+    // timeline/monitors/bin again (visible flicker + layout thrash, worst
+    // on startup and on DAR-driven layout switches).
     KDDockWidgets::LayoutSaver dockLayout(KDDockWidgets::RestoreOption_RelativeToMainWindow);
+    QWidget *window = pCore->window();
+    const bool updatesWereEnabled = window->updatesEnabled();
+    window->setUpdatesEnabled(false);
     bool restore = false;
     if (pCore->isVertical() && !layout.verticalPath.isEmpty()) {
         restore = dockLayout.restoreFromFile(layout.verticalPath);
@@ -235,10 +254,18 @@ bool LayoutManagement::slotLoadLayout(LayoutInfo layout, bool onlyIfNoPrevious)
     } else {
         restore = dockLayout.restoreFromFile(layout.verticalPath);
     }
+    window->setUpdatesEnabled(updatesWereEnabled);
+    if (updatesWereEnabled) {
+        window->update();
+    }
     if (!restore) {
+        // Keep the previous current id: claiming the broken layout was
+        // current made adjustLayoutToDar() retry it on every DAR change
+        // and desynced the switcher from the actual dock state.
         pCore->displayBinMessage(i18n("The layout %1 could not be restored, should be removed and recreated.", layout.displayName), KMessageWidget::Warning);
         return false;
     }
+    m_currentLayoutId = layout.internalId;
     m_firstLayoutLoaded = true;
     m_layoutSwitcher->setCurrentLayout(layout.internalId);
     if (!KdenliveSettings::showtitlebars()) {
@@ -267,7 +294,14 @@ bool LayoutManagement::slotLoadLayoutFromData(const QString &layoutData, bool on
     }
 
     KDDockWidgets::LayoutSaver dockLayout(KDDockWidgets::RestoreOption_RelativeToMainWindow);
+    QWidget *window = pCore->window();
+    const bool updatesWereEnabled = window->updatesEnabled();
+    window->setUpdatesEnabled(false);
     bool restore = dockLayout.restoreLayout(layoutData.toUtf8());
+    window->setUpdatesEnabled(updatesWereEnabled);
+    if (updatesWereEnabled) {
+        window->update();
+    }
     if (!restore) {
         pCore->displayBinMessage(i18n("The layout from the project file could not be restored."), KMessageWidget::Warning);
         return false;
@@ -288,8 +322,15 @@ void LayoutManagement::slotSaveLayout()
     QString saveName = m_layoutCollection.getTranslatedName(m_layoutSwitcher->currentLayout());
 
     // Ask user for a name
-    saveName = QInputDialog::getText(pCore->window(), i18nc("@title:window", "Save Layout"), i18n("Layout name:"), QLineEdit::Normal, saveName);
-    if (saveName.isEmpty()) {
+    saveName = QInputDialog::getText(pCore->window(), i18nc("@title:window", "Save Layout"), i18n("Layout name:"), QLineEdit::Normal, saveName).trimmed();
+    if (saveName.isEmpty() || saveName.contains(QLatin1Char('/')) || saveName.contains(QLatin1Char('\\')) || saveName == QStringLiteral(".") ||
+        saveName == QStringLiteral("..")) {
+        // The name becomes a file name below; separators escaped the
+        // layouts folder and overwrote arbitrary *.json files. The import
+        // dialog already rejected this, save did not.
+        if (!saveName.isEmpty()) {
+            KMessageBox::error(pCore->window(), i18n("Invalid layout name: %1", saveName));
+        }
         return;
     }
     // Ensure the layout directory exists
@@ -326,24 +367,25 @@ void LayoutManagement::slotSaveLayout()
     kdenliveData.insert(QLatin1String("layoutVersion"), QJsonValue(1));
     kdenliveData.insert(QLatin1String("vertical"), QJsonValue(pCore->isVertical()));
     info.push_back(kdenliveData);
-    bool ok;
+    bool ok = false;
     if (doc.isObject()) {
         QJsonObject updatedObject = doc.object();
-        qDebug() << ":::: JSON INSERTED INFO: " << info.toVariantList();
         updatedObject.insert(QStringLiteral("kdenliveInfo"), info);
         QJsonDocument updatedDoc(updatedObject);
-        QFile jsonFile(fileName);
-        ok = jsonFile.open(QFile::WriteOnly);
-        if (ok) {
-            ok = jsonFile.write(updatedDoc.toJson());
-            jsonFile.close();
-        }
+        const QByteArray payload = updatedDoc.toJson();
+        // QSaveFile: a failed/partial write no longer truncates the
+        // previous layout file. (The old code also assigned write()'s
+        // qint64 to bool, so a -1 error counted as success.)
+        QSaveFile jsonFile(fileName);
+        ok = jsonFile.open(QIODevice::WriteOnly) && jsonFile.write(payload) == payload.size() && jsonFile.commit();
     } else {
-        ok = false;
         qDebug() << ":::: JSON IS NOT AN OBJECT. IS ARRAY: " << doc.isArray();
     }
     if (!ok) {
         KMessageBox::error(QApplication::activeWindow(), i18n("Could not save layout to file: %1", fileName));
+        // Do not register a phantom layout pointing at a file that was
+        // never (fully) written.
+        return;
     }
 
     // Update UI if saved successfully

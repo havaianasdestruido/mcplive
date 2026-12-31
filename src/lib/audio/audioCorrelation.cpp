@@ -4,7 +4,6 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 */
 
 #include "audioCorrelation.h"
-#include "fftCorrelation.h"
 
 #include "kdenlive_debug.h"
 #include "klocalizedstring.h"
@@ -39,6 +38,10 @@ void AudioCorrelation::slotAnnounceEnvelope()
 
 void AudioCorrelation::addChild(AudioEnvelope *envelope)
 {
+    if (envelope == nullptr || m_children.contains(envelope)) {
+        // A duplicate child would be deleted twice in the destructor.
+        return;
+    }
     // We need to connect before starting the computation, to make sure
     // there is no race condition where the signal 'envelopeReady' is
     // lost.
@@ -62,10 +65,25 @@ void AudioCorrelation::slotProcessChild(AudioEnvelope *envelope)
     const std::vector<qint64> &envSub = envelope->envelope();
     qint64 max = 0;
 
+    if (sizeMain == 0 || sizeSub == 0) {
+        // Missing/unreadable media: no correlation is possible. Refuse
+        // instead of emitting shift 0, which would move the clip onto
+        // the reference position.
+        m_children.append(envelope);
+        m_correlations.append(info);
+        Q_EMIT displayMessage(i18n("Audio alignment failed: empty audio envelope"), ErrorMessage, 500);
+        return;
+    }
     if (sizeSub > 200) {
-        FFTCorrelation::correlate(&envMain[0], sizeMain, &envSub[0], sizeSub, correlation);
+        const size_t fftSize = FFTCorrelation::fftSizeFor(sizeMain, sizeSub);
+        auto prepared = m_preparedMain.find(fftSize);
+        if (prepared == m_preparedMain.end()) {
+            prepared = m_preparedMain.emplace(fftSize, FFTCorrelation::PreparedLeft()).first;
+            prepared->second.prepare(envMain.data(), sizeMain, fftSize);
+        }
+        prepared->second.correlate(envSub.data(), sizeSub, correlation);
     } else {
-        correlate(&envMain[0], sizeMain, &envSub[0], sizeSub, correlation, &max);
+        correlate(envMain.data(), sizeMain, envSub.data(), sizeSub, correlation, &max);
         info->setMax(max);
     }
 
@@ -73,6 +91,13 @@ void AudioCorrelation::slotProcessChild(AudioEnvelope *envelope)
     m_correlations.append(info);
 
     Q_ASSERT(m_correlations.size() == m_children.size());
+    // Silent/constant envelopes (mean-subtracted to all zeros) give peak 0
+    // and maxIndex 0, i.e. shift -sizeSub: aligning would throw the clip
+    // far to the left. Refuse instead of emitting a bogus shift.
+    if (correlation[info->maxIndex()] <= 0) {
+        Q_EMIT displayMessage(i18n("Audio alignment failed: no correlation found (silent clip?)"), ErrorMessage, 500);
+        return;
+    }
     int index = m_children.indexOf(envelope);
     int shift = getShift(index);
     Q_EMIT gotAudioAlignData(envelope->clipId(), shift);
@@ -83,18 +108,20 @@ int AudioCorrelation::getShift(int childIndex) const
     Q_ASSERT(childIndex >= 0);
     Q_ASSERT(childIndex < m_correlations.size());
 
-    size_t indexOffset = m_correlations.at(childIndex)->maxIndex();
-    indexOffset -= m_children.at(childIndex)->envelope().size();
-    indexOffset += m_children.at(childIndex)->offset();
-
-    return int(indexOffset);
+    if (childIndex < 0 || childIndex >= m_correlations.size() || childIndex >= m_children.size()) {
+        return 0;
+    }
+    const qint64 indexOffset = qint64(m_correlations.at(childIndex)->maxIndex())
+        - qint64(m_children.at(childIndex)->envelope().size())
+        + qint64(m_children.at(childIndex)->offset());
+    return int(qBound(qint64(-2147483648LL), indexOffset, qint64(2147483647LL)));
 }
 
 AudioCorrelationInfo const *AudioCorrelation::info(int childIndex) const
 {
-    Q_ASSERT(childIndex >= 0);
-    Q_ASSERT(childIndex < m_correlations.size());
-
+    if (childIndex < 0 || childIndex >= m_correlations.size()) {
+        return nullptr;
+    }
     return m_correlations.at(childIndex);
 }
 

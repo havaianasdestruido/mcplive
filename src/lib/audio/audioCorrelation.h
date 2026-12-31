@@ -10,7 +10,9 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include "audioCorrelationInfo.h"
 #include "audioEnvelope.h"
 #include "definitions.h"
+#include "fftCorrelation.h"
 #include <QList>
+#include <map>
 
 /**
   This class does the correlation between two tracks
@@ -63,6 +65,12 @@ private:
 
     QList<AudioEnvelope *> m_children;
     QList<AudioCorrelationInfo *> m_correlations;
+
+    // Reference envelope already transformed, per FFT size (the size
+    // depends on the child length). Multicam sync aligns every camera
+    // against the same reference, so this turns N reference FFTs into
+    // one per distinct size. Only touched from slotProcessChild().
+    std::map<size_t, FFTCorrelation::PreparedLeft> m_preparedMain;
 
 private Q_SLOTS:
     /**

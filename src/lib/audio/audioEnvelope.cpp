@@ -23,14 +23,26 @@ AudioEnvelope::AudioEnvelope(const QString &binId, int clipId, std::pair<int, in
     , m_clipId(clipId)
     , m_startpos(startPos)
 {
-    std::shared_ptr<ProjectClip> clip = pCore->bin()->getBinClip(binId);
+    std::shared_ptr<ProjectClip> clip = (pCore && pCore->bin()) ? pCore->bin()->getBinClip(binId) : nullptr;
+    if (!clip) {
+        qCDebug(KDENLIVE_LOG) << "// Cannot create envelope, unknown bin clip: " << binId;
+        connect(&m_watcher, &QFutureWatcherBase::finished, this, [this] { Q_EMIT envelopeReady(this); });
+        return;
+    }
     m_producer = clip->cloneProducer();
+    if (!m_producer) {
+        connect(&m_watcher, &QFutureWatcherBase::finished, this, [this] { Q_EMIT envelopeReady(this); });
+        return;
+    }
     if (length > 2000) {
         // Analyze on timeline clip zone only
         m_offset = 0;
-        m_producer->set_in_and_out(int(offset), int(offset + length));
+        // set_in_and_out is inclusive: length frames end at offset+length-1
+        const qint64 end = qMin<qint64>(qint64(offset) + qint64(length) - 1, 2147483647LL);
+        m_producer->set_in_and_out(int(qMin<size_t>(offset, 2147483647)), int(end));
     }
-    m_envelopeSize = size_t(m_producer->get_playtime());
+    const int playtime = m_producer->get_playtime();
+    m_envelopeSize = playtime > 0 ? size_t(playtime) : 0;
 
     m_producer->set("set.test_image", 1);
     if (stream.first > -1) {
@@ -62,6 +74,11 @@ AudioEnvelope::~AudioEnvelope()
 
 void AudioEnvelope::startComputeEnvelope()
 {
+    if (hasComputationStarted()) {
+        // A second run would orphan the first future; the destructor
+        // only waits for the stored one (use-after-free in the worker).
+        return;
+    }
     m_audioSummary = QtConcurrent::run(&AudioEnvelope::loadAndNormalizeEnvelope, this);
     m_watcher.setFuture(m_audioSummary);
 }
@@ -99,7 +116,7 @@ AudioEnvelope::AudioSummary AudioEnvelope::loadAndNormalizeEnvelope() const
 {
     qCDebug(KDENLIVE_LOG) << "Loading envelope …";
     AudioSummary summary(m_envelopeSize);
-    if (!m_info || m_info->size() < 1) {
+    if (!m_info || m_info->size() < 1 || m_envelopeSize == 0 || !m_producer) {
         return summary;
     }
     int samplingRate = m_info->info(0)->samplingRate();
@@ -110,22 +127,43 @@ AudioEnvelope::AudioSummary AudioEnvelope::loadAndNormalizeEnvelope() const
     t.start();
     m_producer->seek(0);
     size_t max = summary.audioAmplitudes.size();
+    const float fps = float(m_producer->get_fps());
+    int lastPercent = -1;
     for (size_t i = 0; i < max; ++i) {
         std::unique_ptr<Mlt::Frame> frame(m_producer->get_frame(int(i)));
-        qint64 position = mlt_frame_get_position(frame->get_frame());
-        int samples = mlt_audio_calculate_frame_samples(float(m_producer->get_fps()), samplingRate, position);
-        auto *data = static_cast<qint16 *>(frame->get_audio(format_s16, samplingRate, channels, samples));
-
         summary.audioAmplitudes[i] = 0;
-        for (int k = 0; k < samples; ++k) {
-            summary.audioAmplitudes[i] += abs(data[k]);
+        if (!frame || !frame->is_valid()) {
+            continue;
         }
-        pCore->displayMessage(i18n("Processing data analysis"), ProcessingJobMessage, int(100 * i / max));
+        qint64 position = mlt_frame_get_position(frame->get_frame());
+        int samples = mlt_audio_calculate_frame_samples(fps, samplingRate, position);
+        auto *data = static_cast<qint16 *>(frame->get_audio(format_s16, samplingRate, channels, samples));
+        if (data == nullptr || samples < 0) {
+            continue;
+        }
+
+        // Accumulate in a local instead of read-modify-writing the
+        // envelope entry (memory) for every sample.
+        qint64 amplitude = 0;
+        for (int k = 0; k < samples; ++k) {
+            amplitude += std::abs(int(data[k]));
+        }
+        summary.audioAmplitudes[i] = amplitude;
+        // This used to post a (translated, signal-emitting) progress
+        // message for every frame -- 108000 of them for a 1h track,
+        // from a worker thread. The percentage only changes 100 times.
+        const int percent = int(100 * i / max);
+        if (percent != lastPercent) {
+            lastPercent = percent;
+            pCore->displayMessage(i18n("Processing data analysis"), ProcessingJobMessage, percent);
+        }
     }
     qCDebug(KDENLIVE_LOG) << "Calculating the envelope (" << m_envelopeSize << " frames) took " << t.elapsed() << " ms.";
     qCDebug(KDENLIVE_LOG) << "Normalizing envelope …";
     const qint64 meanBeforeNormalization =
-        std::accumulate(summary.audioAmplitudes.begin(), summary.audioAmplitudes.end(), 0LL) / qint64(summary.audioAmplitudes.size());
+        summary.audioAmplitudes.empty()
+            ? 0
+            : std::accumulate(summary.audioAmplitudes.begin(), summary.audioAmplitudes.end(), 0LL) / qint64(summary.audioAmplitudes.size());
 
     // Normalize the envelope.
     summary.amplitudeMax = 0;
@@ -158,10 +196,11 @@ QImage AudioEnvelope::drawEnvelope()
         return img;
     }
 
+    const QRgb barColor = qRgb(50, 50, 50);
     for (int x = 0; x < img.width(); ++x) {
         double fy = double(summary.audioAmplitudes[size_t(x)]) / summary.amplitudeMax * img.height();
         for (int y = img.height() - 1; y > img.height() - 1 - fy; --y) {
-            img.setPixel(x, y, qRgb(50, 50, 50));
+            reinterpret_cast<QRgb *>(img.scanLine(y))[x] = barColor;
         }
     }
     return img;

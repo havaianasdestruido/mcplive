@@ -5,6 +5,8 @@
 
 #include "permissions.h"
 
+#include "ids.h"
+
 #include <QCryptographicHash>
 #include <QDateTime>
 #include <QDebug>
@@ -17,10 +19,14 @@
 #include <QMutex>
 #include <QMutexLocker>
 #include <QRandomGenerator>
+#include <QRegularExpression>
 #include <QStringList>
 
 #include <KConfigGroup>
 #include <KSharedConfig>
+
+#include <atomic>
+#include <cstdio>
 
 namespace
 {
@@ -31,8 +37,29 @@ QMutex &stateMutex()
     return mutex;
 }
 
+// Audit file I/O and the canonical-roots cache get their own mutexes:
+// a slow audit disk must not block confirm-token mint/consume, which
+// is all stateMutex() guards now (the mode override is atomic).
+QMutex &auditMutex()
+{
+    static QMutex mutex;
+    return mutex;
+}
+
+QMutex &rootsMutex()
+{
+    static QMutex mutex;
+    return mutex;
+}
+
 struct ConfirmToken {
     QString tool;
+    // Document revision at mint time (sec-b4): consent was given for
+    // the document as summarized then. Any intervening edit, undo,
+    // document switch or id mint invalidates the token, so it cannot
+    // be replayed against a changed project (or a different project
+    // where a session id like clip:123 now names another clip).
+    quint64 revision = 0;
     // Hash of the canonical arguments the token was issued for; empty
     // for tokens issued via issueConfirmToken() against a tool summary
     // (bound to the tool only).
@@ -62,16 +89,31 @@ int confirmTtlSeconds()
 // Qt's JSON implementation), which is all the binding needs.
 QByteArray argsBindingHash(const QString &tool, const QJsonObject &args)
 {
-    QJsonObject bound = args;
-    bound.remove(QStringLiteral("confirm_token"));
     QCryptographicHash hash(QCryptographicHash::Sha256);
     hash.addData(tool.toUtf8());
+    hash.addData(QByteArray(1, '\0'));
+    // confirm_token is the credential itself; dry_run is stripped so a
+    // token issued from a dry-run plan can execute the identical real
+    // call (and only that call). Everything else, expected_revision
+    // included, is bound exactly.
+    QJsonObject bound = args;
+    bound.remove(QStringLiteral("confirm_token"));
+    bound.remove(QStringLiteral("dry_run"));
     hash.addData(QJsonDocument(bound).toJson(QJsonDocument::Compact));
     return hash.result();
 }
 
-QString mintToken(const QString &tool, const QByteArray &argsHash, const QJsonObject &summary)
+// Token most recently consumed by checkPermission on this thread, so
+// a handler with its own consumeBoundConfirmToken call (media_download)
+// does not double-consume the token the central gate already took.
+thread_local QString g_centrallyConsumedToken;
+thread_local QString g_centrallyConsumedTool;
+
+QString mintToken(const QString &tool, const QByteArray &argsHash, const QJsonObject &summary, int ttlSeconds = 0)
 {
+    // Env lookup before the lock; callers that already resolved the
+    // TTL (for the refusal payload) pass it in.
+    const qint64 ttlMs = static_cast<qint64>(ttlSeconds > 0 ? ttlSeconds : confirmTtlSeconds()) * 1000;
     QMutexLocker locker(&stateMutex());
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
     // Purge expired tokens and bound the table: a client minting tokens
@@ -85,7 +127,16 @@ QString mintToken(const QString &tool, const QByteArray &argsHash, const QJsonOb
         }
     }
     while (tokens.size() >= 256) {
-        tokens.erase(tokens.begin());
+        // Evict the earliest-expiring token, not an arbitrary QHash
+        // entry: flooding mints must not preferentially kill a token
+        // the user is about to confirm with.
+        auto oldest = tokens.begin();
+        for (auto it = tokens.begin(); it != tokens.end(); ++it) {
+            if (it.value().expiresAtMs < oldest.value().expiresAtMs) {
+                oldest = it;
+            }
+        }
+        tokens.erase(oldest);
     }
     QString token;
     do {
@@ -95,9 +146,10 @@ QString mintToken(const QString &tool, const QByteArray &argsHash, const QJsonOb
     } while (tokens.contains(token));
     ConfirmToken record;
     record.tool = tool;
+    record.revision = Mcp::currentRevision();
     record.argsHash = argsHash;
     record.summary = summary;
-    record.expiresAtMs = now + static_cast<qint64>(confirmTtlSeconds()) * 1000;
+    record.expiresAtMs = now + ttlMs;
     tokens.insert(token, record);
     return token;
 }
@@ -106,15 +158,73 @@ QString mintToken(const QString &tool, const QByteArray &argsHash, const QJsonOb
 // or guessed token cannot be probed repeatedly.
 bool consumeToken(const QString &token, const QString &tool, const QJsonObject &args, QString &reason)
 {
-    QMutexLocker locker(&stateMutex());
-    QHash<QString, ConfirmToken> &tokens = confirmTokens();
-    const auto it = tokens.find(token);
-    if (it == tokens.end()) {
-        reason = QStringLiteral("unknown or already used");
+    ConfirmToken record;
+    {
+        QMutexLocker locker(&stateMutex());
+        QHash<QString, ConfirmToken> &tokens = confirmTokens();
+        const auto it = tokens.find(token);
+        if (it == tokens.end()) {
+            reason = QStringLiteral("unknown or already used");
+            return false;
+        }
+        record = it.value();
+        // Erase before validating (single-use even on failure), then
+        // validate outside the lock: the binding hash serializes the
+        // whole argument object and must not block other tokens.
+        tokens.erase(it);
+    }
+    if (record.expiresAtMs <= QDateTime::currentMSecsSinceEpoch()) {
+        reason = QStringLiteral("expired");
         return false;
     }
-    const ConfirmToken record = it.value();
-    tokens.erase(it);
+    if (record.tool != tool) {
+        reason = QStringLiteral("issued for a different tool");
+        return false;
+    }
+    if (!record.argsHash.isEmpty() && record.argsHash != argsBindingHash(tool, args)) {
+        reason = QStringLiteral("arguments differ from the confirmed call");
+        return false;
+    }
+    if (record.revision != Mcp::currentRevision()) {
+        reason = QStringLiteral("the document changed since confirmation was given");
+        return false;
+    }
+    return true;
+}
+
+// Validate a confirm_token presented on a call the classifier does NOT
+// mark destructive. Several tools run their own confirmation gate
+// (project save_as overwrite, scripts run, ai_upscale/ai_separate
+// overwrite, timeline_batch clip_remove) and historically treated any
+// non-empty token string as proof, because checkPermission only
+// consumed tokens for destructive-classified calls -- so
+// confirm_token:"x" bypassed those gates entirely. Now a presented
+// token must exist, belong to this tool and (when argument-bound)
+// match these arguments; it is consumed here, except a bound token
+// for media_download, whose handler consumes it itself after its
+// license check. Returns false with @p reason on a forged/stale token.
+bool validatePresentedToken(const QString &token, const QString &tool, const QJsonObject &args, QString &reason)
+{
+    ConfirmToken record;
+    {
+        QMutexLocker locker(&stateMutex());
+        QHash<QString, ConfirmToken> &tokens = confirmTokens();
+        const auto it = tokens.find(token);
+        if (it == tokens.end()) {
+            reason = QStringLiteral("unknown or already used");
+            return false;
+        }
+        record = it.value();
+        const bool leaveForHandler = !record.argsHash.isEmpty() && record.tool == tool
+            && tool == QLatin1String("media_download")
+            && record.argsHash == argsBindingHash(tool, args)
+            && record.expiresAtMs > QDateTime::currentMSecsSinceEpoch();
+        if (!leaveForHandler) {
+            tokens.erase(it); // single-use even on failure
+        } else {
+            return true;
+        }
+    }
     if (record.expiresAtMs <= QDateTime::currentMSecsSinceEpoch()) {
         reason = QStringLiteral("expired");
         return false;
@@ -144,9 +254,12 @@ bool isReadAction(const QString &action)
     static const QStringList readActions = {
         QStringLiteral("info"),    QStringLiteral("settings"), QStringLiteral("list"),
         QStringLiteral("get"),     QStringLiteral("presets"),  QStringLiteral("status"),
-        QStringLiteral("probe"),   QStringLiteral("find"),     QStringLiteral("preview"),
+        QStringLiteral("probe"),   QStringLiteral("find"),     QStringLiteral("preview"), QStringLiteral("query"),
         QStringLiteral("qc"),      QStringLiteral("validate"), QStringLiteral("preset_list"),
-        QStringLiteral("loudness_measure"), QStringLiteral("backends"), QStringLiteral("result"), QStringLiteral("set_playhead"), QStringLiteral("set_selection"), QStringLiteral("play"), QStringLiteral("pause"),
+        QStringLiteral("loudness_measure"), QStringLiteral("backends"), QStringLiteral("result"), QStringLiteral("describe"), QStringLiteral("set_playhead"), QStringLiteral("set_selection"), QStringLiteral("play"), QStringLiteral("pause"),
+        QStringLiteral("preset_get"), QStringLiteral("loudness_measure"), QStringLiteral("backends"), QStringLiteral("result"), QStringLiteral("set_playhead"), QStringLiteral("set_selection"), QStringLiteral("play"), QStringLiteral("pause"),
+        QStringLiteral("preset_get"), QStringLiteral("loudness_measure"), QStringLiteral("backends"), QStringLiteral("result"), QStringLiteral("verify"), QStringLiteral("set_playhead"), QStringLiteral("set_selection"), QStringLiteral("play"), QStringLiteral("pause"),
+        QStringLiteral("loudness_measure"), QStringLiteral("backends"), QStringLiteral("voices"), QStringLiteral("catalog"), QStringLiteral("query"), QStringLiteral("result"), QStringLiteral("set_playhead"), QStringLiteral("set_selection"), QStringLiteral("play"), QStringLiteral("pause"),
     };
     return readActions.contains(action);
 }
@@ -164,13 +277,28 @@ bool isDestructiveAction(const QString &action)
     return destructiveActions.contains(action);
 }
 
-bool isReadTool(const QString &tool, const QString &action)
+bool isReadTool(const QString &tool, const QString &action, const QJsonObject &args = QJsonObject())
 {
+    // ArtCraft proxy (A11): listing apps/tools only spawns the app's MCP
+    // server to enumerate it; action=call forwards an arbitrary external
+    // tool and is classified destructive below, never read.
+    if (tool == QLatin1String("artcraft")) {
+        return action == QLatin1String("apps") || action == QLatin1String("tools");
+    }
+    // models cache is a read-only report until cleanup is requested;
+    // a dry-run cleanup also mutates nothing (Fase 14 a11).
+    if (tool == QLatin1String("models") && action == QLatin1String("cache")) {
+        return args.value(QStringLiteral("cleanup")).toString().isEmpty() || args.value(QStringLiteral("dry_run")).toBool(false);
+    }
     static const QStringList pureReadTools = {
         QStringLiteral("app_status"),      QStringLiteral("bin_list"),   QStringLiteral("media_probe"),
         QStringLiteral("timeline_get"),    QStringLiteral("clip_get"),   QStringLiteral("timeline_find"),
         QStringLiteral("effects_catalog"), QStringLiteral("preview_frame"), QStringLiteral("contact_sheet"),
         QStringLiteral("waveform"), QStringLiteral("qc_report"), QStringLiteral("media_analyze"), QStringLiteral("render_validate"), QStringLiteral("render_presets"),
+        // Fase 17: searching mutates no project state (provider cache
+        // aside); media_download stays a mutation and fails closed
+        // in ReadOnly like every unknown write tool.
+        QStringLiteral("media_search"),
     };
     if (pureReadTools.contains(tool)) {
         return true;
@@ -183,7 +311,10 @@ bool isReadTool(const QString &tool, const QString &action)
         QStringLiteral("history"), QStringLiteral("snapshot"),  QStringLiteral("guides"),
         QStringLiteral("jobs"),    QStringLiteral("effect_edit"), QStringLiteral("transition_edit"),
         QStringLiteral("keyframes"), QStringLiteral("title_edit"), QStringLiteral("subtitles"),
+        QStringLiteral("audio_edit"), QStringLiteral("media_proxy"), QStringLiteral("monitor"), QStringLiteral("edit_workflow"), QStringLiteral("interchange"), QStringLiteral("transcribe"), QStringLiteral("scripts"),
+        QStringLiteral("audio_edit"), QStringLiteral("media_proxy"), QStringLiteral("monitor"), QStringLiteral("edit_workflow"), QStringLiteral("interchange"), QStringLiteral("transcribe"), QStringLiteral("models"),
         QStringLiteral("audio_edit"), QStringLiteral("media_proxy"), QStringLiteral("monitor"), QStringLiteral("edit_workflow"), QStringLiteral("interchange"), QStringLiteral("transcribe"),
+        QStringLiteral("ai_models"), QStringLiteral("ai_translate"), QStringLiteral("ai_voice"), QStringLiteral("ai_matting"), QStringLiteral("ai_upscale"), QStringLiteral("ai_stabilize"), QStringLiteral("ai_detect"), QStringLiteral("ai_silence"), QStringLiteral("ai_separate"), QStringLiteral("ai_denoise"), QStringLiteral("ai_colorize"), QStringLiteral("ai_interpolate"), QStringLiteral("ai_generate"), QStringLiteral("ai_search"),
     };
     if (compoundTools.contains(tool)) {
         return isReadAction(action);
@@ -193,6 +324,27 @@ bool isReadTool(const QString &tool, const QString &action)
 
 bool isDestructive(const QString &tool, const QString &action, const QJsonObject &args)
 {
+    if (args.value(QStringLiteral("dry_run")).toBool(false)) {
+        return false; // a preview mutates nothing (sec-a3)
+    }
+    // timeline_batch carrying clip_remove is destructive as a whole
+    // (mcp a03); without this its confirm gate accepted any token.
+    if (tool == QLatin1String("timeline_batch")) {
+        for (const QJsonValue &op : args.value(QStringLiteral("operations")).toArray()) {
+            if (op.toObject().value(QStringLiteral("op")).toString() == QLatin1String("clip_remove")) {
+                return true;
+            }
+        }
+    }
+    // ArtCraft proxy call (A11): the forwarded tool is chosen by the
+    // caller and runs in another application with our filesystem reach;
+    // it can delete/overwrite regardless of its name, and this gate
+    // cannot see the app's own annotations. Fail closed: every call
+    // needs the confirm_token/elicitation flow, bound to the exact
+    // nested arguments. Listing (apps/tools) is read, above.
+    if (tool == QLatin1String("artcraft") && action == QLatin1String("call")) {
+        return true;
+    }
     if (isDestructiveAction(action)) {
         // Closing is only destructive when unsaved changes would be
         // lost; the caller says so explicitly. Without the flag, be
@@ -203,6 +355,12 @@ bool isDestructive(const QString &tool, const QString &action, const QJsonObject
         }
         return true;
     }
+    // models cache cleanup deletes files: destructive, confirm_token
+    // flow, unless it is a dry-run preview (Fase 14 a11).
+    if (tool == QLatin1String("models") && action == QLatin1String("cache")
+        && !args.value(QStringLiteral("cleanup")).toString().isEmpty() && !args.value(QStringLiteral("dry_run")).toBool(false)) {
+        return true;
+    }
     // Whole-tool destructive shapes without an action discriminator.
     static const QStringList destructiveTools = {
         QStringLiteral("clip_remove"), QStringLiteral("bin_remove"), QStringLiteral("sequence_delete"),
@@ -210,15 +368,56 @@ bool isDestructive(const QString &tool, const QString &action, const QJsonObject
     if (destructiveTools.contains(tool)) {
         return true;
     }
-    // Overwriting an existing file via render/interchange is destructive
-    // and goes through the real confirm_token/elicitation flow (Phase 7
-    // security audit: presence of any token string used to suffice).
-    if ((tool == QLatin1String("render") && action == QLatin1String("start")) ||
-        (tool == QLatin1String("interchange") && action == QLatin1String("export_otio"))) {
-        if (!args.value(QStringLiteral("overwrite")).toBool(false)) {
-            return false;
+    // Deleting a custom render preset, or overwriting one with
+    // preset_save replace=true, destroys user data (Phase 13 a02).
+    if (tool == QLatin1String("render")
+        && (action == QLatin1String("preset_delete")
+            || (action == QLatin1String("preset_save") && args.value(QStringLiteral("replace")).toBool(false)))) {
+        return true;
+    }
+    // Generic rule (sec-a1): overwriting an existing file is
+    // destructive for EVERY tool, not just render/interchange.
+    // The old render/interchange-only check also read only
+    // "output_path", while interchange export_otio takes "path",
+    // so it never fired there; ai_voice/ai_matting/ai_generate/
+    // ai_interpolate/ai_upscale/subtitles overwrite with no
+    // confirmation at all. Sidecar targets count too.
+    if (args.value(QStringLiteral("overwrite")).toBool(false)) {
+        for (const QString &key : {QStringLiteral("output_path"), QStringLiteral("path"),
+                                   QStringLiteral("chapters_path")}) {
+            const QString target = args.value(key).toString().trimmed();
+            if (!target.isEmpty() && QFileInfo::exists(target)) {
+                return true;
+            }
         }
-        const QString target = args.value(QStringLiteral("output_path")).toString();
+        // sec-b3: sidecars the caller did not name still overwrite:
+        // default chapters path and the two-pass log.
+        if (tool == QLatin1String("render") && action == QLatin1String("start")) {
+            const QString output = args.value(QStringLiteral("output_path")).toString().trimmed();
+            const QString chaptersFormat = args.value(QStringLiteral("chapters_format")).toString().trimmed().toLower();
+            if (!output.isEmpty() && args.value(QStringLiteral("chapters_path")).toString().trimmed().isEmpty()
+                && (chaptersFormat == QLatin1String("youtube") || chaptersFormat == QLatin1String("ffmpeg")
+                    || chaptersFormat == QLatin1String("json"))) {
+                const QFileInfo outInfo(output);
+                const QString suffix = chaptersFormat == QLatin1String("youtube") ? QStringLiteral(".chapters.txt")
+                                       : chaptersFormat == QLatin1String("ffmpeg") ? QStringLiteral(".ffmetadata")
+                                                                                   : QStringLiteral(".chapters.json");
+                if (QFileInfo::exists(outInfo.absoluteDir().filePath(outInfo.completeBaseName() + suffix))) {
+                    return true;
+                }
+            }
+            if (!output.isEmpty()
+                && (args.value(QStringLiteral("two_pass")).toBool(false)
+                    || args.value(QStringLiteral("export")).toObject().value(QStringLiteral("two_pass")).toBool(false))
+                && QFileInfo::exists(QFileInfo(output).absoluteFilePath() + QStringLiteral("_2pass.log"))) {
+                return true;
+            }
+        }
+    }
+    // project save_as over an existing file destroys that file even
+    // without an overwrite flag (the handler only tests token presence).
+    if (tool == QLatin1String("project") && action == QLatin1String("save_as")) {
+        const QString target = args.value(QStringLiteral("path")).toString();
         return !target.isEmpty() && QFileInfo::exists(target);
     }
     return false;
@@ -229,113 +428,135 @@ bool isDestructive(const QString &tool, const QString &action, const QJsonObject
 QStringList configuredRoots(bool write)
 {
     const char *specific = write ? "MCPLIVE_MCP_WRITE_ROOTS" : "MCPLIVE_MCP_READ_ROOTS";
-    QString value = qEnvironmentVariable(specific);
-    if (value.isEmpty()) {
-        value = qEnvironmentVariable("MCPLIVE_MCP_ROOTS");
+    // Set-but-empty is a deliberate "no roots in this direction"
+    // (deny everything), NOT "unconfigured": falling back to
+    // cwd+home there silently widened an explicitly empty
+    // MCPLIVE_MCP_ROOTS="" / MCPLIVE_MCP_WRITE_ROOTS="" to the
+    // widest default (sec-a1).
+    const bool specificSet = qEnvironmentVariableIsSet(specific);
+    const bool commonSet = qEnvironmentVariableIsSet("MCPLIVE_MCP_ROOTS");
+    if (!specificSet && !commonSet) {
+        // Documented default (see header): working directory + home.
+        return {QDir::currentPath(), QDir::homePath()};
     }
+    const QString value = specificSet ? qEnvironmentVariable(specific)
+                                      : qEnvironmentVariable("MCPLIVE_MCP_ROOTS");
     QStringList roots;
-    if (!value.isEmpty()) {
-        const QStringList parts = value.split(QDir::listSeparator(), Qt::SkipEmptyParts);
-        for (const QString &part : parts) {
-            const QString trimmed = part.trimmed();
-            if (!trimmed.isEmpty()) {
-                roots.append(trimmed);
-            }
+    const QStringList parts = value.split(QDir::listSeparator(), Qt::SkipEmptyParts);
+    for (const QString &part : parts) {
+        const QString trimmed = part.trimmed();
+        if (!trimmed.isEmpty()) {
+            roots.append(trimmed);
         }
     }
-    if (roots.isEmpty()) {
-        // Documented default (see header): working directory + home.
-        roots.append(QDir::currentPath());
-        roots.append(QDir::homePath());
-    }
-    return roots;
+    return roots; // may be empty: pathAllowed then denies everything
 }
 
 // Canonical form for comparison: absolute, "." / ".." collapsed, and
 // symlinks resolved for the deepest existing ancestor (the tail of a
 // not-yet-created save target cannot be resolved, but its parent can,
 // which is what stops a symlinked directory escaping the roots).
-QString canonicalForComparison(const QString &path)
+QString canonicalForComparison(const QString &path, int depth = 0)
 {
-    QString absolute = QFileInfo(path).isAbsolute() ? QDir::cleanPath(path)
-                                                    : QDir::cleanPath(QDir::current().absoluteFilePath(path));
-    QString tail;
-    QString probe = absolute;
+    // Do NOT QDir::cleanPath() first (sec-a1): lexical ".." collapsing
+    // disagrees with kernel resolution when a component is a symlink
+    // (root/link -> /tmp/x, then root/link/../victim lexically cleans
+    // to root/victim but opens /tmp/victim). Probe prefixes of the
+    // RAW absolute path instead: canonicalFilePath() on a prefix
+    // containing symlink+".." resolves the way open() will.
+    QString absolute = QDir::isAbsolutePath(path) ? path
+                                                   : QDir::current().absoluteFilePath(path);
+#ifdef Q_OS_WIN
+    absolute.replace(QLatin1Char('\\'), QLatin1Char('/'));
+#endif
+    int probeLength = absolute.size();
     while (true) {
-        const QFileInfo info(probe);
-        if (info.exists()) {
-            const QString canonical = info.canonicalFilePath();
-            if (!canonical.isEmpty()) {
-                return tail.isEmpty() ? canonical : QDir::cleanPath(canonical + QLatin1Char('/') + tail);
-            }
-            break;
+        const QString prefix = absolute.left(probeLength);
+        const QFileInfo info(prefix);
+        const QString canonical = info.canonicalFilePath();
+        if (!canonical.isEmpty()) {
+            return probeLength == absolute.size() ? canonical
+                                                   : QDir::cleanPath(canonical + absolute.mid(probeLength));
         }
-        const int slash = probe.lastIndexOf(QLatin1Char('/'));
+        if (info.isSymLink() && depth < 40) {
+            // Dangling symlink: canonicalFilePath() is empty, but a
+            // write through it CREATES the target. Resolve the link
+            // target (plus the unresolved tail) and compare that,
+            // instead of treating the link itself as inside the roots.
+            QString target = info.symLinkTarget();
+            if (!QDir::isAbsolutePath(target)) {
+                target = info.absolutePath() + QLatin1Char('/') + target;
+            }
+            return canonicalForComparison(target + absolute.mid(probeLength), depth + 1);
+        }
+        const int slash = absolute.lastIndexOf(QLatin1Char('/'), probeLength - 1);
         if (slash <= 0) {
             break;
         }
-        tail = tail.isEmpty() ? probe.mid(slash + 1) : probe.mid(slash + 1) + QLatin1Char('/') + tail;
-        probe = probe.left(slash);
+        probeLength = slash;
     }
-    return absolute;
+    return QDir::cleanPath(absolute);
 }
 
-bool isInsideRoot(const QString &canonicalPath, const QString &canonicalRoot)
-{
-    if (canonicalPath == canonicalRoot) {
-        return true;
-    }
-    QString root = canonicalRoot;
-    if (!root.endsWith(QLatin1Char('/'))) {
-        root += QLatin1Char('/');
-    }
-    return canonicalPath.startsWith(root);
-}
-
-// Path-looking arguments, checked centrally. Values that are not
-// strings (ids, frames) are ignored; arrays of strings are checked
-// element-wise (bin_import paths).
-struct PathArg {
-    QString key;
-    QString path;
+struct CanonicalRoot {
+    QString root;
+    QString prefix; // root + '/', precomputed for startsWith checks
 };
 
-QList<PathArg> pathArguments(const QJsonObject &args)
+// Canonicalized allowed roots, cached per direction. Roots come from
+// the environment (plus cwd/home by default) and practically never
+// change mid-process, yet they used to be re-read and re-canonicalized
+// (stat + realpath each) for every path argument of every call --
+// bin_import paid that per imported file. The cache is keyed by the
+// raw env values (and cwd/home when defaulted) and refreshed at most
+// once a second, which bounds how long a root retargeted through a
+// symlink or created after the first check can stay stale. The
+// client-supplied path is still canonicalized fresh on every call.
+QList<CanonicalRoot> canonicalRoots(bool write)
 {
-    static const QStringList pathKeys = {
-        QStringLiteral("path"),       QStringLiteral("file"),        QStringLiteral("file_path"),
-        QStringLiteral("filepath"),   QStringLiteral("output_path"), QStringLiteral("output"),
-        QStringLiteral("destination"), QStringLiteral("source"),     QStringLiteral("source_path"),
-        QStringLiteral("directory"),  QStringLiteral("folder_path"), QStringLiteral("archive_path"),
+    struct Entry {
+        QByteArray key;
+        qint64 refreshedAtMs = 0;
+        QList<CanonicalRoot> roots;
     };
-    static const QStringList pathListKeys = {
-        QStringLiteral("paths"), QStringLiteral("files"), QStringLiteral("sources"),
-    };
-    QList<PathArg> found;
-    for (const QString &key : pathKeys) {
-        const QJsonValue value = args.value(key);
-        if (value.isString() && !value.toString().isEmpty()) {
-            found.append({key, value.toString()});
-        }
+    static Entry readEntry;
+    static Entry writeEntry;
+    const char *specific = write ? "MCPLIVE_MCP_WRITE_ROOTS" : "MCPLIVE_MCP_READ_ROOTS";
+    QByteArray key = qgetenv(specific);
+    key += '\0';
+    key += qgetenv("MCPLIVE_MCP_ROOTS");
+    key += qEnvironmentVariableIsSet(specific) ? 'S' : '-';
+    key += qEnvironmentVariableIsSet("MCPLIVE_MCP_ROOTS") ? 'C' : '-';
+    if (!qEnvironmentVariableIsSet(specific) && !qEnvironmentVariableIsSet("MCPLIVE_MCP_ROOTS")) {
+        // both unset: roots default to cwd + home
+        key += QDir::currentPath().toUtf8();
+        key += '\0';
+        key += QDir::homePath().toUtf8();
     }
-    for (const QString &key : pathListKeys) {
-        const QJsonValue value = args.value(key);
-        if (value.isArray()) {
-            for (const QJsonValue &entry : value.toArray()) {
-                if (entry.isString() && !entry.toString().isEmpty()) {
-                    found.append({key, entry.toString()});
-                }
-            }
-        }
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    QMutexLocker locker(&rootsMutex());
+    Entry &entry = write ? writeEntry : readEntry;
+    if (entry.key == key && now - entry.refreshedAtMs < 1000) {
+        return entry.roots;
     }
-    return found;
+    QList<CanonicalRoot> roots;
+    for (const QString &root : configuredRoots(write)) {
+        const QString canonical = canonicalForComparison(root);
+        roots.append({canonical, canonical.endsWith(QLatin1Char('/')) ? canonical : canonical + QLatin1Char('/')});
+    }
+    entry.key = key;
+    entry.refreshedAtMs = now;
+    entry.roots = roots;
+    return roots;
 }
+
 
 bool writesPaths(const QString &tool, const QString &action)
 {
     // Reads that take a path: opening/probing/importing reads the file
     // (import copies nothing until a save). Everything else that takes
-    // a path is assumed to write it.
+    // a path is assumed to write it. (a19: this definition was in the
+    // rejected hunk while its call site was integrated.)
     if (tool == QStringLiteral("media_probe") || tool == QStringLiteral("bin_import")) {
         return false;
     }
@@ -345,17 +566,171 @@ bool writesPaths(const QString &tool, const QString &action)
     return !readPathActions.contains(action) && !isReadAction(action);
 }
 
+// Direction of one path argument. A call can read one path and write
+// another (ai_denoise start: "path" in, "output_path" out), so the
+// direction is per argument, never per call: checking the input
+// against the write roots both refuses media that only lives under a
+// read root and lets a call read from a write-only root the operator
+// never opened for reading. Unambiguous key names decide first; the
+// ambiguous ones ("path", "file", ...) fall back to the call-level
+// guess (nullopt), except for the audio job tools whose "start"
+// action takes "path" as its input media (their handlers check it
+// with pathAllowed(path, false) themselves; the gate must agree).
+std::optional<bool> pathArgWrites(const QString &tool, const QString &action, const QString &key)
+{
+    static const QStringList writeKeys = {
+        QStringLiteral("output_path"), QStringLiteral("output"),   QStringLiteral("output_dir"),
+        QStringLiteral("dest_dir"),    QStringLiteral("destination"), QStringLiteral("chapters_path"),
+        QStringLiteral("dest_path"),   QStringLiteral("analysis_path"),
+    };
+    if (writeKeys.contains(key)) {
+        return true;
+    }
+    // Pure path keys that only ever name an input file. "model" is
+    // deliberately absent: in most ai_* tools it is a model name OR
+    // a checkpoint path, and the handlers root-check it only when
+    // it resolves to an existing file -- checking the name here as
+    // a relative path would refuse valid starts (the ai_voice
+    // "destination" enum bug, one key over). (a21)
+    static const QStringList readKeys = {
+        QStringLiteral("source"), QStringLiteral("source_path"), QStringLiteral("sources"),
+        QStringLiteral("model_path"), QStringLiteral("workflow_path"),
+        QStringLiteral("reference_audio_path"), QStringLiteral("search_folder"),
+    };
+    if (readKeys.contains(key)) {
+        return false;
+    }
+    // ai_search "paths" are media inputs to index/search, read in
+    // both actions (its handler checks pathAllowed(path, false));
+    // the index job writing its cache does not make them outputs.
+    if (tool == QLatin1String("ai_search") && key == QLatin1String("paths")) {
+        return false;
+    }
+    // Neighboring tools with an input "path" outside the start
+    // shape: media_relink points a clip at an existing file (no
+    // action discriminator), interchange import_otio reads the
+    // .otio (export_otio writes it and keeps the call-level guess).
+    if (key == QLatin1String("path")
+        && (tool == QLatin1String("media_relink")
+            || (tool == QLatin1String("interchange") && action == QLatin1String("import_otio")))) {
+        return false;
+    }
+    if (key == QLatin1String("path") && action == QLatin1String("start")) {
+        static const QStringList inputPathStartTools = {
+            QStringLiteral("transcribe"),    QStringLiteral("ai_silence"),  QStringLiteral("ai_separate"),
+            QStringLiteral("ai_denoise"),    QStringLiteral("ai_colorize"), QStringLiteral("ai_detect"),
+            QStringLiteral("ai_interpolate"), QStringLiteral("ai_matting"), QStringLiteral("ai_stabilize"),
+            QStringLiteral("ai_upscale"),
+        };
+        if (inputPathStartTools.contains(tool)) {
+            return false;
+        }
+    }
+    return std::nullopt;
+}
+
+// Path-looking arguments, checked centrally. Values that are not
+// strings (ids, frames) are ignored; arrays of strings are checked
+// element-wise (bin_import paths).
+struct PathArg {
+    QString key;
+    QString path;
+    // Direction override for keys whose read/write nature is known
+    // regardless of the tool action; nullopt = call-level heuristic.
+    std::optional<bool> write;
+};
+
+QList<PathArg> pathArguments(const QString &tool, const QString &action, const QJsonObject &args)
+{
+    static const QStringList pathKeys = {
+        QStringLiteral("path"),       QStringLiteral("file"),        QStringLiteral("file_path"),
+        QStringLiteral("filepath"),   QStringLiteral("output_path"), QStringLiteral("output"),
+        QStringLiteral("destination"), QStringLiteral("source"),     QStringLiteral("source_path"),
+        QStringLiteral("directory"),  QStringLiteral("folder_path"), QStringLiteral("archive_path"), QStringLiteral("dest_dir"),
+        // sec-a1: keys real tools take that the central list missed
+        // (they were covered only where the tool re-checked itself).
+        QStringLiteral("output_dir"), QStringLiteral("model_path"),  QStringLiteral("workflow_path"),
+        QStringLiteral("reference_audio_path"), QStringLiteral("analysis_path"),
+        QStringLiteral("chapters_path"), QStringLiteral("search_folder"), QStringLiteral("dest_path"),
+        QStringLiteral("input_path"), QStringLiteral("target_path"), QStringLiteral("dir"), QStringLiteral("folder"),
+    };
+    static const QStringList pathListKeys = {
+        QStringLiteral("paths"), QStringLiteral("files"), QStringLiteral("sources"), QStringLiteral("inputs"), QStringLiteral("outputs"),
+    };
+    QList<PathArg> found;
+    // Recursive (sec-a1): path keys nested in objects/arrays
+    // (operations[], params{}) escaped the central check entirely,
+    // contradicting the header's "a tool that forgets still cannot
+    // escape". Depth/entry caps bound hostile argument shapes.
+    std::function<void(const QJsonObject &, int)> scan = [&](const QJsonObject &object, int depth) {
+        if (depth > 4 || found.size() >= 256) {
+            return;
+        }
+        for (const QString &key : pathKeys) {
+            // ai_voice "destination" is an enum (bin|clip|file), not a
+            // path: checking "bin" as a relative write path refused
+            // every ai_voice start whose cwd sat outside the write
+            // roots. The real file target is "output_path".
+            if (tool == QLatin1String("ai_voice") && key == QLatin1String("destination")) {
+                continue;
+            }
+            const QJsonValue value = object.value(key);
+            if (value.isString() && !value.toString().isEmpty()) {
+                found.append({key, value.toString(), pathArgWrites(tool, action, key)});
+            }
+        }
+        for (const QString &key : pathListKeys) {
+            const QJsonValue value = object.value(key);
+            if (value.isArray()) {
+                for (const QJsonValue &entry : value.toArray()) {
+                    if (entry.isString() && !entry.toString().isEmpty()) {
+                        found.append({key, entry.toString(), pathArgWrites(tool, action, key)});
+                    }
+                }
+            }
+        }
+        for (auto it = object.constBegin(); it != object.constEnd(); ++it) {
+            if (it.value().isObject()) {
+                scan(it.value().toObject(), depth + 1);
+            } else if (it.value().isArray()) {
+                for (const QJsonValue &entry : it.value().toArray()) {
+                    if (entry.isObject()) {
+                        scan(entry.toObject(), depth + 1);
+                    }
+                }
+            }
+        }
+    };
+    scan(args, 0);
+    return found;
+}
+
 // --- Audit ---------------------------------------------------------------
 
 QJsonValue summarizeValue(const QString &key, const QJsonValue &value, int depth)
 {
     const QString lowerKey = key.toLower();
     if (lowerKey.contains(QStringLiteral("token")) || lowerKey.contains(QStringLiteral("password"))
-        || lowerKey.contains(QStringLiteral("secret")) || lowerKey.contains(QStringLiteral("authorization"))) {
+        || lowerKey.contains(QStringLiteral("secret")) || lowerKey.contains(QStringLiteral("authorization"))
+        || lowerKey.contains(QStringLiteral("api_key")) || lowerKey.contains(QStringLiteral("apikey"))
+        || lowerKey.contains(QStringLiteral("subscription")) || lowerKey.contains(QStringLiteral("credential"))
+        || lowerKey.contains(QStringLiteral("private_key")) || lowerKey.contains(QStringLiteral("access_key"))
+        // sec-a1: "auth"/"bearer"/"cookie"/"passwd" and *_key slipped through.
+        || lowerKey == QStringLiteral("auth") || lowerKey.contains(QStringLiteral("bearer"))
+        || lowerKey.contains(QStringLiteral("cookie")) || lowerKey.contains(QStringLiteral("passwd"))
+        || lowerKey.endsWith(QStringLiteral("_key")) || lowerKey == QStringLiteral("key")
+        || lowerKey.contains(QStringLiteral("signature")) || lowerKey.contains(QStringLiteral("api-key"))
+        || lowerKey.startsWith(QStringLiteral("auth_")) || lowerKey.endsWith(QStringLiteral("_auth"))
+        || lowerKey.contains(QStringLiteral("_auth_"))) {
         return QStringLiteral("<redacted>");
     }
     if (value.isString()) {
         QString text = value.toString();
+        // Signed URLs carry credentials in the query string under an
+        // innocuous key ("url"): keep scheme/host/path, drop query.
+        if (text.contains(QStringLiteral("://")) && text.contains(QLatin1Char('?'))) {
+            text = text.left(text.indexOf(QLatin1Char('?'))) + QStringLiteral("?<redacted>");
+        }
         if (text.size() > 200) {
             text = text.left(200) + QStringLiteral("...");
         }
@@ -364,8 +739,18 @@ QJsonValue summarizeValue(const QString &key, const QJsonValue &value, int depth
     if (value.isObject() && depth < 3) {
         QJsonObject summarized;
         const QJsonObject object = value.toObject();
-        for (auto it = object.constBegin(); it != object.constEnd(); ++it) {
-            summarized.insert(it.key(), summarizeValue(it.key(), it.value(), depth + 1));
+        // Property-count and key-length caps (sec-b4): arrays were
+        // capped at 20 but objects were not, so a 10000-key params
+        // object produced a multi-megabyte confirmation summary --
+        // the human cannot meaningfully approve what they cannot see,
+        // and the elicitation message duplicated it in _meta.
+        int shown = 0;
+        for (auto it = object.constBegin(); it != object.constEnd() && shown < 50; ++it, ++shown) {
+            const QString key = it.key().size() > 128 ? it.key().left(128) + QStringLiteral("...") : it.key();
+            summarized.insert(key, summarizeValue(it.key(), it.value(), depth + 1));
+        }
+        if (object.size() > shown) {
+            summarized.insert(QStringLiteral("..."), QStringLiteral("(%1 more properties)").arg(object.size() - shown));
         }
         return summarized;
     }
@@ -390,8 +775,13 @@ QJsonValue summarizeValue(const QString &key, const QJsonValue &value, int depth
 QJsonObject summarizeArgs(const QJsonObject &args)
 {
     QJsonObject summarized;
-    for (auto it = args.constBegin(); it != args.constEnd(); ++it) {
-        summarized.insert(it.key(), summarizeValue(it.key(), it.value(), 0));
+    int shown = 0;
+    for (auto it = args.constBegin(); it != args.constEnd() && shown < 50; ++it, ++shown) {
+        const QString key = it.key().size() > 128 ? it.key().left(128) + QStringLiteral("...") : it.key();
+        summarized.insert(key, summarizeValue(it.key(), it.value(), 0));
+    }
+    if (args.size() > shown) {
+        summarized.insert(QStringLiteral("..."), QStringLiteral("(%1 more properties)").arg(args.size() - shown));
     }
     return summarized;
 }
@@ -404,37 +794,55 @@ namespace Mcp
 namespace
 {
 
-std::optional<PermissionMode> &modeOverride()
+// -1 = no override, otherwise the PermissionMode value. Atomic so
+// permissionMode() needs no mutex on the hot path.
+std::atomic<int> &modeOverrideStorage()
 {
-    static std::optional<PermissionMode> overrideMode;
+    static std::atomic<int> overrideMode{-1};
     return overrideMode;
+}
+
+// Short-lived cache for the KConfig/default mode resolution (see
+// permissionMode()): value + timestamp, both atomic, benign races.
+std::atomic<int> &modeCacheValue()
+{
+    static std::atomic<int> value{static_cast<int>(PermissionMode::Edit)};
+    return value;
+}
+
+std::atomic<qint64> &modeCacheAtMs()
+{
+    static std::atomic<qint64> atMs{0};
+    return atMs;
 }
 
 // Parse a mode string from env/setting. Empty means "not configured"
 // (nullopt); a non-empty unrecognized value fails closed to ReadOnly.
-std::optional<PermissionMode> parsePermissionMode(const QString &rawValue, const char *source)
+// Allocation-free: view + case-insensitive compare.
+std::optional<PermissionMode> parsePermissionMode(QStringView rawValue, const char *source)
 {
-    const QString value = rawValue.trimmed().toLower();
+    const QStringView value = rawValue.trimmed();
     if (value.isEmpty()) {
         return std::nullopt;
     }
-    if (value == QStringLiteral("edit")) {
+    if (value.compare(QLatin1String("edit"), Qt::CaseInsensitive) == 0) {
         return PermissionMode::Edit;
     }
-    if (value == QStringLiteral("read-only") || value == QStringLiteral("readonly")
-        || value == QStringLiteral("read_only")) {
+    if (value.compare(QLatin1String("read-only"), Qt::CaseInsensitive) == 0
+        || value.compare(QLatin1String("readonly"), Qt::CaseInsensitive) == 0
+        || value.compare(QLatin1String("read_only"), Qt::CaseInsensitive) == 0) {
         return PermissionMode::ReadOnly;
     }
-    if (value == QStringLiteral("full")) {
+    if (value.compare(QLatin1String("full"), Qt::CaseInsensitive) == 0) {
         return PermissionMode::Full;
     }
     // Fail closed: a typo in the mode must never widen access.
     static QString lastWarned;
-    const QString warningKey = QString::fromLatin1(source) + QLatin1Char(':') + value;
+    const QString warningKey = QString::fromLatin1(source) + QLatin1Char(':') + value.toString();
     if (lastWarned != warningKey) {
         lastWarned = warningKey;
         qWarning("mcplive MCP: unknown permission mode '%s' from %s; falling back to read-only",
-                 qPrintable(value), source);
+                 qPrintable(value.toString()), source);
     }
     return PermissionMode::ReadOnly;
 }
@@ -458,33 +866,40 @@ void setElicitationConfirmedForCurrentCall(bool confirmed)
 
 void setPermissionModeOverride(std::optional<PermissionMode> mode)
 {
-    QMutexLocker locker(&stateMutex());
-    modeOverride() = mode;
+    modeOverrideStorage().store(mode.has_value() ? static_cast<int>(*mode) : -1);
+    modeCacheAtMs().store(0);
 }
 
 PermissionMode permissionMode()
 {
-    // 1. Environment (headless/CI) always wins.
+    // 1. Environment (headless/CI) always wins, resolved fresh.
     if (const auto fromEnv = parsePermissionMode(qEnvironmentVariable("MCPLIVE_MCP_PERMISSIONS"),
                                                  "MCPLIVE_MCP_PERMISSIONS")) {
         return *fromEnv;
     }
     // 2. In-process override (GUI menu toggle).
-    {
-        QMutexLocker locker(&stateMutex());
-        if (modeOverride().has_value()) {
-            return *modeOverride();
-        }
+    if (const int overrideMode = modeOverrideStorage().load(); overrideMode >= 0) {
+        return static_cast<PermissionMode>(overrideMode);
     }
     // 3. Persisted GUI setting: KConfig group "mcp", entry
-    //    "mcpPermissionMode" (A3 defines the kcfg entry / writes it).
-    const KConfigGroup group(KSharedConfig::openConfig(), QStringLiteral("mcp"));
-    if (const auto fromSetting = parsePermissionMode(group.readEntry(QStringLiteral("mcpPermissionMode"), QString()),
-                                                     "the mcpPermissionMode setting")) {
-        return *fromSetting;
+    //    "mcpPermissionMode" (A3 defines the kcfg entry / writes it),
+    //    or the headless default. This used to re-open KSharedConfig
+    //    on every call -- and permissionMode() runs several times per
+    //    tool call (gate, per path argument, audit). Cache the
+    //    resolved value for 250 ms: one dispatch sees one mode, and a
+    //    GUI toggle takes effect within a quarter second.
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    if (now - modeCacheAtMs().load() < 250) {
+        return static_cast<PermissionMode>(modeCacheValue().load());
     }
-    // 4. Headless default.
-    return PermissionMode::Edit;
+    const KConfigGroup group(KSharedConfig::openConfig(), QStringLiteral("mcp"));
+    const PermissionMode resolved =
+        parsePermissionMode(group.readEntry(QStringLiteral("mcpPermissionMode"), QString()),
+                            "the mcpPermissionMode setting")
+            .value_or(PermissionMode::Edit);
+    modeCacheValue().store(static_cast<int>(resolved));
+    modeCacheAtMs().store(now);
+    return resolved;
 }
 
 QString permissionModeName(PermissionMode mode)
@@ -500,7 +915,11 @@ QString permissionModeName(PermissionMode mode)
     return QStringLiteral("read-only");
 }
 
-bool pathAllowed(const QString &path, bool write)
+namespace
+{
+// pathAllowed with the mode already resolved: checkPermission checks
+// every path argument of a call against one mode resolution.
+bool pathAllowedForMode(const QString &path, bool write, PermissionMode mode)
 {
     const QString trimmed = path.trimmed();
     if (trimmed.isEmpty()) {
@@ -508,26 +927,122 @@ bool pathAllowed(const QString &path, bool write)
     }
     // No URL/protocol paths: tools take local files only. A Windows
     // drive letter ("C:/...") is the one colon form that is a path.
-    const int schemeEnd = trimmed.indexOf(QStringLiteral("://"));
-    if (schemeEnd > 0) {
+    // sec-a3: "://" is not the only protocol shape -- lavf/MLT also
+    // parse "concat:...", "subfile:...", "pipe:...", "fd:...", "data:..."
+    // and "file:..." with a single colon, and UNC "\\\\server\\share"
+    // is a network path. Reject any scheme-like prefix and UNC before
+    // canonicalization can disguise them as relative local paths.
+    if (trimmed.startsWith(QLatin1String("\\\\"))) {
         return false;
     }
-    if (permissionMode() == PermissionMode::Full) {
-        return true;
-    }
-    const QString canonical = canonicalForComparison(trimmed);
-    const QStringList roots = configuredRoots(write);
-    for (const QString &root : roots) {
-        if (isInsideRoot(canonical, canonicalForComparison(root))) {
-            return true;
+    const int colon = trimmed.indexOf(QLatin1Char(':'));
+    if (colon > 0) {
+        const bool driveLetter = colon == 1 && trimmed.at(0).isLetter()
+            && (trimmed.size() == 2 || trimmed.at(2) == QLatin1Char('/') || trimmed.at(2) == QLatin1Char('\\'));
+        if (!driveLetter) {
+            bool schemeLike = trimmed.at(0).isLetter();
+            for (int i = 1; schemeLike && i < colon; ++i) {
+                const QChar c = trimmed.at(i);
+                schemeLike = c.isLetterOrNumber() || c == QLatin1Char('+') || c == QLatin1Char('-') || c == QLatin1Char('.');
+            }
+            if (schemeLike) {
+                return false;
+            }
         }
     }
+    if (mode == PermissionMode::Full) {
+        return true;
+    }
+#ifdef Q_OS_WIN
+    // Win32 strips trailing dots/spaces per component (".. " opens
+    // the parent) and treats the FS case-insensitively; neither is
+    // reflected in the canonical string comparison (sec-a1).
+    for (const QString &component : trimmed.split(QLatin1Char('/'))) {
+        if (component.size() > 1 && (component.endsWith(QLatin1Char('.')) || component.endsWith(QLatin1Char(' ')))
+            && component != QStringLiteral("..")) {
+            return false;
+        }
+    }
+#endif
+    const QString canonical = canonicalForComparison(trimmed);
+    for (const CanonicalRoot &root : canonicalRoots(write)) {
+#ifdef Q_OS_WIN
+        if (canonical.compare(root.root, Qt::CaseInsensitive) == 0
+            || canonical.startsWith(root.prefix, Qt::CaseInsensitive)) {
+            return true;
+        }
+#else
+        if (canonical == root.root || canonical.startsWith(root.prefix)) {
+            return true;
+        }
+#endif
+    }
     return false;
+}
+} // namespace
+
+bool pathAllowed(const QString &path, bool write)
+{
+    return pathAllowedForMode(path, write, permissionMode());
+}
+
+bool commitTempFile(const QString &tempPath, const QString &destPath, bool overwrite, QString &error)
+{
+    const QFileInfo dest(destPath);
+    // Re-checked at commit time, not just at argument validation: a
+    // symlink planted (or a regular file swapped for a FIFO/device)
+    // while the caller was producing content must not be followed.
+    if (dest.isSymLink() || (dest.exists() && !dest.isFile())) {
+        QFile::remove(tempPath);
+        error = QStringLiteral("'%1' is a symbolic link or not a regular file; refusing to write through it.").arg(destPath);
+        return false;
+    }
+    if (!overwrite) {
+        // Exclusive: link(2) fails with EEXIST if anything (file or
+        // dangling symlink) appeared at dest since the exists() check.
+        if (!QFile::link(tempPath, destPath)) {
+            QFile::remove(tempPath);
+            error = QStringLiteral("'%1' already exists; refusing to overwrite it (overwrite=false).").arg(destPath);
+            return false;
+        }
+        QFile::remove(tempPath);
+        return true;
+    }
+    // rename(2) replaces the destination entry itself, never a
+    // symlink target; temp and dest share a directory, so this is
+    // atomic and cannot cross filesystems.
+    if (std::rename(QFile::encodeName(tempPath).constData(), QFile::encodeName(destPath).constData()) != 0) {
+        QFile::remove(tempPath);
+        error = QStringLiteral("Could not move the finished file onto '%1'. Check the folder is writable and retry.").arg(destPath);
+        return false;
+    }
+    return true;
 }
 
 QString issueConfirmToken(const QString &tool, const QJsonObject &summary)
 {
     return mintToken(tool, QByteArray(), summary);
+}
+
+QString issueBoundConfirmToken(const QString &tool, const QJsonObject &args, const QJsonObject &summary)
+{
+    return mintToken(tool, argsBindingHash(tool, args), summary);
+}
+
+void clearConsumedConfirmTokenForCurrentCall()
+{
+    g_centrallyConsumedToken.clear();
+    g_centrallyConsumedTool.clear();
+}
+
+bool consumeBoundConfirmToken(const QString &token, const QString &tool, const QJsonObject &args, QString &reason)
+{
+    if (!token.isEmpty() && token == g_centrallyConsumedToken && tool == g_centrallyConsumedTool) {
+        g_centrallyConsumedToken.clear();
+        g_centrallyConsumedTool.clear();
+        return true; // already validated + consumed by checkPermission
+    }
+    return consumeToken(token, tool, args, reason);
 }
 
 namespace
@@ -544,19 +1059,38 @@ void setConfirmationHook(ConfirmationHook hook)
     confirmationHook() = std::move(hook);
 }
 
+ConfirmationHook currentConfirmationHook()
+{
+    return confirmationHook();
+}
+
+void invalidateConfirmTokens()
+{
+    QMutexLocker locker(&stateMutex());
+    confirmTokens().clear();
+}
+
 bool confirmationWouldBeRequired(const QString &tool, const QJsonObject &args)
 {
+    // Cheap predicates first: this runs for every tools/call from a
+    // modern elicitation client, reads included, so the common exits
+    // (dry run, token already presented, read tool) must not pay a
+    // permissionMode() resolution.
+    if (args.value(QStringLiteral("dry_run")).toBool(false)
+        || !args.value(QStringLiteral("confirm_token")).toString().isEmpty()) {
+        return false; // a dry run mutates nothing; a token takes the token path
+    }
+    const QString action = args.value(QStringLiteral("action")).toString();
+    if (isReadTool(tool, action)) {
+        return false;
+    }
     if (permissionMode() == PermissionMode::ReadOnly) {
         return false; // refused as permission_denied; never elicit for it
     }
-    const QString action = args.value(QStringLiteral("action")).toString();
-    if (isReadTool(tool, action) || !isDestructive(tool, action, args)) {
+    if (isReadTool(tool, action, args) || !isDestructive(tool, action, args)) {
         return false;
     }
-    if (args.value(QStringLiteral("dry_run")).toBool(false)) {
-        return false; // a dry run mutates nothing; never ask the user
-    }
-    return args.value(QStringLiteral("confirm_token")).toString().isEmpty();
+    return isDestructive(tool, action, args);
 }
 
 QJsonObject confirmationSummary(const QJsonObject &args)
@@ -566,9 +1100,27 @@ QJsonObject confirmationSummary(const QJsonObject &args)
 
 bool checkPermission(const QString &tool, const QJsonObject &args, ToolResult &error)
 {
+    // A previous call's elicitation approval must never leak into this
+    // one: tools that gate on elicitationConfirmedForCurrentCall()
+    // without going through runMutation (scripts, render, project
+    // inner gates) otherwise inherit a stale "user approved".
+    setElicitationConfirmedForCurrentCall(false);
     const PermissionMode mode = permissionMode();
     const QString action = args.value(QStringLiteral("action")).toString();
-    const bool readOnlyCall = isReadTool(tool, action);
+    // A strict dry_run:true preview mutates nothing: it must not need
+    // a confirm_token (effect_edit remove dry_run used to be refused
+    // with confirmation_required instead of previewing) and a
+    // read-only session may preview. Non-boolean dry_run is refused
+    // in transaction.cpp before this gate; here it is not a preview.
+    // Scoped to the tools whose dry paths were audited for purity
+    // (effect_edit/transition_edit, a05; keyframes_set/remove/move,
+    // a04 -- prepare=false and return before any mutation); other
+    // tools keep the old gate until their dry paths are audited.
+    const bool dryRunPreview = (tool == QLatin1String("effect_edit") || tool == QLatin1String("transition_edit") ||
+                                tool == QLatin1String("keyframes_set") || tool == QLatin1String("keyframes_remove") ||
+                                tool == QLatin1String("keyframes_move")) &&
+                               args.value(QStringLiteral("dry_run")).isBool() && args.value(QStringLiteral("dry_run")).toBool();
+    const bool readOnlyCall = dryRunPreview || isReadTool(tool, action, args);
     const bool destructive = !readOnlyCall && isDestructive(tool, action, args);
 
     auto refuse = [&error, &tool, mode](const QString &code, const QString &message, QJsonObject structured) {
@@ -588,15 +1140,17 @@ bool checkPermission(const QString &tool, const QJsonObject &args, ToolResult &e
                       QJsonObject());
     }
 
-    // Filesystem reach, checked centrally for every path argument.
+    // Filesystem reach, checked centrally for every path argument,
+    // each against the roots of its own direction (see pathArgWrites).
     const bool write = !readOnlyCall && writesPaths(tool, action);
-    for (const PathArg &pathArg : pathArguments(args)) {
-        if (!pathAllowed(pathArg.path, write)) {
+    for (const PathArg &pathArg : pathArguments(tool, action, args)) {
+        const bool argWrite = pathArg.write.value_or(write);
+        if (!pathAllowedForMode(pathArg.path, argWrite, mode)) {
             QJsonObject structured;
             structured.insert(QStringLiteral("argument"), pathArg.key);
             structured.insert(QStringLiteral("path"), pathArg.path);
             QJsonArray roots;
-            for (const QString &root : configuredRoots(write)) {
+            for (const QString &root : configuredRoots(argWrite)) {
                 roots.append(root);
             }
             structured.insert(QStringLiteral("allowed_roots"), roots);
@@ -604,13 +1158,72 @@ bool checkPermission(const QString &tool, const QJsonObject &args, ToolResult &e
                           QStringLiteral("Path '%1' is outside the allowed roots for %2. Use a path inside one of "
                                          "the allowed roots, or restart the server with MCPLIVE_MCP_ROOTS "
                                          "covering it (or MCPLIVE_MCP_PERMISSIONS=full).")
-                              .arg(pathArg.path, write ? QStringLiteral("writing") : QStringLiteral("reading")),
+                              .arg(pathArg.path, argWrite ? QStringLiteral("writing") : QStringLiteral("reading")),
                           structured);
         }
     }
 
-    if (destructive) {
-        const QString presented = args.value(QStringLiteral("confirm_token")).toString();
+    // A presented confirm_token is ALWAYS validated and consumed
+    // (sec-b4), not only when the classifier calls this call
+    // destructive. Several handlers gate destructive work on the mere
+    // presence of the token (scripts run, ai_separate overwrite,
+    // timeline_batch clip_remove, project save_as/open/close,
+    // snapshot restore/delete); previously any non-empty string
+    // satisfied them because checkPermission never looked at it.
+    // Dry runs neither consume nor validate: planning must not burn
+    // the user's confirmation.
+    if (!args.value(QStringLiteral("dry_run")).toBool(false)) {
+        const QString presentedToken = args.value(QStringLiteral("confirm_token")).toString();
+        if (!presentedToken.isEmpty() && presentedToken == g_centrallyConsumedToken
+            && tool == g_centrallyConsumedTool) {
+            return true; // same dispatch, second gate: already consumed
+        }
+        if (!presentedToken.isEmpty()) {
+            QString reason;
+            if (!consumeToken(presentedToken, tool, args, reason)) {
+                QJsonObject structured;
+                structured.insert(QStringLiteral("reason"), reason);
+                return refuse(QStringLiteral("confirmation_required"),
+                              QStringLiteral("Confirmation token rejected (%1). Call '%2' again without "
+                                             "confirm_token to get a fresh token and summary.")
+                                  .arg(reason, tool),
+                              structured);
+            }
+            g_centrallyConsumedToken = presentedToken;
+            g_centrallyConsumedTool = tool;
+            return true;
+        }
+    }
+
+    // sec-a1, the big one: several tools gate destructive work on the
+    // mere PRESENCE of confirm_token (project save_as/open discard,
+    // interchange export_otio, ai_upscale/ai_separate overwrite,
+    // destructive scripts), trusting this gate to validate it -- but
+    // validation only ran when isDestructive() classified the call,
+    // which for those shapes it does not. confirm_token:"x" therefore
+    // overwrote files / discarded unsaved work / ran destructive
+    // scripts with no confirmation at all. Validate (and consume) any
+    // presented token on a non-dry mutation, whatever the classifier
+    // says. media_download is exempt: it consumes its own bound token
+    // inside the tool after this gate.
+    const QString presentedToken = args.value(QStringLiteral("confirm_token")).toString();
+    const bool dryRun = args.value(QStringLiteral("dry_run")).toBool(false);
+    if (!destructive && !readOnlyCall && !dryRun && !presentedToken.isEmpty()
+        && tool != QStringLiteral("media_download")) {
+        QString reason;
+        if (!consumeToken(presentedToken, tool, args, reason)) {
+            QJsonObject structured;
+            structured.insert(QStringLiteral("reason"), reason);
+            return refuse(QStringLiteral("confirmation_required"),
+                          QStringLiteral("Confirmation token rejected (%1). Call '%2' again without "
+                                         "confirm_token to get a fresh token and summary.")
+                              .arg(reason, tool),
+                          structured);
+        }
+    }
+
+    if (destructive && !dryRun) {
+        const QString presented = presentedToken;
         if (presented.isEmpty() && confirmationHook() && !args.value(QStringLiteral("dry_run")).toBool(false)) {
             const QJsonObject summary = summarizeArgs(args);
             const ConfirmationOutcome outcome = confirmationHook()(tool, args, summary);
@@ -631,34 +1244,31 @@ bool checkPermission(const QString &tool, const QJsonObject &args, ToolResult &e
             }
             // Unavailable: fall through to the confirm_token flow below.
         }
-        if (presented.isEmpty()) {
+        if (presented.isEmpty() && !args.value(QStringLiteral("dry_run")).toBool(false)) {
             // First call: issue the token plus the summary to show the
             // user. Nothing has been mutated.
             QJsonObject summary = summarizeArgs(args);
-            const QString token = mintToken(tool, argsBindingHash(tool, args), summary);
+            const int ttl = confirmTtlSeconds();
+            const QString token = mintToken(tool, argsBindingHash(tool, args), summary, ttl);
             QJsonObject structured;
             structured.insert(QStringLiteral("confirmation_required"), true);
             structured.insert(QStringLiteral("confirm_token"), token);
             structured.insert(QStringLiteral("summary"), summary);
-            structured.insert(QStringLiteral("expires_in_seconds"), confirmTtlSeconds());
+            structured.insert(QStringLiteral("expires_in_seconds"), ttl);
             return refuse(QStringLiteral("confirmation_required"),
                           QStringLiteral("Confirmation required: '%1' is destructive. Show the summary to the "
                                          "user, then repeat the identical call with confirm_token set to the "
                                          "issued token (single-use, expires in %2 seconds). Changing any "
                                          "argument invalidates it.")
                               .arg(tool)
-                              .arg(confirmTtlSeconds()),
+                              .arg(ttl),
                           structured);
         }
-        QString reason;
-        if (!consumeToken(presented, tool, args, reason)) {
-            QJsonObject structured;
-            structured.insert(QStringLiteral("reason"), reason);
-            return refuse(QStringLiteral("confirmation_required"),
-                          QStringLiteral("Confirmation token rejected (%1). Call '%2' again without "
-                                         "confirm_token to get a fresh token and summary.")
-                              .arg(reason, tool),
-                          structured);
+        // A presented token was consumed by the central gate above
+        // (dry runs reach here with the token untouched and mint
+        // nothing: planning a destructive call needs no consent).
+        if (!presented.isEmpty() || args.value(QStringLiteral("dry_run")).toBool(false)) {
+            return true;
         }
     }
     return true;
@@ -679,21 +1289,41 @@ void auditLog(const QString &tool, const QJsonObject &args, bool ok)
     qInfo("mcplive MCP audit: %s", line.constData());
 
     const QString auditPath = qEnvironmentVariable("MCPLIVE_MCP_AUDIT_LOG").trimmed();
-    if (!auditPath.isEmpty()) {
-        QMutexLocker locker(&stateMutex());
-        QFile file(auditPath);
-        if (file.open(QIODevice::Append | QIODevice::Text)) {
-            file.write(line);
-            file.write("\n");
-        } else {
-            static QString lastWarnedPath;
-            if (lastWarnedPath != auditPath) {
-                lastWarnedPath = auditPath;
-                qWarning("mcplive MCP: cannot append to audit log '%s': %s", qPrintable(auditPath),
-                         qPrintable(file.errorString()));
-            }
-        }
+    if (auditPath.isEmpty()) {
+        return;
     }
+    // Keep the audit file open across calls (was open/write/close per
+    // record, under the token mutex). Reopens when the env value
+    // changes; a failed open is retried on the next record, as before,
+    // with the warning deduplicated per path. flush() per record
+    // keeps the old close-per-record durability (no fsync either way).
+    // Note: rotation by rename+create keeps writing to the old inode
+    // until the env changes or the process restarts.
+    QMutexLocker locker(&auditMutex());
+    static QFile file;
+    static QString lastWarnedPath;
+    if (file.fileName() != auditPath) {
+        file.close();
+        file.setFileName(auditPath);
+    }
+    if (!file.isOpen() && file.open(QIODevice::Append | QIODevice::Text)) {
+        // The audit record is redacted, not harmless: keep it owner-only
+        // regardless of umask (also tightens a pre-existing file).
+        file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+    }
+    if (!file.isOpen()) {
+        if (lastWarnedPath != auditPath) {
+            lastWarnedPath = auditPath;
+            qWarning("mcplive MCP: cannot append to audit log '%s': %s", qPrintable(auditPath),
+                     qPrintable(file.errorString()));
+        }
+        return;
+    }
+    // Audit lines carry (redacted) tool arguments: owner-only file.
+    file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+    file.write(line);
+    file.write("\n");
+    file.flush();
 }
 
 } // namespace Mcp

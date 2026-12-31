@@ -366,6 +366,19 @@ private:
     ToolType::ProjectTool m_activeTool;
     /** @brief Store latest mouse position in timeline. */
     int m_mousePosition;
+    // Last values actually shown in the time-format button / zoom tooltip.
+    // slotUpdateMousePosition() is driven by timeline mouse-move events and
+    // updateZoomSlider() by wheel zoom, both far more often than the shown
+    // text changes; these let both slots bail out before allocating strings
+    // and emitting QAction/QWidget change notifications (toolbar relayout).
+    int m_mousePositionShown{-1};
+    int m_mouseDurationShown{-1};
+    int m_timeFormatShown{-1};
+    double m_mouseFpsShown{-1.0};
+    int m_zoomToolTipShown{-1};
+    // Signature of the booleans updateTimelineSelectionActions() last applied;
+    // selectionStateChanged can repeat with identical state during drags.
+    quint32 m_selectionActionsState{0xffffffffu};
 
     KHamburgerMenu *m_hamburgerMenu;
 

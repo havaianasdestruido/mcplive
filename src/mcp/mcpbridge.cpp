@@ -9,6 +9,8 @@
 #include "mcp/transport/mcplog.h"
 
 #include <QByteArray>
+#include <QElapsedTimer>
+#include <QPointer>
 #include <QCoreApplication>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -16,8 +18,10 @@
 #include <QObject>
 #include <QSocketNotifier>
 
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
+#include <memory>
 
 #ifndef Q_OS_WIN
 #include <cerrno>
@@ -25,6 +29,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 #else
+#include <chrono>
 #include <thread>
 #endif
 
@@ -78,8 +83,11 @@ public:
         connect(m_socket, &QLocalSocket::disconnected, this, &Bridge::onSocketDisconnected);
         connect(m_socket, &QLocalSocket::errorOccurred, this, &Bridge::onSocketError);
         connect(m_socket, &QLocalSocket::bytesWritten, this, [this](qint64) {
-            if (m_stdinNotifier != nullptr && m_socket->bytesToWrite() < kSocketBacklogLimit) {
-                m_stdinNotifier->setEnabled(true);
+            if (m_socket->bytesToWrite() < kSocketBacklogLimit) {
+                m_socketBackedUp->store(false);
+                if (m_stdinNotifier != nullptr) {
+                    m_stdinNotifier->setEnabled(true);
+                }
             }
         });
     }
@@ -106,16 +114,46 @@ public:
 #else
         // QSocketNotifier does not work on Windows pipe stdin; a detached
         // reader thread posts chunks/EOF back to this object's thread.
-        std::thread([this]() {
+        // The reader must never check the QPointer or dereference this
+        // (stack) Bridge: QPointer is not thread-safe, and socket
+        // disconnect exits exec() and destroys the Bridge while the
+        // reader is blocked in fread (crash c04 UAF). It observes only
+        // shared atomics (socket backlog + queued bytes, so posting is
+        // bounded like the POSIX backlog pause) and posts through
+        // QCoreApplication; the QPointer is checked in the lambda, on
+        // the main thread, where that check is safe.
+        QPointer<Bridge> self(this);
+        auto backedUp = m_socketBackedUp;
+        auto queuedBytes = std::make_shared<std::atomic<qint64>>(0);
+        std::thread([self, backedUp, queuedBytes]() {
             QByteArray chunk(64 * 1024, Qt::Uninitialized);
             for (;;) {
+                while (backedUp->load() || queuedBytes->load() > kSocketBacklogLimit) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                }
                 const std::size_t count = std::fread(chunk.data(), 1, static_cast<std::size_t>(chunk.size()), stdin);
                 if (count > 0) {
                     const QByteArray data = chunk.left(static_cast<int>(count));
-                    QMetaObject::invokeMethod(this, [this, data]() { forwardToSocket(data); }, Qt::QueuedConnection);
+                    queuedBytes->fetch_add(data.size());
+                    QMetaObject::invokeMethod(
+                        QCoreApplication::instance(),
+                        [self, queuedBytes, data]() {
+                            queuedBytes->fetch_sub(data.size());
+                            if (self) {
+                                self->forwardToSocket(data);
+                            }
+                        },
+                        Qt::QueuedConnection);
                 }
                 if (count < static_cast<std::size_t>(chunk.size())) {
-                    QMetaObject::invokeMethod(this, [this]() { onStdinEof(); }, Qt::QueuedConnection);
+                    QMetaObject::invokeMethod(
+                        QCoreApplication::instance(),
+                        [self]() {
+                            if (self) {
+                                self->onStdinEof();
+                            }
+                        },
+                        Qt::QueuedConnection);
                     return;
                 }
             }
@@ -153,7 +191,7 @@ private Q_SLOTS:
         for (;;) {
             const ssize_t count = ::read(STDIN_FILENO, chunk.data(), static_cast<std::size_t>(chunk.size()));
             if (count > 0) {
-                forwardToSocket(chunk.left(static_cast<int>(count)));
+                forwardToSocket(QByteArray::fromRawData(chunk.constData(), static_cast<int>(count)));
                 if (m_finishing) {
                     return;
                 }
@@ -184,6 +222,9 @@ private:
     {
         if (m_finishing || data.isEmpty()) {
             return;
+        }
+        if (m_socket->bytesToWrite() >= kSocketBacklogLimit) {
+            m_socketBackedUp->store(true);
         }
         if (m_socket->write(data) < 0) {
             finish(EXIT_FAILURE, QStringLiteral("MCP bridge: writing to the editor socket failed: %1").arg(m_socket->errorString()));
@@ -218,6 +259,10 @@ private:
 
     QLocalSocket *m_socket;
     int m_stdoutFd;
+    // Shared with the Windows reader thread: it must observe the
+    // backlog flag without dereferencing this (stack) Bridge, whose
+    // lifetime ends when exec() returns (crash c04).
+    std::shared_ptr<std::atomic<bool>> m_socketBackedUp = std::make_shared<std::atomic<bool>>(false);
     QSocketNotifier *m_stdinNotifier = nullptr;
     bool m_finishing = false;
     int m_exitCode = EXIT_SUCCESS;
@@ -228,12 +273,19 @@ private:
 bool readAuthReply(QLocalSocket *socket, QByteArray &leftover, QString &error)
 {
     QByteArray buffer;
+    // One total deadline (not per-read: a drip-feeding fake server
+    // could otherwise hold the bridge for 64 KiB x timeout), and
+    // bounded reads (readAll() buffered a burst whole before the
+    // size check ran).
+    QElapsedTimer deadline;
+    deadline.start();
     while (!buffer.contains('\n')) {
-        if (!socket->waitForReadyRead(kAuthTimeoutMs)) {
+        const qint64 remaining = kAuthTimeoutMs - deadline.elapsed();
+        if (remaining <= 0 || !socket->waitForReadyRead(static_cast<int>(remaining))) {
             error = QStringLiteral("timed out waiting for the editor to answer authentication");
             return false;
         }
-        buffer += socket->readAll();
+        buffer += socket->read(64 * 1024);
         if (buffer.size() > 64 * 1024) {
             error = QStringLiteral("oversized authentication reply");
             return false;

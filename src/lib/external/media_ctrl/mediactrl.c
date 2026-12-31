@@ -121,7 +121,9 @@ static struct media_ctrl_key mc_x_keys[] = {{0x102, "Button L1", MEDIA_CTRL_F1},
 struct media_ctrl_key *media_ctrl_get_key(struct media_ctrl *ctrl, int code, int *index)
 {
     int i = 0;
-    struct media_ctrl_key *keys = ctrl->device->keys;
+    struct media_ctrl_key *keys;
+    if (ctrl == NULL || ctrl->device == NULL || ctrl->device->keys == NULL) return NULL;
+    keys = ctrl->device->keys;
 
     while (keys[i].key != 0) {
         if (keys[i].key == code) {
@@ -137,7 +139,9 @@ struct media_ctrl_key *media_ctrl_get_key(struct media_ctrl *ctrl, int code, int
 int media_ctrl_get_keys_count(struct media_ctrl *ctrl)
 {
     int i = 0;
-    struct media_ctrl_key *keys = ctrl->device->keys;
+    struct media_ctrl_key *keys;
+    if (ctrl == NULL || ctrl->device == NULL || ctrl->device->keys == NULL) return 0;
+    keys = ctrl->device->keys;
 
     while (keys[i].key != 0) {
         i++;
@@ -325,6 +329,9 @@ int probe_device(struct media_ctrl *mc)
             // mc = malloc(sizeof(struct media_ctrl));
             mc->jogpos = 0;
             mc->lastval = -1;
+            mc->lastshu = 0;
+            mc->jogrel = 0;
+            mc->shuttlepos = 0;
             mc->last_jog_time = 0;
             return 1;
         }
@@ -359,12 +366,16 @@ void find_first_device(struct media_ctrl *mc)
 
 void media_ctrl_close(struct media_ctrl *mc)
 {
-    if (mc->fd > 0) close(mc->fd);
+    if (mc == NULL) return;
+    if (mc->fd >= 0) close(mc->fd);
     memset(mc, 0, sizeof(struct media_ctrl));
+    mc->fd = -1;
 }
 
 void media_ctrl_open(struct media_ctrl *mc)
 {
+    memset(mc, 0, sizeof(struct media_ctrl));
+    mc->fd = -1;
     find_first_device(mc);
 }
 
@@ -372,6 +383,11 @@ void media_ctrl_open_dev(struct media_ctrl *mc, const char *devname)
 {
     int fd;
 
+    /* Callers pass uninitialized stack structs: lastshu/jogrel/device
+       must never be read before being set here/probe_device. */
+    memset(mc, 0, sizeof(struct media_ctrl));
+    mc->fd = -1;
+    if (devname == NULL) return;
     fd = open(devname, O_RDONLY);
     if (fd < 0) {
         perror(devname);

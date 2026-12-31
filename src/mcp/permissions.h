@@ -89,10 +89,35 @@ bool checkPermission(const QString &tool, const QJsonObject &args, ToolResult &e
 // empty paths are never allowed. Full mode allows any local path.
 bool pathAllowed(const QString &path, bool write);
 
+// Atomically move a fully-written temp file (same directory) onto
+// @p destPath without following a final-component symlink: with
+// @p overwrite false the commit is an exclusive hard link, so a file
+// (or symlink) created after the caller's exists() check is never
+// truncated; with true it is a rename, which replaces the link
+// itself rather than its target. Refuses when dest is a symlink or a
+// non-regular file. On failure the temp file is removed and @p error
+// explains why. (Parent-directory swaps remain a residual TOCTOU:
+// the temp file is created in the destination directory, so a swapped
+// parent redirects both temp and dest together.)
+bool commitTempFile(const QString &tempPath, const QString &destPath, bool overwrite, QString &error);
+
 // Issue a single-use confirm token for a destructive @p tool call,
 // bound to the tool and expiring like the automatic flow. @p summary
 // is kept for the audit log. Returns the token to hand to the client.
 QString issueConfirmToken(const QString &tool, const QJsonObject &summary);
+
+// Argument-bound variant for tools whose confirmation depends on the
+// call content rather than destructiveness alone (Fase 17
+// media_download: unknown/paid license). The token is single-use,
+// expires like the automatic flow, and consumeBoundConfirmToken()
+// refuses it when any argument besides confirm_token changed.
+// @p summary is kept for the audit log and shown to the user.
+QString issueBoundConfirmToken(const QString &tool, const QJsonObject &args, const QJsonObject &summary);
+bool consumeBoundConfirmToken(const QString &token, const QString &tool, const QJsonObject &args, QString &reason);
+// Clear the per-dispatch record of a centrally consumed confirm_token.
+// The Server calls this around every tools/call dispatch so the
+// idempotence window cannot leak into the next client's call.
+void clearConsumedConfirmTokenForCurrentCall();
 
 // Append one audit record for a finished (or refused) tool call.
 void auditLog(const QString &tool, const QJsonObject &args, bool ok);
@@ -109,6 +134,13 @@ void auditLog(const QString &tool, const QJsonObject &args, bool ok);
 enum class ConfirmationOutcome { Confirmed, Declined, Unavailable };
 using ConfirmationHook = std::function<ConfirmationOutcome(const QString &tool, const QJsonObject &args, const QJsonObject &summary)>;
 void setConfirmationHook(ConfirmationHook hook);
+// Current hook, so a nested dispatch can save/restore instead of
+// clearing an outer client's hook (multi-agent elicitation pump).
+ConfirmationHook currentConfirmationHook();
+// Drop every outstanding confirm_token (server stop / session end):
+// tokens are process-global, so they must not outlive the session
+// that was shown the summary.
+void invalidateConfirmTokens();
 
 // True when this call is destructive and would need confirmation
 // (destructive classification, no confirm_token presented, mode allows

@@ -139,16 +139,36 @@ void LayoutCollection::loadLayouts()
                     continue;
                 }
             }
-            // Read layout info
-            QFile loadFile(fInfo.absoluteFilePath());
-            if (!loadFile.open(QIODevice::ReadOnly)) {
-                qDebug() << "// Cannot read layout: " << fInfo.absoluteFilePath();
-                continue;
+            // Read layout info (cached by path+mtime+size: the files hold
+            // the full JSON dock layout, but only the small kdenliveInfo
+            // header is needed here, and loadLayouts() re-runs after every
+            // layout save/manage as well as at startup)
+            LayoutFileInfo fileInfo;
+            const auto cached = m_fileInfoCache.constFind(fInfo.absoluteFilePath());
+            if (cached != m_fileInfoCache.constEnd() && cached->modified == fInfo.lastModified() && cached->size == fInfo.size()) {
+                fileInfo = cached.value();
+            } else {
+                QFile loadFile(fInfo.absoluteFilePath());
+                if (!loadFile.open(QIODevice::ReadOnly)) {
+                    qDebug() << "// Cannot read layout: " << fInfo.absoluteFilePath();
+                    continue;
+                }
+                const QByteArray saveData = loadFile.readAll();
+                QJsonDocument loadDoc(QJsonDocument::fromJson(saveData));
+                QVariantList results = loadDoc["kdenliveInfo"].toArray().toVariantList();
+                fileInfo.modified = fInfo.lastModified();
+                fileInfo.size = fInfo.size();
+                fileInfo.valid = !results.isEmpty();
+                if (fileInfo.valid) {
+                    const QVariantMap info = results[0].toMap();
+                    fileInfo.displayName = info.value(QStringLiteral("displayName")).toString();
+                    fileInfo.insideId = info.value(QStringLiteral("id")).toString();
+                    fileInfo.isDefault = info.value(QStringLiteral("default"), false).toBool();
+                    fileInfo.isVertical = info.value(QStringLiteral("vertical"), false).toBool();
+                }
+                m_fileInfoCache.insert(fInfo.absoluteFilePath(), fileInfo);
             }
-            const QByteArray saveData = loadFile.readAll();
-            QJsonDocument loadDoc(QJsonDocument::fromJson(saveData));
-            QVariantList results = loadDoc["kdenliveInfo"].toArray().toVariantList();
-            if (results.isEmpty()) {
+            if (!fileInfo.valid) {
                 qDebug() << "// No Kdenlive data found in layout: " << fInfo.absoluteFilePath();
                 continue;
             }
@@ -156,10 +176,10 @@ void LayoutCollection::loadLayouts()
                 // Remove _vertical suffix from id
                 layoutId.chop(9);
             }
-            const QString displayName = results[0].toMap().value(QStringLiteral("displayName")).toString();
-            const QString insideId = results[0].toMap().value(QStringLiteral("id")).toString();
-            bool isDefault = results[0].toMap().value(QStringLiteral("default"), false).toBool();
-            bool isVertical = results[0].toMap().value(QStringLiteral("vertical"), false).toBool();
+            const QString &displayName = fileInfo.displayName;
+            const QString &insideId = fileInfo.insideId;
+            const bool isDefault = fileInfo.isDefault;
+            const bool isVertical = fileInfo.isVertical;
             if (!insideId.isEmpty()) {
                 // Allow overriding id based on file name
                 layoutId = insideId;
@@ -187,20 +207,28 @@ void LayoutCollection::loadLayouts()
     }
 
     QStringList previousOrder = KdenliveSettings::layoutsOrder();
-    KdenliveSettings::setLayoutsOrder({});
     if (previousOrder.isEmpty()) {
         // Default layout order
         previousOrder = KdenliveSettings::defaultLayoutsOrderValue();
     }
 
-    // Now load the layouts from the entries
+    // Now load the layouts from the entries. Insert directly and write the
+    // order back once: addLayout() re-read and re-wrote the layoutsOrder
+    // config entry for every single layout.
+    QStringList order;
+    const auto insertLayout = [this, &order](const LayoutInfo &layout) {
+        m_layouts[layout.internalId] = layout;
+        if (!order.contains(layout.internalId)) {
+            order << layout.internalId;
+        }
+    };
     for (const QString &id : std::as_const(previousOrder)) {
         if (id.isEmpty() || !foundlayouts.contains(id)) {
             continue;
         }
         LayoutInfo layout = foundlayouts.take(id);
         if (layout.isValid()) {
-            addLayout(layout);
+            insertLayout(layout);
         }
     }
     // Add remaining layouts not yet in order
@@ -210,9 +238,10 @@ void LayoutCollection::loadLayouts()
             continue;
         }
         if (i.value().isValid()) {
-            addLayout(i.value());
+            insertLayout(i.value());
         }
     }
+    KdenliveSettings::setLayoutsOrder(order);
 }
 
 QString LayoutCollection::getTranslatedName(const QString &id) const

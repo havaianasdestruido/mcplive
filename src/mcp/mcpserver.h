@@ -9,6 +9,7 @@
 #include "tools/toolregistry.h"
 
 #include <QHash>
+#include <QSet>
 #include <QJsonObject>
 #include <QJsonValue>
 #include <QObject>
@@ -114,6 +115,14 @@ public:
      * then answer -32601 explicitly instead of dropping notifications. */
     void setNotificationsClientId(quint64 clientId);
 
+    /** Require the legacy lifecycle on this connection: requests other
+     * than initialize/ping/server/discover (and modern-era requests,
+     * which are stateless) are refused before initialize, and a second
+     * initialize is refused. Enable only on one-Server-per-connection
+     * transports (stdio, GUI local socket); the shared HTTP server must
+     * leave it off because sessions re-initialize after a 404. */
+    void setRequireLegacyInitialize(bool require);
+
     /** Response previously received for a server->client request id
      * (see setElicitationHandler), removed from the pending table. */
     std::optional<QJsonObject> takePendingResponse(const QJsonValue &id);
@@ -136,16 +145,38 @@ private:
     QString m_currentRequestedVersion;
     QString m_logLevel = QStringLiteral("info");
     bool m_initialized = false;
+    bool m_initializeSeen = false;
+    bool m_requireLegacyInitialize = false;
+    // Id of the tools/call currently dispatching (for cancellation of a
+    // destructive call awaiting elicitation); saved/restored around
+    // nested dispatch pumped by the elicitation wait.
+    QJsonValue m_currentRequestId;
+    bool m_hasCurrentRequestId = false;
+    // Id of the elicitation/create request currently awaiting a client
+    // response; responses for any other id are dropped, never stored.
+    QString m_elicitationRequestId;
+    // Request ids the client cancelled while they were in flight.
+    QHash<QString, bool> m_cancelledRequestIds;
     // Legacy client capabilities from initialize (elicitation gate).
     QJsonObject m_clientCapabilities;
     ElicitationHandler m_elicitationHandler;
     // Responses to server->client requests, keyed by serialized id,
     // awaiting takePendingResponse(). Bounded; see handleMessage().
     QHash<QString, QJsonObject> m_pendingResponses;
+    // Ids of elicitation/create requests actually sent and still
+    // awaiting a reply. Unsolicited "responses" for any other id are
+    // dropped, never stored: otherwise a client could pre-plant an
+    // accept for the next (predictable) elicitation id and have a
+    // destructive call confirmed without the user ever being asked.
+    QSet<QString> m_outstandingElicitationIds;
     quint64 m_nextServerRequestId = 1;
     // Reentrancy guard: while an elicitation wait pumps messages, a
     // nested destructive call must not start a second elicitation.
     bool m_elicitationInFlight = false;
+    // Per-session MRTR binding: folded into the requestState context
+    // (with the revision) so a state minted for another session never
+    // verifies here. Single-use consumption is protocol.cpp's.
+    QString m_sessionBinding;
     quint64 m_notificationsClientId = 0;
 };
 
