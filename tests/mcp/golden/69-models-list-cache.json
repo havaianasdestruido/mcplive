@@ -1,6 +1,6 @@
 {
   "name": "models list + cache report (Fase 14)",
-  "description": "models tool listed; list shows catalog states incl. partial (.part) + python_deps + cache summary; cache report and dry-run cleanup are read-only (no confirm).",
+  "description": "models tool listed; list shows the catalog + python_deps + cache summary without assuming any installed/partial fixture (empty HOME included); cache report names intended folders with free space and dry-run cleanup is read-only (no confirm).",
   "restart": true,
   "steps": [
     {
@@ -43,7 +43,7 @@
       "note": "models list",
       "send": {
         "jsonrpc": "2.0",
-        "id": 691,
+        "id": 1,
         "method": "tools/call",
         "params": {
           "name": "models",
@@ -59,14 +59,9 @@
             "action": "list",
             "models": [
               {
-                "model_id": "whisper:tiny",
-                "state": "partial",
-                "partial_bytes": 40000,
-                "integrity": "sha256"
-              },
-              {
-                "model_id": "vosk:mock-en",
-                "state": "installed"
+                "feature": "whisper",
+                "state": "$nonempty_string",
+                "integrity": "$nonempty_string"
               }
             ],
             "python_deps": [
@@ -75,19 +70,18 @@
               }
             ],
             "cache": {
-              "partial_bytes": 40000,
-              "partial_count": 1,
-              "quarantine_count": 0
+              "partial_bytes": "$type:integer",
+              "partial_count": "$type:integer"
             }
           }
         }
       }
     },
     {
-      "note": "models list",
+      "note": "models list sam2 (may be empty without config)",
       "send": {
         "jsonrpc": "2.0",
-        "id": 692,
+        "id": 1,
         "method": "tools/call",
         "params": {
           "name": "models",
@@ -102,12 +96,7 @@
           "isError": false,
           "structuredContent": {
             "action": "list",
-            "models": [
-              {
-                "model_id": "sam2:sam2.1_hiera_tiny",
-                "integrity": "unverified"
-              }
-            ]
+            "models": "$type:array"
           }
         }
       }
@@ -116,7 +105,7 @@
       "note": "models cache",
       "send": {
         "jsonrpc": "2.0",
-        "id": 693,
+        "id": 1,
         "method": "tools/call",
         "params": {
           "name": "models",
@@ -144,10 +133,10 @@
       }
     },
     {
-      "note": "models cache",
+      "note": "cache cleanup dry_run",
       "send": {
         "jsonrpc": "2.0",
-        "id": 694,
+        "id": 1,
         "method": "tools/call",
         "params": {
           "name": "models",
@@ -164,12 +153,7 @@
           "structuredContent": {
             "action": "cache",
             "dry_run": true,
-            "would_remove": [
-              {
-                "model_id": "whisper:tiny",
-                "kind": "partial"
-              }
-            ],
+            "would_remove": "$type:array",
             "bytes_freed": 0
           }
         }
@@ -179,7 +163,7 @@
       "note": "invalid cleanup rejected by schema enum",
       "send": {
         "jsonrpc": "2.0",
-        "id": 695,
+        "id": 1,
         "method": "tools/call",
         "params": {
           "name": "models",

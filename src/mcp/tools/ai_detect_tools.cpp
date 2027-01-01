@@ -5,6 +5,8 @@
 
 #include "ai_detect_tools.h"
 
+#include "mcp/tools/ai_contract.h"
+
 #include "bin/projectclip.h"
 #include "bin/projectitemmodel.h"
 #include "core.h"
@@ -1076,6 +1078,21 @@ ToolResult startJob(const QJsonObject &args)
     if (!source.ok) {
         return source.error;
     }
+    if (AiContract::wantsCloud(args)) {
+        return AiContract::allowCloud(args) ? AiContract::cloudUnavailable(QStringLiteral("ai_detect"))
+                                            : AiContract::cloudRefusal(QStringLiteral("ai_detect"));
+    }
+    if (AiContract::dryRun(args)) {
+        const QString wanted = args.value(QStringLiteral("backend")).toString().trimmed();
+        const std::vector<Backend> backends = detectBackends(args.value(QStringLiteral("model")).toString().trimmed());
+        bool available = false;
+        for (const Backend &b : backends) {
+            available = available || (b.available && b.kinds.contains(kind) && (wanted.isEmpty() || b.id == wanted));
+        }
+        QJsonObject extra;
+        extra.insert(QStringLiteral("kind"), kind);
+        return AiContract::dryPlan(QStringLiteral("ai_detect"), wanted, available, backendsJson(backends), extra);
+    }
     ToolResult error;
     double sampleFps = 2.0;
     double confidence = -1; // backend default when absent
@@ -1524,6 +1541,7 @@ ToolResult aiDetect(const QJsonObject &args)
         QJsonObject out;
         out.insert(QStringLiteral("action"), action);
         out.insert(QStringLiteral("backends"), backendsJson(detectBackends(modelArg)));
+        out.insert(QStringLiteral("cloud_requires_opt_in"), true);
         out.insert(QStringLiteral("ai_models_dir"), aiModelsDir());
         out.insert(QStringLiteral("python_env"), QStringLiteral("MCPLIVE_AI_DETECT_PYTHON"));
         out.insert(QStringLiteral("note"),
@@ -1610,7 +1628,7 @@ void registerAiDetectTools(ToolRegistry &registry)
     properties.insert(QStringLiteral("kind"), kind);
     QJsonObject backend = prop(QStringLiteral("string"), QStringLiteral("Force a backend; omit to autodetect for the kind."));
     backend.insert(QStringLiteral("enum"),
-                   QJsonArray{QStringLiteral("ffmpeg-scene"), QStringLiteral("yolo-onnx"), QStringLiteral("mediapipe")});
+                   QJsonArray{QStringLiteral("ffmpeg-scene"), QStringLiteral("yolo-onnx"), QStringLiteral("mediapipe"), QStringLiteral("cloud")});
     properties.insert(QStringLiteral("backend"), backend);
     properties.insert(QStringLiteral("bin_id"), prop(QStringLiteral("string"), QStringLiteral("bin:<uuid> from bin_list. Mutually exclusive with path.")));
     properties.insert(QStringLiteral("path"),
@@ -1645,6 +1663,10 @@ void registerAiDetectTools(ToolRegistry &registry)
                            QStringLiteral("Group detections into positional IoU tracks (default true). Tracks are continuity, not identity.")));
     properties.insert(QStringLiteral("track_iou"),
                       ranged(QStringLiteral("Minimum box IoU to continue a track between samples (default 0.3)."), 0.0, 1.0));
+    properties.insert(QStringLiteral("allow_cloud"),
+                      prop(QStringLiteral("boolean"), QStringLiteral("Explicit opt-in for backend \"cloud\" (no cloud detect backend is configured; without it cloud is refused).")));
+    properties.insert(QStringLiteral("dry_run"),
+                      prop(QStringLiteral("boolean"), QStringLiteral("Start only: return the plan and run nothing (succeeds even with no backend installed).")));
     properties.insert(QStringLiteral("job_id"), prop(QStringLiteral("string"), QStringLiteral("job:<uuid> from ai_detect start (status/result/cancel).")));
 
     QJsonObject schema;

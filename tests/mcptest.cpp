@@ -129,6 +129,14 @@ TEST_CASE("MCP legacy initialize", "[MCP][Server]")
         CHECK(response->value(QStringLiteral("id")).toInt() == 42);
         CHECK(result.value(QStringLiteral("protocolVersion")).toString() == QStringLiteral("2025-11-25"));
         CHECK(result.value(QStringLiteral("capabilities")).toObject().contains(QStringLiteral("tools")));
+        // No notifications client registered (the HTTP transport case):
+        // subscribe must not be advertised where it would answer -32601.
+        CHECK(!result.value(QStringLiteral("capabilities"))
+                   .toObject()
+                   .value(QStringLiteral("resources"))
+                   .toObject()
+                   .value(QStringLiteral("subscribe"))
+                   .toBool());
         CHECK(result.value(QStringLiteral("serverInfo")).toObject().value(QStringLiteral("name")).toString() == QStringLiteral("mcplive"));
         // Legacy results carry no resultType (that is a 2026-07-28 field).
         CHECK(!result.contains(QStringLiteral("resultType")));
@@ -1346,6 +1354,18 @@ TEST_CASE("MCP notifications subscribe dispatch", "[MCP][Phase3][Notifications]"
     badParams.insert(QStringLiteral("uri"), QStringLiteral("mcplive://nope"));
     const QJsonObject error = errorOf(server.handleMessage(makeRequest(QStringLiteral("resources/subscribe"), badParams, 3)));
     CHECK(error.value(QStringLiteral("code")).toInt() == -32002); // legacy resource-not-found
+    // With a registered notifications channel, subscribe is advertised.
+    QJsonObject initParams;
+    initParams.insert(QStringLiteral("protocolVersion"), QStringLiteral("2025-11-25"));
+    initParams.insert(QStringLiteral("capabilities"), QJsonObject());
+    const QJsonObject init = resultOf(server.handleMessage(makeRequest(QStringLiteral("initialize"), initParams, 4)));
+    CHECK(init.value(QStringLiteral("capabilities"))
+              .toObject()
+              .value(QStringLiteral("resources"))
+              .toObject()
+              .value(QStringLiteral("subscribe"))
+              .toBool());
+    Mcp::Notifications::unregisterClient(notifId);
 }
 #endif
 

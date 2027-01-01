@@ -53,7 +53,12 @@ QJsonObject serverInfo();
 // false: no list-change notifications are pushed yet.
 // @p modern adds capabilities.extensions (io.modelcontextprotocol/tasks,
 // Phase 6); legacy initialize never advertises it (plan D10).
-QJsonObject serverCapabilities(bool modern = false);
+// @p notificationsAvailable is false on transports that cannot push
+// (the shared HTTP server: single-POST responses, no SSE stream), so
+// resources.subscribe is only advertised where resources/subscribe
+// and subscriptions/listen actually dispatch instead of answering
+// -32601. Conformance 2026-07-28 (server-stateless) flags the mismatch.
+QJsonObject serverCapabilities(bool modern = false, bool notificationsAvailable = true);
 
 // Protocol version declared by the client in params._meta, accepting both
 // the namespaced key used by the modern revision

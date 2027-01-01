@@ -541,6 +541,7 @@ ToolResult catalogAction(const QJsonObject &args)
     }
     QJsonObject out;
     out.insert(QStringLiteral("action"), QStringLiteral("catalog"));
+    out.insert(QStringLiteral("cloud_requires_opt_in"), true);
     out.insert(QStringLiteral("models"), models);
     out.insert(QStringLiteral("count"), int(models.size()));
     out.insert(QStringLiteral("capabilities"), QJsonArray::fromStringList(capabilities()));
@@ -576,6 +577,7 @@ ToolResult listAction(const QJsonObject &args)
     }
     QJsonObject out;
     out.insert(QStringLiteral("action"), QStringLiteral("list"));
+    out.insert(QStringLiteral("cloud_requires_opt_in"), true);
     out.insert(QStringLiteral("models"), models);
     out.insert(QStringLiteral("count"), int(models.size()));
     out.insert(QStringLiteral("disk_bytes"), static_cast<qint64>(totalBytes));
@@ -693,6 +695,23 @@ ToolResult downloadAction(const QJsonObject &args)
                                          "cost: %4")
                               .arg(entry->id, entry->apiKeyEnv, entry->capability, entry->costNote),
                           extra);
+    }
+    if (args.value(QStringLiteral("dry_run")).toBool(false)) {
+        QJsonObject plan;
+        plan.insert(QStringLiteral("tool"), QStringLiteral("ai_models"));
+        plan.insert(QStringLiteral("action"), QStringLiteral("download"));
+        plan.insert(QStringLiteral("model_id"), entry->id);
+        plan.insert(QStringLiteral("backend"), entry->backend);
+        plan.insert(QStringLiteral("downloadable"), !entry->downloadUrl.isEmpty());
+        plan.insert(QStringLiteral("size_mb_approx"), static_cast<qint64>(entry->sizeMb));
+        QJsonObject out;
+        out.insert(QStringLiteral("action"), QStringLiteral("download"));
+        out.insert(QStringLiteral("dry_run"), true);
+        out.insert(QStringLiteral("plan"), plan);
+        out.insert(QStringLiteral("cloud_requires_opt_in"), true);
+        out.insert(QStringLiteral("hint"),
+                   QStringLiteral("Dry run: nothing was downloaded. Repeat without dry_run to start the download job."));
+        return ToolResult::ok(out);
     }
     const InstallState existing = installState(*entry);
     if (existing.installed && !args.value(QStringLiteral("force")).toBool(false)) {
@@ -1135,6 +1154,9 @@ void registerAiModelTools(ToolRegistry &registry)
     properties.insert(QStringLiteral("allow_cloud"),
                       boolProp(QStringLiteral("download only: explicit user opt-in for a cloud entry. Without it cloud entries are refused; with it there "
                                               "is still nothing to download (set the api_key_env instead).")));
+    properties.insert(QStringLiteral("dry_run"),
+                      boolProp(QStringLiteral("download only: return the download plan and download nothing (succeeds even when no "
+                                              "download source is available).")));
     properties.insert(QStringLiteral("force"),
                       boolProp(QStringLiteral("download only: re-download even when already installed (replaces current files).")));
     properties.insert(QStringLiteral("confirm_token"),

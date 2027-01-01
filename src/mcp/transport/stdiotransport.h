@@ -10,6 +10,7 @@
 #include <QObject>
 
 class QSocketNotifier;
+class QTimer;
 
 namespace Mcp {
 
@@ -79,6 +80,7 @@ private:
     bool writeAll(const QByteArray &data);
 
     QSocketNotifier *m_notifier = nullptr;
+    QTimer *m_eofPollTimer = nullptr; // POSIX POLLHUP fallback, see start()
     int m_outputFd = 1; // STDOUT_FILENO unless reserveStdoutForMcp() ran
     QByteArray m_buffer;
     // Bytes of m_buffer already known to contain no '\n' (partial line):

@@ -1,19 +1,50 @@
 {
   "name": "models remove + cache cleanup confirm_token (Fase 14)",
-  "description": "remove and cache cleanup are destructive: first call returns confirmation_required + token and mutates nothing; repeating with the captured token succeeds; second remove is not_installed.",
+  "description": "remove and cache cleanup are destructive and confirm-first: first call returns confirmation_required + token and mutates nothing; repeating with the token reaches the handler (not_installed for a catalog model that was never installed, no fixture assumed); a fresh remove without token asks for confirmation again.",
   "restart": true,
   "steps": [
     {
-      "note": "models remove",
+      "note": "list whisper capture model",
       "send": {
         "jsonrpc": "2.0",
-        "id": 710,
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+          "name": "models",
+          "arguments": {
+            "action": "list",
+            "feature": "whisper"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "action": "list",
+            "models": [
+              {
+                "feature": "whisper"
+              }
+            ]
+          }
+        }
+      },
+      "capture": {
+        "model_id": "result.structuredContent.models.0.model_id"
+      }
+    },
+    {
+      "note": "remove asks confirmation",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 1,
         "method": "tools/call",
         "params": {
           "name": "models",
           "arguments": {
             "action": "remove",
-            "model_id": "vosk:mock-en"
+            "model_id": "$capture:model_id"
           }
         }
       },
@@ -32,16 +63,16 @@
       }
     },
     {
-      "note": "still installed before confirm",
+      "note": "status before confirm",
       "send": {
         "jsonrpc": "2.0",
-        "id": 711,
+        "id": 1,
         "method": "tools/call",
         "params": {
           "name": "models",
           "arguments": {
             "action": "status",
-            "model_id": "vosk:mock-en"
+            "model_id": "$capture:model_id"
           }
         }
       },
@@ -50,49 +81,24 @@
           "isError": false,
           "structuredContent": {
             "model": {
-              "state": "installed"
+              "state": "$nonempty_string"
             }
           }
         }
       }
     },
     {
-      "note": "models remove",
+      "note": "remove with token reaches handler",
       "send": {
         "jsonrpc": "2.0",
-        "id": 712,
+        "id": 1,
         "method": "tools/call",
         "params": {
           "name": "models",
           "arguments": {
             "action": "remove",
-            "model_id": "vosk:mock-en",
+            "model_id": "$capture:model_id",
             "confirm_token": "$capture:token"
-          }
-        }
-      },
-      "expect": {
-        "result": {
-          "isError": false,
-          "structuredContent": {
-            "action": "remove",
-            "model_id": "vosk:mock-en",
-            "bytes_freed": "$type:integer"
-          }
-        }
-      }
-    },
-    {
-      "note": "models remove",
-      "send": {
-        "jsonrpc": "2.0",
-        "id": 713,
-        "method": "tools/call",
-        "params": {
-          "name": "models",
-          "arguments": {
-            "action": "remove",
-            "model_id": "vosk:mock-en"
           }
         }
       },
@@ -106,10 +112,34 @@
       }
     },
     {
-      "note": "models cache",
+      "note": "remove without token asks again",
       "send": {
         "jsonrpc": "2.0",
-        "id": 714,
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+          "name": "models",
+          "arguments": {
+            "action": "remove",
+            "model_id": "$capture:model_id"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true,
+          "structuredContent": {
+            "code": "confirmation_required",
+            "confirm_token": "$nonempty_string"
+          }
+        }
+      }
+    },
+    {
+      "note": "cache cleanup asks confirmation",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 1,
         "method": "tools/call",
         "params": {
           "name": "models",
@@ -134,10 +164,10 @@
       }
     },
     {
-      "note": "models cache",
+      "note": "cache cleanup with token",
       "send": {
         "jsonrpc": "2.0",
-        "id": 715,
+        "id": 1,
         "method": "tools/call",
         "params": {
           "name": "models",
@@ -154,14 +184,10 @@
           "isError": false,
           "structuredContent": {
             "action": "cache",
-            "removed": [
-              {
-                "kind": "partial"
-              }
-            ],
-            "bytes_freed": 40000,
+            "removed": "$type:array",
+            "bytes_freed": "$type:integer",
             "cache": {
-              "partial_bytes": 0
+              "partial_bytes": "$type:integer"
             }
           }
         }

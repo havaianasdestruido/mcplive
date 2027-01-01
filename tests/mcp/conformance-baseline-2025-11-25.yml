@@ -4,11 +4,14 @@
 # Expected conformance failures for mcplive at spec revision
 # 2025-11-25 (legacy wire), suite @modelcontextprotocol/conformance
 # 0.2.0. See dev-docs/mcp/conformance.md for how to run.
-# Measured 2026-12-26 against the real server (9 scenarios pass:
-# initialize, session-lifecycle, ping, tools-list, resources-list,
-# prompts-list, completion-complete, logging-set-level,
-# dns-rebinding-protection). Audited Phase 7 (2026-12-29): entries
-# below remain because the suite drives them through fixture
+# Re-measured 2026-12-31 against build-push (integration 8fcc55b)
+# plus the subscribe-capability fix: 31 active scenarios, 10 pass
+# outright (the 9 from 2026-12-26 plus server-sse-multiple-streams,
+# INFO only), every wire-schema-valid check passes, and each
+# failure is a single named check -- entries are per-check
+# (`- scenario:check-id`) so a new failure inside a listed
+# scenario breaks the run. Entries remain because the suite drives
+# them through fixture
 # tools/prompts/resources called by name (test_simple_text,
 # test_error_handling, test://static-text, ...) that an application
 # server does not expose -- NOT because the underlying capability is
@@ -25,45 +28,48 @@ server:
   # Fixture tools/resources the suite calls by name; do not exist in
   # a real editor. Our equivalents: app_status/read tools,
   # kdenlive:// resources (golden harness).
-  - tools-call-simple-text
-  - tools-call-error
-  - resources-read-text
+  - tools-call-simple-text:tools-call-simple-text
+  - tools-call-error:tools-call-error
+  - resources-read-text:resources-read-text
   # Fixture content types via fixture tools. Image blocks exist
   # (preview_frame); audio/embedded/mixed content blocks and binary
   # resources are not produced by any mcplive tool/resource today.
-  - tools-call-image
-  - tools-call-audio
-  - tools-call-embedded-resource
-  - tools-call-mixed-content
-  - resources-read-binary
+  - tools-call-image:tools-call-image
+  - tools-call-audio:tools-call-audio
+  - tools-call-embedded-resource:tools-call-embedded-resource
+  - tools-call-mixed-content:tools-call-mixed-content
+  - resources-read-binary:resources-read-binary
   # Fixture prompts by name. prompts/get exists (8 workflow prompts,
   # text messages with arguments); embedded-resource/image prompt
   # messages are not produced.
-  - prompts-get-simple
-  - prompts-get-with-args
-  - prompts-get-embedded-resource
-  - prompts-get-with-image
+  - prompts-get-simple:prompts-get-simple
+  - prompts-get-with-args:prompts-get-with-args
+  - prompts-get-embedded-resource:prompts-get-embedded-resource
+  - prompts-get-with-image:prompts-get-with-image
   # resources/templates/list answers (empty: no templates exposed
   # yet; frame resource template is a Phase 7 follow-up).
-  # subscribe/unsubscribe dispatch exists (Phase 3) but the suite
-  # subscribes to a fixture URI this server does not expose.
-  - resources-templates-read
-  - resources-subscribe
-  - resources-unsubscribe
+  # subscribe/unsubscribe dispatch exists (Phase 3) on stdio/GUI,
+  # but the suite reaches the server over HTTP, which cannot push
+  # notifications (single-POST, no SSE) and now honestly advertises
+  # resources.subscribe=false there; -32601 by design on HTTP.
+  - resources-templates-read:resources-templates-read
+  - resources-subscribe:resources-subscribe
+  - resources-unsubscribe:resources-unsubscribe
   # Sampling: deliberately not implemented (PLAN.md). Elicitation
   # exists for destructive confirmation (boolean schema only);
   # SEP-1034 defaults / SEP-1330 enums probe richer schemas via
   # fixture tools we do not expose.
-  - tools-call-sampling
-  - tools-call-elicitation
-  - elicitation-sep1034-defaults
-  - elicitation-sep1330-enums
+  - tools-call-sampling:tools-call-sampling
+  - tools-call-elicitation:tools-call-elicitation
+  - elicitation-sep1034-defaults:elicitation-sep1034-general
+  - elicitation-sep1330-enums:elicitation-sep1330-general
   # Progress notifications exist for jobs (Phase 6) but are bound to
   # render/transcribe jobs, not to the fixture tool the suite calls;
   # per-call logging notifications are not emitted.
-  - tools-call-with-progress
-  - tools-call-with-logging
+  - tools-call-with-progress:tools-call-with-progress
+  - tools-call-with-logging:tools-call-with-logging
   # SSE streams: GET is 405 by design (no server-initiated stream
-  # on the legacy HTTP transport; notifications go over the POST
-  # response / stdio / local socket).
-  - server-sse-polling
+  # on the legacy HTTP transport; notifications go over stdio /
+  # local socket). server-sse-polling (applicable at this revision,
+  # not in the active suite) was removed 2026-12-31: a forced
+  # single-scenario run passes (INFO only), so the entry was stale.

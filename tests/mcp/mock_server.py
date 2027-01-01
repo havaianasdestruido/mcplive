@@ -431,14 +431,26 @@ TOOLS = [
     # Conditional requirements (target_language, text, prompt, ...)
     # are handler-taught, not schema-required, because backends/
     # status calls must not need them.
-    _tool("ai_models", "AI model catalog/backends/download (mock).",
-          {"action": _ACTION(["list", "backends", "download"]),
-           "model": {"type": "string"}, "tool": {"type": "string"},
-           "backend": {"type": "string"},
+    # Registered before the ai_* block in production (factory order);
+    # stubs here keep mock tools/list pagination aligned with the
+    # real server (golden 69 page split). ArtCraft registers after
+    # the ai_* block in production, so it is not a stub here.
+    _tool("scripts", "Python applets/scripts (mock stub).",
+          {"action": {"type": "string"}}, ["action"]),
+    _tool("media_search", "Online media search (mock stub).",
+          {"query": {"type": "string"}}, []),
+    _tool("media_download", "Online media download (mock stub).",
+          {"url": {"type": "string"}}, []),
+    _tool("ai_models", "AI model catalog (mock).",
+          {"action": _ACTION(["catalog", "list", "status", "download",
+                              "remove"]),
+           "capability": {"type": "string"},
+           "model_id": {"type": "string"},
+           "local_only": {"type": "boolean"},
            "allow_cloud": {"type": "boolean"},
            "dry_run": {"type": "boolean"},
-           "limit": {"type": "integer", "minimum": 1},
-           "cursor": {"type": "string"}}, ["action"]),
+           "force": {"type": "boolean"},
+           "confirm_token": {"type": "string"}}, ["action"]),
     _tool("ai_translate", "Subtitle/text translation job (mock).",
           {"action": _ACTION(["backends", "start", "status", "result",
                               "cancel"]),
@@ -447,6 +459,15 @@ TOOLS = [
            "source_language": {"type": "string"},
            "target_language": {"type": "string"},
            "model": {"type": "string"}, "backend": {"type": "string"},
+           "segments": {"type": "array"},
+           "start_frame": {"type": "integer"},
+           "end_frame": {"type": "integer"},
+           "source_layer": {"type": "integer"},
+           "sequence_id": {"type": "string"},
+           "layer": {"type": "integer"},
+           "style_name": {"type": "string"},
+           "confirm_token": {"type": "string"},
+           "expected_revision": {"type": "integer"},
            "allow_cloud": {"type": "boolean"},
            "dry_run": {"type": "boolean"},
            "job_id": {"type": "string"}}, ["action"]),
@@ -455,7 +476,17 @@ TOOLS = [
                               "cancel"]),
            "bin_id": {"type": "string"}, "clip_id": {"type": "string"},
            "path": {"type": "string"}, "text": {"type": "string"},
-           "voice_id": {"type": "string"},
+           "voice_id": {"type": "string"}, "voice": {"type": "string"},
+           "segments": {"type": "array"},
+           "destination": {"type": "string"},
+           "allow_model_download": {"type": "boolean"},
+           "consent_statement": {"type": "string"},
+           "voice_cloning_consent": {"type": "boolean"},
+           "reference_audio_path": {"type": "string"},
+           "output_path": {"type": "string"},
+           "overwrite": {"type": "boolean"},
+           "confirm_token": {"type": "string"},
+           "expected_revision": {"type": "integer"},
            "language": {"type": "string"},
            "model": {"type": "string"}, "backend": {"type": "string"},
            "allow_cloud": {"type": "boolean"},
@@ -467,6 +498,15 @@ TOOLS = [
            "bin_id": {"type": "string"}, "clip_id": {"type": "string"},
            "path": {"type": "string"},
            "background": {"type": "string"},
+           "edge_mode": {"type": "string"},
+           "alpha_threshold": {"type": "number"},
+           "feather_px": {"type": "number"},
+           "start_frame": {"type": "integer"},
+           "end_frame": {"type": "integer"},
+           "output_format": {"type": "string"},
+           "output_path": {"type": "string"},
+           "add_to_bin": {"type": "boolean"},
+           "overwrite": {"type": "boolean"},
            "model": {"type": "string"}, "backend": {"type": "string"},
            "allow_cloud": {"type": "boolean"},
            "dry_run": {"type": "boolean"},
@@ -486,7 +526,20 @@ TOOLS = [
                               "cancel"]),
            "bin_id": {"type": "string"}, "clip_id": {"type": "string"},
            "path": {"type": "string"},
-           "strength": {"type": "number", "minimum": 0, "maximum": 1},
+           "smoothness": {"type": "integer", "minimum": 0,
+                          "maximum": 100},
+           "shakiness": {"type": "integer"},
+           "accuracy": {"type": "integer"},
+           "output_mode": {"type": "string"},
+           "crop_mode": {"type": "string"},
+           "rolling_shutter": {"type": "boolean"},
+           "in_frame": {"type": "integer"},
+           "out_frame": {"type": "integer"},
+           "output_path": {"type": "string"},
+           "analysis_path": {"type": "string"},
+           "sequence_id": {"type": "string"},
+           "confirm_token": {"type": "string"},
+           "expected_revision": {"type": "integer"},
            "model": {"type": "string"}, "backend": {"type": "string"},
            "allow_cloud": {"type": "boolean"},
            "dry_run": {"type": "boolean"},
@@ -496,7 +549,7 @@ TOOLS = [
                               "cancel"]),
            "bin_id": {"type": "string"}, "clip_id": {"type": "string"},
            "path": {"type": "string"},
-           "kind": _ACTION(["scene", "object", "face"]),
+           "kind": _ACTION(["scenes", "objects", "faces"]),
            "model": {"type": "string"}, "backend": {"type": "string"},
            "allow_cloud": {"type": "boolean"},
            "dry_run": {"type": "boolean"},
@@ -506,9 +559,18 @@ TOOLS = [
                               "cancel"]),
            "bin_id": {"type": "string"}, "clip_id": {"type": "string"},
            "path": {"type": "string"},
-           "threshold_db": {"type": "number", "minimum": -80,
-                            "maximum": 0},
+           "threshold": {"type": "number", "minimum": 0,
+                         "maximum": 1},
+           "noise_db": {"type": "number", "minimum": -90,
+                        "maximum": 0},
            "min_silence_frames": {"type": "integer", "minimum": 1},
+           "min_speech_frames": {"type": "integer"},
+           "padding_frames": {"type": "integer"},
+           "vad_aggressiveness": {"type": "integer"},
+           "model_path": {"type": "string"},
+           "sequence_id": {"type": "string"},
+           "ripple_all_tracks": {"type": "boolean"},
+           "refresh": {"type": "boolean"},
            "model": {"type": "string"}, "backend": {"type": "string"},
            "allow_cloud": {"type": "boolean"},
            "dry_run": {"type": "boolean"},
@@ -518,8 +580,14 @@ TOOLS = [
                               "cancel"]),
            "bin_id": {"type": "string"}, "clip_id": {"type": "string"},
            "path": {"type": "string"},
-           "stem": _ACTION(["vocals", "music", "drums", "bass",
-                            "other"]),
+           "stems": {"type": "array",
+                     "items": {"type": "string"}},
+           "format": {"type": "string"},
+           "device": {"type": "string"},
+           "output_dir": {"type": "string"},
+           "add_to_bin": {"type": "boolean"},
+           "in_frame": {"type": "integer"},
+           "out_frame": {"type": "integer"},
            "model": {"type": "string"}, "backend": {"type": "string"},
            "allow_cloud": {"type": "boolean"},
            "dry_run": {"type": "boolean"},
@@ -530,6 +598,10 @@ TOOLS = [
            "bin_id": {"type": "string"}, "clip_id": {"type": "string"},
            "path": {"type": "string"},
            "strength": {"type": "number", "minimum": 0, "maximum": 1},
+           "mix": {"type": "number"},
+           "output_path": {"type": "string"},
+           "add_to_bin": {"type": "boolean"},
+           "overwrite": {"type": "boolean"},
            "model": {"type": "string"}, "backend": {"type": "string"},
            "allow_cloud": {"type": "boolean"},
            "dry_run": {"type": "boolean"},
@@ -550,6 +622,10 @@ TOOLS = [
            "bin_id": {"type": "string"}, "clip_id": {"type": "string"},
            "path": {"type": "string"},
            "factor": {"type": "integer", "minimum": 2, "maximum": 8},
+           "allow_fallback": {"type": "boolean"},
+           "output_path": {"type": "string"},
+           "add_to_bin": {"type": "boolean"},
+           "overwrite": {"type": "boolean"},
            "model": {"type": "string"}, "backend": {"type": "string"},
            "allow_cloud": {"type": "boolean"},
            "dry_run": {"type": "boolean"},
@@ -558,20 +634,48 @@ TOOLS = [
           {"action": _ACTION(["backends", "start", "status", "result",
                               "cancel"]),
            "prompt": {"type": "string"},
+           "negative_prompt": {"type": "string"},
+           "width": {"type": "integer"}, "height": {"type": "integer"},
+           "seed": {"type": "integer"}, "steps": {"type": "integer"},
+           "cfg_scale": {"type": "number"},
+           "max_cost_usd": {"type": "number"},
+           "output_path": {"type": "string"},
+           "overwrite": {"type": "boolean"},
+           "add_to_bin": {"type": "boolean"},
+           "confirm_token": {"type": "string"},
            "kind": _ACTION(["image", "video"]),
            "model": {"type": "string"}, "backend": {"type": "string"},
            "allow_cloud": {"type": "boolean"},
            "dry_run": {"type": "boolean"},
            "job_id": {"type": "string"}}, ["action"]),
-    _tool("ai_search", "Semantic bin search job (mock).",
-          {"action": _ACTION(["backends", "start", "status", "result",
+    _tool("ai_search", "Semantic bin search (mock).",
+          {"action": _ACTION(["backends", "index", "status", "query",
                               "cancel"]),
-           "query": {"type": "string"},
-           "limit": {"type": "integer", "minimum": 1, "maximum": 100},
+           "text": {"type": "string"},
+           "top_k": {"type": "integer", "minimum": 1,
+                     "maximum": 200},
+           "min_score": {"type": "number"},
+           "allow_fallback": {"type": "boolean"},
+           "bin_ids": {"type": "array",
+                       "items": {"type": "string"}},
+           "paths": {"type": "array",
+                     "items": {"type": "string"}},
+           "interval_seconds": {"type": "number"},
+           "max_frames_per_clip": {"type": "integer"},
+           "force_reindex": {"type": "boolean"},
            "model": {"type": "string"}, "backend": {"type": "string"},
            "allow_cloud": {"type": "boolean"},
            "dry_run": {"type": "boolean"},
            "job_id": {"type": "string"}}, ["action"]),
+    # Phase 19: live agentic mode glue (enable/disable/pause/resume/
+    # status/events); mutations while enabled push one
+    # notifications/agentic/event after their response.
+    _tool("agentic", "Live agentic mode (mock).",
+          {"action": _ACTION(["enable", "disable", "pause", "resume",
+                              "status", "events"]),
+           "speed": {"type": "string"},
+           "limit": {"type": "integer", "minimum": 1, "maximum": 500}},
+          ["action"]),
 ]
 TOOLS_BY_NAME = {tool["name"]: tool for tool in TOOLS}
 # Read tools that need an open project in the real server; the mock
@@ -624,7 +728,9 @@ STATE = {"projectOpen": False, "revision": 0, "undo": [], "redo": [],
          "subtitle_styles": {}, "next_subtitle_id": 1,
          "exported_paths": set(),
          "playhead_frame": 0, "selection": [], "playing": False,
-         "jobs": {}}
+         "jobs": {},
+         "agentic": {"enabled": False, "paused": False,
+                     "speed": "realtime", "trail": []}}
 PENDING_NOTIFICATIONS = []  # flushed after the current response
 MODE = os.environ.get("MCPLIVE_MCP_MODE", "headless")
 
@@ -674,6 +780,13 @@ def _restore(snap):
 def run_mutation(name, args, apply_fn, needs_project=True):
     """Mirror of runMutation + permissions contract. Returns
     (structured, is_error, error_text)."""
+    agentic = STATE["agentic"]
+    if agentic["enabled"] and agentic["paused"] and \
+            not args.get("dry_run"):
+        return ({"code": "agentic_paused", "retryable": True}, True,
+                "agentic_paused: agentic mode is paused by the human; "
+                f"'{name}' was not applied. Retry after resume "
+                "(agentic action \"resume\").")
     if PERMISSIONS == "read-only":
         return None, True, (f"permission denied: server is in read-only "
                             f"mode (MCPLIVE_MCP_PERMISSIONS=read-only); "
@@ -732,6 +845,14 @@ def run_mutation(name, args, apply_fn, needs_project=True):
                                   "after": _snapshot()})
             STATE["redo"] = []
         structured = {**structured, "revision": STATE["revision"]}
+        if agentic["enabled"]:
+            event = {"tool": name, "action": args.get("action"),
+                     "revision": STATE["revision"]}
+            agentic["trail"].append(event)
+            PENDING_NOTIFICATIONS.append({
+                "jsonrpc": "2.0",
+                "method": "notifications/agentic/event",
+                "params": event})
     return structured, False, None
 
 
@@ -2129,6 +2250,13 @@ def handle_models(name, args):
         return {"action": "status", "model": dict(entry)}, False, None
     if action in ("download", "verify", "remove"):
         entry = by_id.get(args.get("model_id", ""))
+        if entry is None and action == "download" and \
+                str(args.get("model_id", "")).startswith("vosk:"):
+            return _models_error(
+                "unsupported",
+                "Vosk models have no automatic catalog. Download an "
+                "archive from alphacephei.com/vosk/models and add it "
+                "in Settings > Plugins > Speech to text.")
         if entry is None:
             return _models_error(
                 "invalid_argument",
@@ -2156,6 +2284,11 @@ def handle_models(name, args):
                              "the .part file and retrying resumes."},
                     False, None)
         if action == "verify":
+            if entry["state"] != "installed":
+                return ({"action": "verify", "model": dict(entry),
+                         "integrity": "unverified",
+                         "hint": "Model is not installed; download "
+                                 "it first."}, False, None)
             job_id = f"job:{uuid.uuid4()}"
             STATE["jobs"][job_id] = {
                 "job_id": job_id, "kind": "model-verify",
@@ -2163,7 +2296,11 @@ def handle_models(name, args):
                 "detail": {"model_id": entry["model_id"]}}
             return ({"action": "verify", "job_id": job_id,
                      "model_id": entry["model_id"]}, False, None)
-        # remove
+        # remove: confirm-first (production permission layer asks
+        # before the handler ever sees the call)
+        confirm = _models_confirm(args, f"remove {entry['model_id']}")
+        if confirm is not None:
+            return confirm
         if entry["state"] != "installed":
             return _models_error(
                 "not_installed",
@@ -2174,9 +2311,6 @@ def handle_models(name, args):
                 "unsupported",
                 "Seamless lives in the shared Hugging Face cache; "
                 "remove it manually.")
-        confirm = _models_confirm(args, f"remove {entry['model_id']}")
-        if confirm is not None:
-            return confirm
         entry["state"] = "not_installed"
         return ({"action": "remove", "model_id": entry["model_id"],
                  "bytes_freed": 12345}, False, None)
@@ -2202,8 +2336,9 @@ def handle_models(name, args):
                 "download/install_deps.")
         job["state"] = "cancelled"
         return ({"action": "cancel", "job_id": job["job_id"],
-                 "hint": "Cancelled; partial .part data is kept and "
-                         "retrying the download resumes."}, False, None)
+                 "hint": f"Cancelled job {job['job_id']}; partial "
+                         ".part data is kept and retrying the "
+                         "download resumes."}, False, None)
     return _models_error(
         "invalid_argument",
         f"Unknown models action '{action}'. Valid: list, status, "
@@ -2233,7 +2368,7 @@ AI_JOB_TOOLS = ("ai_translate", "ai_voice", "ai_matting", "ai_upscale",
 AI_TOOLS = ("ai_models",) + AI_JOB_TOOLS
 # Tools whose start needs a media source (exactly one of bin_id /
 # clip_id / path, like transcribe's bin_id|path rule).
-AI_SOURCE_TOOLS = ("ai_translate", "ai_matting", "ai_upscale",
+AI_SOURCE_TOOLS = ("ai_matting", "ai_upscale",
                    "ai_stabilize", "ai_detect", "ai_silence",
                    "ai_separate", "ai_denoise", "ai_colorize",
                    "ai_interpolate")
@@ -2279,6 +2414,11 @@ def _ai_validation_problem(name, args):
                 f"(bin:<uuid> from bin_list), \"clip_id\" "
                 f"(clip:<uuid> from timeline_get) or \"path\" "
                 f"(media file inside the allowed roots)")
+    if name == "ai_translate" and args.get("text") and \
+            args.get("segments"):
+        return ('Pass either "segments" or "text" for ai_translate '
+                'start, not both; omit both to translate an existing '
+                'subtitle layer (source_layer).')
     if name == "ai_translate" and not args.get("target_language"):
         return ('ai_translate start needs "target_language" '
                 '(e.g. "en", "pt-BR"); pass it and retry')
@@ -2301,15 +2441,79 @@ def handle_ai(name, args):
     if name not in AI_TOOLS:
         return None
     action = args.get("action")
+    if name == "ai_search":
+        backend = args.get("backend")
+        if backend == "cloud" and not args.get("allow_cloud"):
+            return _ai_coded(
+                "cloud_opt_in_required",
+                "cloud backend refused: pass allow_cloud:true "
+                "to opt in")
+        if action == "backends":
+            return ({"action": "backends",
+                     "cloud_requires_opt_in": True,
+                     "backends": [{"id": "local",
+                                   "backend": "local",
+                                   "available": False,
+                                   "detail": "mock: no embedder"}]},
+                    False, None)
+        if action == "query":
+            if not args.get("text"):
+                return _ai_coded(
+                    "invalid_argument",
+                    'ai_search query needs "text"')
+            return _ai_coded(
+                "no_backend",
+                "no local embedding backend available",
+                {"backends": [{"backend": "local",
+                               "available": False}]})
+        if action == "index":
+            if args.get("dry_run"):
+                return ({"action": "index", "dry_run": True,
+                         "plan": {"tool": "ai_search",
+                                  "action": "index",
+                                  "backend": backend or "local",
+                                  "backend_available": False}},
+                        False, None)
+            return _ai_coded(
+                "no_backend",
+                "no local embedding backend available",
+                {"backends": [{"backend": "local",
+                               "available": False}]})
+        if action == "status":
+            if args.get("job_id"):
+                return _ai_coded(
+                    "not_found",
+                    "No ai_search index job in this session")
+            return ({"action": "status", "indexed_clips": 0,
+                     "indexed_frames": 0, "clips": [],
+                     "active_jobs": 0}, False, None)
+        if action == "cancel":
+            return _ai_coded(
+                "invalid_argument",
+                'ai_search cancel needs "job_id"')
+    if name == "ai_separate" and action == "start":
+        for stem in args.get("stems") or []:
+            if stem not in ("vocals", "drums", "bass", "other",
+                            "piano", "guitar", "instrumental"):
+                return _ai_coded(
+                    "invalid_argument",
+                    f'Unknown stem "{stem}". Valid stems: '
+                    "vocals, drums, bass, other")
     if action == "backends":
         return ({"action": "backends", "tool": name,
                  "backends": _ai_backends(name),
                  "cloud_requires_opt_in": True}, False, None)
-    if name == "ai_models" and action == "list":
-        models = AI_CATALOG
-        if args.get("tool"):
-            models = [m for m in models if m["tool"] == args["tool"]]
-        return ({"action": "list", "models": models,
+    if name == "ai_models" and action in ("catalog", "list"):
+        models = [{"id": "whisper-cpp-tiny", "license": "MIT",
+                   "installed": False, "location": "local"},
+                  {"id": "argos-translate", "license": "MIT",
+                   "installed": False, "location": "local"},
+                  {"id": "openai-whisper-api",
+                   "license": "proprietary service",
+                   "installed": False, "location": "cloud"}]
+        if action == "list":
+            models = [m for m in models if m["installed"]]
+        return ({"action": action, "models": models,
                  "cloud_requires_opt_in": True}, False, None)
     if action in ("status", "result", "cancel"):
         job_id = args.get("job_id")
@@ -2336,23 +2540,40 @@ def handle_ai(name, args):
             f"(MCPLIVE_MCP_PERMISSIONS=read-only); '{name}' "
             f"action '{action}' is a write/job operation")
     if name == "ai_models":  # download
-        model = args.get("model")
+        model = args.get("model_id")
         if not model:
             return _ai_coded(
                 "invalid_argument",
-                'ai_models download needs "model" (a model id from '
-                'ai_models action "list"); pass model and retry')
-        if model not in {m["id"] for m in AI_CATALOG}:
+                'ai_models action "download" needs "model_id" (an id '
+                'from ai_models action "catalog"); pass model_id '
+                'and retry')
+        if model not in ("whisper-cpp-tiny", "argos-translate",
+                         "openai-whisper-api"):
             return _ai_coded(
                 "invalid_argument",
-                f"unknown model {model!r}; discover model ids with "
-                f'ai_models action "list" and retry')
+                f"No AI model with id {model!r} in the catalog. "
+                f'Call ai_models action "catalog" and retry')
+        if model == "openai-whisper-api" and \
+                not args.get("allow_cloud"):
+            return _ai_coded(
+                "cloud_opt_in_required",
+                "cloud service, not a downloadable model; repeat "
+                "with allow_cloud=true to opt in explicitly")
+        if args.get("dry_run"):
+            return ({"action": "download", "dry_run": True,
+                     "plan": {"tool": "ai_models",
+                              "model_id": model},
+                     "cloud_requires_opt_in": True}, False, None)
+        return _ai_coded(
+            "download_unavailable",
+            f"No verified direct download URL for {model!r} yet, "
+            "so nothing was downloaded; install it manually")
     else:
         problem = _ai_validation_problem(name, args)
         if problem:
             return _ai_coded("invalid_argument", problem)
     backend = args.get("backend") or "local"
-    if backend == "cloud" and not args.get("allow_cloud"):
+    if backend.startswith("cloud") and not args.get("allow_cloud"):
         return _ai_coded(
             "cloud_opt_in_required",
             f"cloud backend for {name} refused: cloud use is "
@@ -2360,11 +2581,8 @@ def handle_ai(name, args):
             f"allow_cloud:true to opt in explicitly (cost is "
             f"warned before anything runs), or use a local backend",
             {"backends": _ai_backends(name)})
-    if backend not in ("local", "cloud"):
-        return _ai_coded(
-            "invalid_argument",
-            f"unknown backend {backend!r} for {name}; call {name} "
-            f'action "backends" to see valid backend ids')
+    # Any named local backend is accepted by the mock; production
+    # validates against its real backend enum (schema).
     plan = {"tool": name, "action": action, "backend": backend,
             "model": args.get("model"),
             "source": {key: args[key] for key in
@@ -2384,6 +2602,55 @@ def handle_ai(name, args):
         f"Call {name} action \"backends\" to see what was "
         f"detected.",
         {"backends": _ai_backends(name)})
+
+
+def handle_agentic(name, args):
+    """Phase 19 agentic glue; None means not an agentic call."""
+    if name != "agentic":
+        return None
+    agentic = STATE["agentic"]
+    action = args.get("action")
+
+    def status():
+        trail = agentic["trail"]
+        return {"action": action, "enabled": agentic["enabled"],
+                "paused": agentic["enabled"] and agentic["paused"],
+                "speed": agentic["speed"],
+                "current_step": trail[-1] if trail else None,
+                "next_step": None, "event_count": len(trail)}
+
+    if action == "status":
+        return status(), False, None
+    if action == "enable":
+        speed = (args.get("speed") or agentic["speed"]).lower()
+        speed = {"real-time": "realtime", "real_time": "realtime",
+                 "accelerated": "fast"}.get(speed, speed)
+        if speed not in ("realtime", "fast", "instant"):
+            return ({"code": "invalid_argument"}, True,
+                    f'Unknown agentic speed "{speed}". Valid speed '
+                    'values: "realtime", "fast", "instant".')
+        agentic["enabled"] = True
+        agentic["speed"] = speed
+        return status(), False, None
+    if action == "disable":
+        agentic["enabled"] = False
+        agentic["paused"] = False
+        return status(), False, None
+    if action in ("pause", "resume"):
+        if not agentic["enabled"]:
+            return ({"code": "agentic_disabled"}, True,
+                    "Agentic mode is disabled, so it cannot be "
+                    f"{action}d. Call agentic action \"enable\" first.")
+        agentic["paused"] = action == "pause"
+        return status(), False, None
+    if action == "events":
+        limit = max(1, int(args.get("limit") or 50))
+        events = agentic["trail"][-limit:]
+        return ({"action": "events", "enabled": agentic["enabled"],
+                 "paused": agentic["enabled"] and agentic["paused"],
+                 "count": len(events), "events": events}, False, None)
+    return ({"code": "invalid_argument"}, True,
+            f"Unknown agentic action {action!r}.")
 
 
 def handle(message):
@@ -2464,9 +2731,16 @@ def handle(message):
                       "revision": STATE["revision"],
                       "permissions": PERMISSIONS}
             return tool_result(request_id, status, modern=modern)
+        agentic_result = handle_agentic(name, args)
+        if agentic_result is not None:
+            structured, is_error, error_text = agentic_result
+            return tool_result(request_id, structured, modern=modern,
+                               is_error=is_error, error_text=error_text)
         models = handle_models(name, args)
         if models is not None:
             structured, is_error, error_text = models
+            return tool_result(request_id, structured, modern=modern,
+                               is_error=is_error, error_text=error_text)
         ai = handle_ai(name, args)
         if ai is not None:
             structured, is_error, error_text = ai

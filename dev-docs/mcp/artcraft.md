@@ -18,7 +18,7 @@ payload, mirroring `CraftApp` in craft-launcher's `catalog.rs`
 |---|---|
 | `validate_manifest.py` | Checks the manifest against launcher catalog rules |
 | `detect.py` | Finds an install ($MCPLIVE_BIN, PATH, desktop entry) and probes MCP `initialize` |
-| `mcp_config.py` | Generates assistant config with **both** servers: `ArtCraft` (craft-ai-mcp gateway, `--stdio`) and `MCPLive` (`--mcp` headless or `--mcp-bridge` live GUI), in json (Claude Desktop/Cursor/…), vscode and codex formats; `--merge` preserves other servers |
+| `mcp_config.py` | Generates assistant config with **both** servers: `ArtCraft` (craft-ai-mcp gateway, `--stdio`) and `MCPLive` (`--mcp` headless or `--mcp-bridge` live GUI), in json (Claude Code/Desktop), cursor, vscode, vscode-portable (VS Code Copilot `.mcp.json`) and codex formats (codex emits `startup_timeout_sec = 120` for MCPLive); `--merge` preserves other servers |
 | `acceptance.py` | End-to-end: catalog → detection → config → probe. Mocks by default; `--mcplive <path>` probes the real binary |
 
 ## Assistant setup

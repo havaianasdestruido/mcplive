@@ -39,6 +39,7 @@
 #include "mcp/tools/render_validate.h"
 #include "mcp/tools/scripttools.h"
 #include "mcp/tools/artcraft_tools.h"
+#include "mcp/tools/agentic_tools.h"
 #include "mcp/tools/ai_models_tools.h"
 #include "mcp/tools/ai_translate_tools.h"
 #include "mcp/tools/ai_voice_tools.h"
@@ -127,6 +128,7 @@ std::unique_ptr<Server> makeMcpServer(const QString &mode, std::function<int()> 
     registerAiGenerateTools(server->registry());
     registerAiSearchTools(server->registry());
     registerArtCraftTools(server->registry()); // Fase 27 ArtCraft MCP proxy
+    registerAgenticTools(server->registry()); // Fase 19 live agentic mode (last: tools/list pagination)
     return server;
 }
 

@@ -1,6 +1,6 @@
 {
   "name": "ai_detect backends/validation/dry_run/cloud/no_backend",
-  "description": "Phase 15: ai_detect backends is honest (available/detail per backend, cloud_requires_opt_in, first backend captured and spent as $capture:backend_name); invalid start teaches the offending argument; status without job_id teaches job_id; dry_run start returns a plan and runs nothing (succeeds even with no backend installed); backend=cloud without allow_cloud:true is refused (cloud_opt_in_required, naming allow_cloud); a real local start with no backend/model installed fails honestly (no_backend + backends array) instead of faking a job; unknown job_id teaches. Assumes CI has no AI backend/model installed, like 59-transcribe-gate; success-path job/result is not pinned here (needs a real backend fixture).",
+  "description": "Phase 15: ai_detect backends is honest (available/detail per backend, cloud_requires_opt_in, first backend captured and spent as $capture:backend_name); invalid start teaches the offending argument; status without job_id teaches job_id; dry_run start returns a plan and runs nothing (succeeds even with no backend installed); backend=cloud without allow_cloud:true is refused (cloud_opt_in_required, naming allow_cloud); a real start forcing the unavailable yolo-onnx backend fails honestly (ffmpeg-scene fallback covers scenes) (no_backend + backends array) instead of faking a job; unknown job_id teaches. Assumes CI has no AI backend/model installed, like 59-transcribe-gate; success-path job/result is not pinned here (needs a real backend fixture).",
   "restart": true,
   "steps": [
     {
@@ -168,7 +168,7 @@
           "arguments": {
             "action": "start",
             "bin_id": "$capture:bin_id",
-            "kind": "scene",
+            "kind": "scenes",
             "backend": "$capture:backend_name",
             "dry_run": true
           }
@@ -198,7 +198,7 @@
           "arguments": {
             "action": "start",
             "bin_id": "$capture:bin_id",
-            "kind": "scene",
+            "kind": "scenes",
             "backend": "cloud"
           }
         }
@@ -229,7 +229,8 @@
           "arguments": {
             "action": "start",
             "bin_id": "$capture:bin_id",
-            "kind": "scene"
+            "kind": "objects",
+            "backend": "yolo-onnx"
           }
         }
       },

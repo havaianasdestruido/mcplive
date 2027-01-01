@@ -1,6 +1,6 @@
 {
-  "name": "ai_models catalog/backends/download gates",
-  "description": "Phase 15: ai_models list pins catalog entries (id/available/license) and captures a model id; backends is honest (available flags + detail, cloud_requires_opt_in); download teaches missing/unknown model, dry_run plans without downloading, cloud download without allow_cloud is refused (cloud_opt_in_required), and a real download with no configured source/backend fails honestly (no_backend) instead of faking success. Assumes CI has no model source configured, like 59-transcribe-gate.",
+  "name": "ai_models catalog/list/download gates",
+  "description": "Phase 15 (production contract): ai_models catalog lists entries (id/license/installed, cloud_requires_opt_in) and captures a model id; download teaches missing/unknown model_id, dry_run plans without downloading, downloading a cloud entry without allow_cloud is refused (cloud_opt_in_required), and downloading a local entry with no verified URL fails honestly (download_unavailable) instead of faking success. Stale-golden fix: production split list (installed only) from catalog and has no backends action; the generic mock contract is retired here.",
   "restart": true,
   "steps": [
     {
@@ -23,10 +23,43 @@
       }
     },
     {
-      "note": "list catalog",
+      "note": "catalog lists models",
       "send": {
         "jsonrpc": "2.0",
         "id": 701,
+        "method": "tools/call",
+        "params": {
+          "name": "ai_models",
+          "arguments": {
+            "action": "catalog"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "action": "catalog",
+            "cloud_requires_opt_in": true,
+            "models": [
+              {
+                "id": "$nonempty_string",
+                "license": "$nonempty_string",
+                "installed": "$type:boolean"
+              }
+            ]
+          }
+        }
+      },
+      "capture": {
+        "model_id": "result.structuredContent.models.0.id"
+      }
+    },
+    {
+      "note": "list installed only",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 702,
         "method": "tools/call",
         "params": {
           "name": "ai_models",
@@ -40,51 +73,10 @@
           "isError": false,
           "structuredContent": {
             "action": "list",
-            "models": [
-              {
-                "id": "$nonempty_string",
-                "available": "$type:boolean",
-                "license": "$nonempty_string"
-              }
-            ]
-          }
-        }
-      },
-      "capture": {
-        "model_id": "result.structuredContent.models.0.id"
-      }
-    },
-    {
-      "note": "backends honest",
-      "send": {
-        "jsonrpc": "2.0",
-        "id": 702,
-        "method": "tools/call",
-        "params": {
-          "name": "ai_models",
-          "arguments": {
-            "action": "backends"
-          }
-        }
-      },
-      "expect": {
-        "result": {
-          "isError": false,
-          "structuredContent": {
-            "action": "backends",
             "cloud_requires_opt_in": true,
-            "backends": [
-              {
-                "backend": "$nonempty_string",
-                "available": "$type:boolean",
-                "detail": "$nonempty_string"
-              }
-            ]
+            "models": "$type:array"
           }
         }
-      },
-      "capture": {
-        "backend_name": "result.structuredContent.backends.0.backend"
       }
     },
     {
@@ -106,7 +98,7 @@
           "content": [
             {
               "type": "text",
-              "text": "$contains:model"
+              "text": "$contains:model_id"
             }
           ]
         }
@@ -122,7 +114,7 @@
           "name": "ai_models",
           "arguments": {
             "action": "download",
-            "model": "no-such-model-xyz"
+            "model_id": "no-such-model-xyz"
           }
         }
       },
@@ -148,8 +140,7 @@
           "name": "ai_models",
           "arguments": {
             "action": "download",
-            "model": "$capture:model_id",
-            "backend": "$capture:backend_name",
+            "model_id": "$capture:model_id",
             "dry_run": true
           }
         }
@@ -177,8 +168,7 @@
           "name": "ai_models",
           "arguments": {
             "action": "download",
-            "model": "$capture:model_id",
-            "backend": "cloud"
+            "model_id": "openai-whisper-api"
           }
         }
       },
@@ -198,7 +188,7 @@
       }
     },
     {
-      "note": "download no source/backend honest",
+      "note": "download no verified URL honest",
       "send": {
         "jsonrpc": "2.0",
         "id": 707,
@@ -207,7 +197,7 @@
           "name": "ai_models",
           "arguments": {
             "action": "download",
-            "model": "$capture:model_id"
+            "model_id": "argos-translate"
           }
         }
       },
@@ -217,12 +207,11 @@
           "content": [
             {
               "type": "text",
-              "text": "$contains:backend"
+              "text": "$contains:download"
             }
           ],
           "structuredContent": {
-            "backends": "$type:array",
-            "code": "no_backend"
+            "code": "download_unavailable"
           }
         }
       }

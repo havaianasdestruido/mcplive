@@ -116,7 +116,9 @@
           "arguments": {
             "action": "start",
             "bin_id": "$capture:bin_id",
-            "stem": "banana"
+            "stems": [
+              "banana"
+            ]
           }
         }
       },
@@ -168,9 +170,11 @@
           "arguments": {
             "action": "start",
             "bin_id": "$capture:bin_id",
-            "stem": "vocals",
             "backend": "$capture:backend_name",
-            "dry_run": true
+            "dry_run": true,
+            "stems": [
+              "vocals"
+            ]
           }
         }
       },
@@ -198,8 +202,10 @@
           "arguments": {
             "action": "start",
             "bin_id": "$capture:bin_id",
-            "stem": "vocals",
-            "backend": "cloud"
+            "backend": "cloud",
+            "stems": [
+              "vocals"
+            ]
           }
         }
       },
@@ -229,7 +235,9 @@
           "arguments": {
             "action": "start",
             "bin_id": "$capture:bin_id",
-            "stem": "vocals"
+            "stems": [
+              "vocals"
+            ]
           }
         }
       },

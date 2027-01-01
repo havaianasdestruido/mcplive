@@ -337,6 +337,7 @@ void McpGuiController::onMessage(quint64 clientId, const QJsonObject &message)
     }
     if (response.has_value() && m_transport && generation == m_generation && m_servers.contains(clientId)) {
         m_transport->sendMessage(clientId, response.value());
+        Notifications::flushAgenticEvents(); // after the response, never before
     }
 }
 

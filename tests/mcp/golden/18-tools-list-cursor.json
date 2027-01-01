@@ -1,6 +1,6 @@
 {
   "name": "tools/list cursor pagination",
-  "description": "Cursor is an opaque base64 offset (PROTOCOL.md). Page size is server-chosen, so this pins the deterministic edges: a cursor past the end yields an empty page (not an error, not a repeat of page 1), and a garbage cursor is -32602 Invalid params. Following nextCursor through all pages is covered adaptively in mcptest.",
+  "description": "Cursor is opaque base64 offset:<n> (server-issued form; bare numbers are forged and rejected). A cursor past the end yields an empty page; garbage is -32602.",
   "steps": [
     {
       "note": "tools/list first page",
@@ -28,7 +28,7 @@
         "id": 11,
         "method": "tools/list",
         "params": {
-          "cursor": "OTk5OTk5"
+          "cursor": "b2Zmc2V0Ojk5OTk5OQ=="
         }
       },
       "expect": {

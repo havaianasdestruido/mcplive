@@ -8,16 +8,18 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 Como conectar cada cliente ao mcplive, qual revisão do protocolo cada um
 negocia e o que esperar de elicitation / Tasks / imagem em cada um.
 
-> **Honestidade primeiro:** até a Fase 7, o que foi **testado de verdade**
-> contra o binário real é o harness golden (`tests/mcp/`, as duas eras), a
-> suíte oficial de conformance nas revisões `2025-11-25` e `2026-07-28`
-> (baselines em `tests/mcp/conformance-baseline-*.yml`) e o **MCP
-> Inspector** (CLI, legacy: listou tools e chamou `app_status`). Os cinco
-> clientes abaixo estão **documentados, não testados** neste repo — as
-> configurações seguem o formato público de cada cliente e a revisão
-> esperada segue o PLAN.md §2 (D1). Quando um cliente for exercitado de
-> verdade, registrar aqui data, versão do cliente e revisão negociada
-> (visível no log de auditoria / `app_status`).
+> **Honestidade primeiro:** testado de verdade contra o binário real:
+> o harness golden (`tests/mcp/`, as duas eras), a suíte oficial de
+> conformance (`2025-11-25` e `2026-07-28`), o **MCP Inspector** e,
+> em 2026-12-31, o **Codex de verdade** (`codex-cli 0.164.0-alpha.9`,
+> sem login, via `codex app-server`: lançou o servidor, listou as
+> 62 tools paginadas, chamou `app_status` e leu
+> `mcplive://project/info`; negociou legacy **`2025-06-18`**, não
+> `2025-11-25`). Claude Code, Cursor e VS Code **não estavam
+> instalados** nesse aceite: config validada contra o formato oficial
+> documentado + probe stdio equivalente a partir da config (legado e,
+> para o Claude Code, também `server/discover` moderno) — isso prova
+> o servidor, não o cliente. Claude Desktop segue só documentado.
 
 ## O servidor, em resumo
 
@@ -49,10 +51,10 @@ negocia e o que esperar de elicitation / Tasks / imagem em cada um.
 
 | Cliente | Config | Revisão esperada | Elicitation | Tasks | Imagem (preview) | Testado? |
 |---|---|---|---|---|---|---|
-| Claude Code | `.mcp.json` / `claude mcp add` | modern `2026-07-28` | MRTR `input_required` | sim (extensão) | sim | não |
-| Codex | `~/.codex/config.toml` | legacy `2025-11-25` | `elicitation/create` se anunciado | não (usa `jobs`) | depende do host | não |
-| Cursor | `.cursor/mcp.json` | legacy (aparentemente) | se anunciado | não (usa `jobs`) | sim na UI de chat | não |
-| VS Code | `.vscode/mcp.json` (`servers`) | legacy `2025-11-25` | se anunciado | não (usa `jobs`) | sim no chat | não |
+| Claude Code | `.mcp.json` / `claude mcp add` | modern `2026-07-28` (esperado) | MRTR `input_required` | sim (extensão) | sim | não (probe stdio legado+moderno, 2026-12-31) |
+| Codex | `~/.codex/config.toml` | legacy `2025-06-18` (observado) | `elicitation/create` se anunciado | não (usa `jobs`) | depende do host | **sim** 2026-12-31, 0.164.0-alpha.9 |
+| Cursor | `.cursor/mcp.json` | legacy (aparentemente) | se anunciado | não (usa `jobs`) | sim na UI de chat | não (probe stdio, 2026-12-31) |
+| VS Code | `.vscode/mcp.json` (`servers`) ou `.mcp.json` portable (`mcpServers`) | legacy `2025-11-25` | se anunciado | não (usa `jobs`) | sim no chat | não (probe stdio nos dois formatos, 2026-12-31) |
 | Claude Desktop | `claude_desktop_config.json` | legacy `2025-11-25` | se anunciado | não (usa `jobs`) | sim | não |
 
 "Elicitation se anunciado": o servidor só pede confirmação interativa
@@ -89,7 +91,9 @@ Headless, no projeto (`.mcp.json` na raiz) ou via CLI
 Ao vivo na GUI: troque `args` para `["--mcp-bridge"]` (e ligue o MCP na
 janela aberta antes). Esperado: negocia **modern**, então confirmação
 destrutiva vira MRTR, progresso de render chega como
-`notifications/progress` e dá para usar `tasks/*`. Não testado neste repo.
+`notifications/progress` e dá para usar `tasks/*`. Não exercitado de
+verdade (não instalado no aceite de 2026-12-31; probe stdio legado e
+moderno a partir desta config ok, 62 tools paginadas).
 
 ## Codex
 
@@ -99,13 +103,18 @@ destrutiva vira MRTR, progresso de render chega como
 [mcp_servers.mcplive]
 command = "kdenlive"
 args = ["--mcp"]
+startup_timeout_sec = 120
 
 [mcp_servers.mcplive.env]
 MCPLIVE_MCP_WRITE_ROOTS = "/home/usuario/Videos/projetos"
 ```
 
-Ao vivo: `args = ["--mcp-bridge"]`. Esperado: **legacy**; sem Tasks —
-acompanhar job longo via tool `jobs`. Não testado neste repo.
+Ao vivo: `args = ["--mcp-bridge"]`. **Legacy** (observado
+`2025-06-18` no aceite de 2026-12-31); sem Tasks — acompanhar job
+longo via tool `jobs`. O `startup_timeout_sec = 120` importa: o
+default do Codex é 30s de handshake e um cold start lento do Qt
+estoura isso (provado no aceite; o gerador `mcp_config.py --format
+codex` já emite o campo).
 
 ## Cursor
 
@@ -115,6 +124,7 @@ acompanhar job longo via tool `jobs`. Não testado neste repo.
 {
   "mcpServers": {
     "mcplive": {
+      "type": "stdio",
       "command": "kdenlive",
       "args": ["--mcp"],
       "env": { "MCPLIVE_MCP_WRITE_ROOTS": "/home/usuario/Videos/projetos" }
@@ -123,9 +133,12 @@ acompanhar job longo via tool `jobs`. Não testado neste repo.
 }
 ```
 
-Ao vivo: `args: ["--mcp-bridge"]`. Esperado: **legacy** (o PLAN.md registra
+A referência atual do Cursor declara `type: "stdio"` na entrada
+(`mcp_config.py --format cursor` emite assim). Ao vivo:
+`args: ["--mcp-bridge"]`. Esperado: **legacy** (o PLAN.md registra
 Cursor como aparentemente ainda legacy; se ele passar a falar modern, o
-servidor acompanha sem mudança de config). Não testado neste repo.
+servidor acompanha sem mudança de config). Não exercitado de verdade
+(não instalado no aceite de 2026-12-31; probe stdio equivalente ok).
 
 ## VS Code
 
@@ -145,10 +158,17 @@ e cada entrada declara `type`:
 }
 ```
 
-Ao vivo: `args: ["--mcp-bridge"]`. Esperado: **legacy**. O VS Code também
+Ao vivo: `args: ["--mcp-bridge"]`. Esperado: **legacy**. Atenção à
+mudança de formato: o harness Copilot atual do VS Code lê
+`.mcp.json` na raiz do workspace (ou `~/.copilot/mcp-config.json`)
+com a chave **`mcpServers`** + `type: "stdio"` — é o
+`mcp_config.py --format vscode-portable`; o `.vscode/mcp.json` acima
+(`servers`) é o formato editor-managed, marcado deprecated nas docs
+atuais mas ainda encaminhado às sessões Copilot. O VS Code também
 aceita servidor HTTP (`"type": "http"`, `url`) — daria para apontar para
-`--mcp-http`, mas stdio é mais simples e não expõe porta. Não testado
-neste repo.
+`--mcp-http`, mas stdio é mais simples e não expõe porta. Não
+exercitado de verdade (não instalado no aceite de 2026-12-31; probe
+stdio equivalente ok nos dois formatos).
 
 ## Claude Desktop
 

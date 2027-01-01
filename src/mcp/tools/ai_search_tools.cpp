@@ -5,6 +5,8 @@
 
 #include "ai_search_tools.h"
 
+#include "mcp/tools/ai_contract.h"
+
 #include "bin/projectclip.h"
 #include "bin/projectitemmodel.h"
 #include "core.h"
@@ -449,6 +451,7 @@ bool chooseBackend(const QJsonObject &args, Backend &chosen, QString &model, Too
         for (const Backend &backend : backends) {
             QJsonObject entry;
             entry.insert(QStringLiteral("id"), backend.id);
+            entry.insert(QStringLiteral("backend"), backend.id);
             entry.insert(QStringLiteral("available"), backend.available);
             entry.insert(QStringLiteral("detail"), backend.detail);
             report.append(entry);
@@ -1214,6 +1217,7 @@ ToolResult actionBackends()
     for (const Backend &backend : detectBackends()) {
         QJsonObject entry;
         entry.insert(QStringLiteral("id"), backend.id);
+        entry.insert(QStringLiteral("backend"), backend.id);
         entry.insert(QStringLiteral("available"), backend.available);
         entry.insert(QStringLiteral("detail"), backend.detail);
         entry.insert(QStringLiteral("default_model"), backend.defaultModel);
@@ -1224,6 +1228,7 @@ ToolResult actionBackends()
     }
     QJsonObject fallback;
     fallback.insert(QStringLiteral("id"), QStringLiteral("filename"));
+    fallback.insert(QStringLiteral("backend"), QStringLiteral("filename"));
     fallback.insert(QStringLiteral("available"), true);
     fallback.insert(QStringLiteral("semantic"), false);
     fallback.insert(QStringLiteral("detail"),
@@ -1233,6 +1238,7 @@ ToolResult actionBackends()
     QJsonObject out;
     out.insert(QStringLiteral("action"), QStringLiteral("backends"));
     out.insert(QStringLiteral("backends"), report);
+    out.insert(QStringLiteral("cloud_requires_opt_in"), true);
     out.insert(QStringLiteral("selected"), firstAvailable.isEmpty() ? QJsonValue::Null : QJsonValue(firstAvailable));
     out.insert(QStringLiteral("ffmpeg"), ffmpegProgram());
     out.insert(QStringLiteral("index_dir"), indexDir().absolutePath());
@@ -1245,6 +1251,25 @@ ToolResult actionBackends()
 
 ToolResult actionIndex(const QJsonObject &args)
 {
+    if (AiContract::wantsCloud(args)) {
+        return AiContract::allowCloud(args) ? AiContract::cloudUnavailable(QStringLiteral("ai_search"))
+                                            : AiContract::cloudRefusal(QStringLiteral("ai_search"));
+    }
+    if (AiContract::dryRun(args)) {
+        const QString wanted = args.value(QStringLiteral("backend")).toString().trimmed();
+        bool available = false;
+        QJsonArray report;
+        for (const Backend &backend : detectBackends()) {
+            QJsonObject entry;
+            entry.insert(QStringLiteral("id"), backend.id);
+            entry.insert(QStringLiteral("backend"), backend.id);
+            entry.insert(QStringLiteral("available"), backend.available);
+            entry.insert(QStringLiteral("detail"), backend.detail);
+            report.append(entry);
+            available = available || (backend.available && (wanted.isEmpty() || backend.id == wanted));
+        }
+        return AiContract::dryPlan(QStringLiteral("ai_search"), wanted, available, report, {}, QStringLiteral("index"));
+    }
     Backend backend;
     QString model;
     ToolResult error;
@@ -1376,6 +1401,10 @@ ToolResult actionCancel(const QJsonObject &args)
 
 ToolResult actionQuery(const QJsonObject &args)
 {
+    if (AiContract::wantsCloud(args)) {
+        return AiContract::allowCloud(args) ? AiContract::cloudUnavailable(QStringLiteral("ai_search"))
+                                            : AiContract::cloudRefusal(QStringLiteral("ai_search"));
+    }
     const QString text = args.value(QStringLiteral("text")).toString().trimmed();
     if (text.isEmpty()) {
         return codedError(QStringLiteral("invalid_argument"),
@@ -1438,6 +1467,11 @@ ToolResult actionQuery(const QJsonObject &args)
         if (!allowFallback) {
             QJsonObject extra;
             extra.insert(QStringLiteral("stale_entries"), stale);
+            if (!haveBackend) {
+                extra.insert(QStringLiteral("backends"),
+                             backendError.structured.value(QStringLiteral("backends")).toArray());
+                extra.insert(QStringLiteral("cloud_requires_opt_in"), true);
+            }
             return codedError(!haveBackend ? QStringLiteral("no_backend") : QStringLiteral("no_index"),
                               QString(reason + QLatin1String(" allow_fallback=false, so no filename fallback was used.")), extra);
         }
@@ -1628,6 +1662,10 @@ void registerAiSearchTools(ToolRegistry &registry)
     properties.insert(QStringLiteral("top_k"), rangedProp(QStringLiteral("query: max clips/frames returned (default 20)."), 1, 200));
     properties.insert(QStringLiteral("min_score"),
                       rangedProp(QStringLiteral("query: minimum cosine score for a frame hit (default 0)."), -1, 1));
+    properties.insert(QStringLiteral("allow_cloud"),
+                      prop(QStringLiteral("boolean"), QStringLiteral("Explicit opt-in for backend \"cloud\" (no cloud search backend is configured; without it cloud is refused).")));
+    properties.insert(QStringLiteral("dry_run"),
+                      prop(QStringLiteral("boolean"), QStringLiteral("index only: return the plan and index nothing (succeeds even with no backend installed).")));
     properties.insert(QStringLiteral("allow_fallback"),
                       prop(QStringLiteral("boolean"),
                            QStringLiteral("query: when no backend/index is available, fall back to declared filename/tag matching (default true).")));

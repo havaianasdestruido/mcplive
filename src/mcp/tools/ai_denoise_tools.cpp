@@ -5,6 +5,8 @@
 
 #include "ai_denoise_tools.h"
 
+#include "mcp/tools/ai_contract.h"
+
 #include "bin/clipcreator.hpp"
 #include "bin/projectclip.h"
 #include "bin/projectitemmodel.h"
@@ -1127,7 +1129,24 @@ ToolResult startJob(const QJsonObject &args)
     const bool addToBin = args.value(QStringLiteral("add_to_bin")).toBool(true);
     const bool dryRun = args.value(QStringLiteral("dry_run")).toBool(false);
 
+    if (AiContract::wantsCloud(args)) {
+        return AiContract::allowCloud(args) ? AiContract::cloudUnavailable(QStringLiteral("ai_denoise"))
+                                            : AiContract::cloudRefusal(QStringLiteral("ai_denoise"));
+    }
     const std::vector<Backend> backends = detectBackends();
+    if (dryRun) {
+        bool available = false;
+        for (const Backend &b : backends) {
+            available = available
+                        || (b.available && (wantedBackend.isEmpty() || wantedBackend == QLatin1String("auto") || b.id == wantedBackend));
+        }
+        QJsonObject extra;
+        extra.insert(QStringLiteral("strength"), strength);
+        extra.insert(QStringLiteral("source"), source.path);
+        return AiContract::dryPlan(QStringLiteral("ai_denoise"),
+                                   wantedBackend == QLatin1String("auto") ? QString() : wantedBackend, available,
+                                   backendsJson(backends), extra);
+    }
     Backend chosen;
     bool haveChosen = false;
     if (wantedBackend.isEmpty() || wantedBackend == QLatin1String("auto")) {
@@ -1396,6 +1415,7 @@ ToolResult aiDenoise(const QJsonObject &args)
         QJsonObject out;
         out.insert(QStringLiteral("action"), action);
         out.insert(QStringLiteral("backends"), backendsJson(backends));
+        out.insert(QStringLiteral("cloud_requires_opt_in"), true);
         QString autoBackend;
         for (const Backend &b : backends) {
             if (b.available) {
@@ -1498,7 +1518,7 @@ void registerAiDenoiseTools(ToolRegistry &registry)
                                QStringLiteral("auto (default): DeepFilterNet, else RNNoise, else the declared non-AI ffmpeg afftdn fallback. "
                                               "Forcing an unavailable backend errors with no_backend instead of substituting."));
     backend.insert(QStringLiteral("enum"), QJsonArray{QStringLiteral("auto"), QStringLiteral("deepfilternet"), QStringLiteral("rnnoise"),
-                                                      QStringLiteral("ffmpeg-afftdn")});
+                                                      QStringLiteral("ffmpeg-afftdn"), QStringLiteral("cloud")});
     properties.insert(QStringLiteral("backend"), backend);
     properties.insert(QStringLiteral("strength"),
                       unitProp(QStringLiteral("Suppression strength 0..1 (default 0.7). DeepFilterNet: attenuation limit 4..36 dB "
@@ -1522,6 +1542,8 @@ void registerAiDenoiseTools(ToolRegistry &registry)
                                           "false only writes the WAV file.")));
     properties.insert(QStringLiteral("dry_run"),
                       prop(QStringLiteral("boolean"), QStringLiteral("Validate and report the plan (backend, output_path) without starting a job.")));
+    properties.insert(QStringLiteral("allow_cloud"),
+                      prop(QStringLiteral("boolean"), QStringLiteral("Explicit opt-in for backend \"cloud\" (no cloud backend is configured for ai_denoise; without it cloud is refused).")));
     properties.insert(QStringLiteral("job_id"), prop(QStringLiteral("string"), QStringLiteral("job:<uuid> from ai_denoise start (status/result/cancel).")));
 
     QJsonObject schema;

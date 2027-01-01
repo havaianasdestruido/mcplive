@@ -5,6 +5,8 @@
 
 #include "ai_silence_tools.h"
 
+#include "mcp/tools/ai_contract.h"
+
 #include "bin/projectclip.h"
 #include "bin/projectitemmodel.h"
 #include "core.h"
@@ -1349,6 +1351,10 @@ QJsonObject jobStatusJson(const Job &job)
 
 ToolResult startJob(const QJsonObject &args)
 {
+    if (AiContract::wantsCloud(args)) {
+        return AiContract::allowCloud(args) ? AiContract::cloudUnavailable(QStringLiteral("ai_silence"))
+                                            : AiContract::cloudRefusal(QStringLiteral("ai_silence"));
+    }
     Params params;
     ToolResult error;
     if (!parseParams(args, params, error)) {
@@ -1359,6 +1365,15 @@ ToolResult startJob(const QJsonObject &args)
         return source.error;
     }
     const std::vector<Backend> backends = detectBackends(params.modelPath, false);
+    if (AiContract::dryRun(args)) {
+        bool available = false;
+        for (const Backend &b : backends) {
+            available = available || (b.available && (params.backend == QLatin1String("auto") || b.id == params.backend));
+        }
+        return AiContract::dryPlan(QStringLiteral("ai_silence"),
+                                   params.backend == QLatin1String("auto") ? QString() : params.backend, available,
+                                   backendsJson(backends));
+    }
     const Backend *chosen = nullptr;
     if (params.backend != QLatin1String("auto")) {
         for (const Backend &b : backends) {
@@ -1680,6 +1695,7 @@ ToolResult aiSilence(ToolRegistry &registry, const QJsonObject &args)
         QJsonObject out;
         out.insert(QStringLiteral("action"), action);
         out.insert(QStringLiteral("backends"), backendsJson(backends));
+        out.insert(QStringLiteral("cloud_requires_opt_in"), true);
         out.insert(QStringLiteral("auto_order"), QJsonArray{QStringLiteral("silero"), QStringLiteral("webrtc"), QStringLiteral("ffmpeg")});
         out.insert(QStringLiteral("note"),
                    QStringLiteral("ffmpeg is a declared silencedetect fallback (energy threshold), never VAD; auto uses it only when neither "
@@ -1770,7 +1786,7 @@ void registerAiSilenceTools(ToolRegistry &registry)
                                QStringLiteral("Force a backend; omit/auto = Silero VAD, then WebRTC VAD, then the declared ffmpeg silencedetect "
                                               "fallback (energy threshold, NOT VAD)."));
     backend.insert(QStringLiteral("enum"),
-                   QJsonArray{QStringLiteral("auto"), QStringLiteral("silero"), QStringLiteral("webrtc"), QStringLiteral("ffmpeg")});
+                   QJsonArray{QStringLiteral("auto"), QStringLiteral("silero"), QStringLiteral("webrtc"), QStringLiteral("ffmpeg"), QStringLiteral("cloud")});
     props.insert(QStringLiteral("backend"), backend);
     props.insert(QStringLiteral("threshold"),
                  rangedProp(QStringLiteral("number"),
@@ -1801,6 +1817,8 @@ void registerAiSilenceTools(ToolRegistry &registry)
                  prop(QStringLiteral("string"),
                       QStringLiteral("Silero .onnx model file (inside allowed roots) for the onnxruntime variant; or set MCPLIVE_SILERO_MODEL. "
                                      "Omit to use the silero_vad Python package.")));
+    props.insert(QStringLiteral("allow_cloud"),
+                 prop(QStringLiteral("boolean"), QStringLiteral("Explicit opt-in for backend \"cloud\" (no cloud silence backend is configured; without it cloud is refused).")));
     props.insert(QStringLiteral("job_id"), prop(QStringLiteral("string"), QStringLiteral("job:<uuid> from ai_silence start (status/result/apply/cancel).")));
     props.insert(QStringLiteral("ripple_all_tracks"),
                  prop(QStringLiteral("boolean"),

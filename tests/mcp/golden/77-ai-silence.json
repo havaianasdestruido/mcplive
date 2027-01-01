@@ -116,7 +116,7 @@
           "arguments": {
             "action": "start",
             "clip_id": "$capture:clip_id",
-            "threshold_db": 10
+            "threshold": 2
           }
         }
       },
@@ -126,7 +126,7 @@
           "content": [
             {
               "type": "text",
-              "text": "$contains:threshold_db"
+              "text": "$contains:threshold"
             }
           ]
         }
@@ -168,10 +168,10 @@
           "arguments": {
             "action": "start",
             "clip_id": "$capture:clip_id",
-            "threshold_db": -40,
             "min_silence_frames": 12,
             "backend": "$capture:backend_name",
-            "dry_run": true
+            "dry_run": true,
+            "noise_db": -40
           }
         }
       },
@@ -199,9 +199,9 @@
           "arguments": {
             "action": "start",
             "clip_id": "$capture:clip_id",
-            "threshold_db": -40,
             "min_silence_frames": 12,
-            "backend": "cloud"
+            "backend": "cloud",
+            "noise_db": -40
           }
         }
       },
@@ -231,8 +231,9 @@
           "arguments": {
             "action": "start",
             "clip_id": "$capture:clip_id",
-            "threshold_db": -40,
-            "min_silence_frames": 12
+            "min_silence_frames": 12,
+            "noise_db": -40,
+            "backend": "silero"
           }
         }
       },

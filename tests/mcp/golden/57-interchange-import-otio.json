@@ -32,7 +32,7 @@
           "name": "interchange",
           "arguments": {
             "action": "import_otio",
-            "path": "/workspace/mcplive-build/src/golden56.otio",
+            "path": "tests/dataset/golden56.otio",
             "dry_run": true
           }
         }

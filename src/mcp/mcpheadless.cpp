@@ -29,8 +29,11 @@
 #include <QSocketNotifier>
 #include <QUrl>
 
+#include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <memory>
+#include <thread>
 
 #ifndef Q_OS_WIN
 #include <csignal>
@@ -46,13 +49,31 @@ namespace {
 // bin model is destroyed, and ProjectClip's destructor dereferences the
 // already-deleted document unless closing is set. Mirror MainWindow's
 // destructor order instead.
-void cleanCoreHeadless()
+void cleanCoreHeadless(int exitCode = 0)
 {
+    // Bounded shutdown: slotCancelJobs() alone waits up to 5 s per task
+    // pool (and pool destructors wait indefinitely), so after a long
+    // session the server outlived the client's stdin-EOF grace period
+    // and had to be killed (golden: "server did not exit on stdin
+    // EOF"). The client is already gone and headless shutdown persists
+    // nothing, so cap the whole cleanup: if it has not finished in
+    // 1.5 s, exit the process instead of lingering as a zombie server
+    // holding the project. Stage logs show where it was stuck.
+    std::thread([exitCode]() {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+        std::fprintf(stderr, "[mcplive] warning: headless shutdown exceeded 1.5s, exiting\n");
+        std::fflush(stderr);
+        std::_Exit(exitCode);
+    }).detach();
+    qInfo() << "MCP: shutting down (prepare)";
     pCore->closing = true;
     pCore->prepareShutdown();
+    qInfo() << "MCP: shutting down (cancel jobs)";
     pCore->taskManager.slotCancelJobs(false, {});
+    qInfo() << "MCP: shutting down (finish)";
     pCore->finishShutdown();
     Core::clean();
+    qInfo() << "MCP: shutdown complete";
 }
 
 #ifndef Q_OS_WIN
@@ -151,7 +172,7 @@ int runHeadless(const HeadlessOptions &options)
         const QString openedPath = doc ? QFileInfo(doc->url().toLocalFile()).canonicalFilePath() : QString();
         if (doc == nullptr || openedPath != projectInfo.canonicalFilePath()) {
             qCritical() << "MCP: failed to open project file:" << projectInfo.absoluteFilePath();
-            cleanCoreHeadless();
+            cleanCoreHeadless(EXIT_FAILURE);
             qApp->processEvents();
             return EXIT_FAILURE;
         }
@@ -174,7 +195,7 @@ int runHeadless(const HeadlessOptions &options)
                          });
         if (!httpTransport->listen(options.httpPort, httpToken)) {
             qCritical() << "MCP: failed to listen for HTTP on loopback:" << httpTransport->listenError();
-            cleanCoreHeadless();
+            cleanCoreHeadless(EXIT_FAILURE);
             qApp->processEvents();
             return EXIT_FAILURE;
         }
@@ -216,6 +237,9 @@ int runHeadless(const HeadlessOptions &options)
                              const auto response = stdioServer->handleMessage(message);
                              if (response.has_value()) {
                                  stdioTransport->sendMessage(response.value());
+                                 // Agentic events are queued during the
+                                 // mutation and must follow its response.
+                                 Notifications::flushAgenticEvents();
                              }
                          });
         // stdio owns the lifecycle when present (Phase 0 behaviour): EOF
@@ -252,7 +276,7 @@ int runHeadless(const HeadlessOptions &options)
     if (httpTransport) {
         httpTransport->close();
     }
-    cleanCoreHeadless();
+    cleanCoreHeadless(result);
     qApp->processEvents();
     return result;
 }

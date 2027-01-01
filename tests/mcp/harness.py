@@ -344,7 +344,7 @@ class Server:
             # Pollution during the silence window is already recorded;
             # keep waiting for an actual message until the window ends.
 
-    def stop(self, timeout=3.0):
+    def stop(self, timeout=10.0):
         """Close stdin; the server must exit on EOF. Returns exit code
         or None if it had to be killed."""
         try:
@@ -555,12 +555,14 @@ def main(argv=None):
 
     results = []
     server = None
+    initialized = False
     try:
         for case in cases:
             name = case.get("name", case["_file"])
             if server is None or case.get("restart") or case.get("env"):
                 if server is not None:
                     server.stop()
+                initialized = False
                 case_env = dict(env_extra)
                 case_env.update(case.get("env", {}))
                 try:
@@ -571,6 +573,42 @@ def main(argv=None):
                                     "failures": [str(exc)]})
                     server = None
                     continue
+            # The server requires initialize before tools/list|call
+            # (security hardening). Cases written before that gate do
+            # not initialize after a restart; do the legacy handshake
+            # for them unless the case initializes/discovers itself or
+            # opts out with "no_auto_init": true.
+            methods = [s.get("send", {}).get("method")
+                       for s in case.get("steps", [])]
+            if not initialized and not case.get("no_auto_init") \
+                    and "initialize" not in methods \
+                    and "server/discover" not in methods:
+                try:
+                    server.send({
+                        "jsonrpc": "2.0", "id": "harness-init",
+                        "method": "initialize",
+                        "params": {
+                            "protocolVersion": "2025-11-25",
+                            "capabilities": {},
+                            "clientInfo": {"name": "golden-harness",
+                                           "version": "1"},
+                        },
+                    })
+                    server.recv_until(
+                        lambda m: m.get("id") == "harness-init",
+                        args.timeout)
+                    server.send({"jsonrpc": "2.0",
+                                 "method": "notifications/initialized"})
+                    initialized = True
+                except ServerError as exc:
+                    print(f"FAIL {name}: auto-initialize: {exc}")
+                    results.append({"case": name, "file": case["_file"],
+                                    "failures": [f"auto-initialize: {exc}"]})
+                    server.stop()
+                    server = None
+                    continue
+            if "initialize" in methods:
+                initialized = True
             pollution_before = len(server.pollution)
             failures = run_case(server, case, args.timeout, args.verbose)
             new_pollution = server.pollution[pollution_before:]

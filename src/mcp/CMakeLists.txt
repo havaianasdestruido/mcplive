@@ -83,6 +83,7 @@ list(APPEND kdenlive_SRCS
     mcp/tools/ai_generate_tools.cpp
     mcp/tools/ai_search_tools.cpp
     mcp/tools/artcraft_tools.cpp
+    mcp/tools/agentic_tools.cpp
 )
 
 set(kdenlive_SRCS ${kdenlive_SRCS} PARENT_SCOPE)

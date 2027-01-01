@@ -5,6 +5,8 @@
 
 #include "ai_interpolate_tools.h"
 
+#include "mcp/tools/ai_contract.h"
+
 #include "bin/clipcreator.hpp"
 #include "bin/projectclip.h"
 #include "bin/projectitemmodel.h"
@@ -1123,6 +1125,11 @@ ToolResult startJob(const QJsonObject &args, bool dryRun)
     const bool allowFallback = args.value(QStringLiteral("allow_fallback")).toBool(true);
     const bool addToBin = args.value(QStringLiteral("add_to_bin")).toBool(true);
     const bool overwrite = args.value(QStringLiteral("overwrite")).toBool(false);
+    if (AiContract::wantsCloud(args)) {
+        return AiContract::allowCloud(args) ? AiContract::cloudUnavailable(QStringLiteral("ai_interpolate"))
+                                            : AiContract::cloudRefusal(QStringLiteral("ai_interpolate"));
+    }
+
     if (!requestedModel.isEmpty() && !pathAllowed(requestedModel, false) && QFileInfo::exists(requestedModel)) {
         return codedError(QStringLiteral("path_not_allowed"),
                           QStringLiteral("Model path '%1' is outside the allowed roots for reading. Move it under an allowed root (MCPLIVE_MCP_ROOTS) and retry.")
@@ -1161,6 +1168,9 @@ ToolResult startJob(const QJsonObject &args, bool dryRun)
                               QStringLiteral("Unknown backend \"%1\". Valid: auto, rife-ncnn, dain-ncnn, ffmpeg-minterpolate.").arg(wantedBackend));
         }
         if (!chosen->available) {
+            if (dryRun) {
+                return AiContract::dryPlan(QStringLiteral("ai_interpolate"), chosen->id, false, backendsJson(backends));
+            }
             QJsonObject extra;
             extra.insert(QStringLiteral("backends"), backendsJson(backends));
             return codedError(QStringLiteral("no_backend"),
@@ -1184,6 +1194,9 @@ ToolResult startJob(const QJsonObject &args, bool dryRun)
             }
         }
         if (!chosen) {
+            if (dryRun) {
+                return AiContract::dryPlan(QStringLiteral("ai_interpolate"), QString(), false, backendsJson(backends));
+            }
             QJsonObject extra;
             extra.insert(QStringLiteral("backends"), backendsJson(backends));
             return codedError(QStringLiteral("no_backend"), noBackendMessage(allowFallback), extra);
@@ -1264,6 +1277,12 @@ ToolResult startJob(const QJsonObject &args, bool dryRun)
     }
     if (dryRun) {
         plan.insert(QStringLiteral("hint"), QStringLiteral("Dry run: nothing was started or written. Repeat without dry_run to start the job."));
+        QJsonObject planObj;
+        planObj.insert(QStringLiteral("tool"), QStringLiteral("ai_interpolate"));
+        planObj.insert(QStringLiteral("action"), QStringLiteral("start"));
+        planObj.insert(QStringLiteral("backend"), chosen->id);
+        planObj.insert(QStringLiteral("factor"), factor);
+        plan.insert(QStringLiteral("plan"), planObj);
         return ToolResult::ok(plan);
     }
 
@@ -1417,6 +1436,7 @@ ToolResult aiInterpolate(const QJsonObject &args)
         QJsonObject out;
         out.insert(QStringLiteral("action"), action);
         out.insert(QStringLiteral("backends"), backendsJson(backends));
+        out.insert(QStringLiteral("cloud_requires_opt_in"), true);
         QString autoChoice;
         for (const Backend &b : backends) {
             if (b.available) {
@@ -1515,7 +1535,7 @@ void registerAiInterpolateTools(ToolRegistry &registry)
                                QStringLiteral("Force a backend; omit/auto prefers rife-ncnn, then dain-ncnn, then the declared non-AI ffmpeg-minterpolate "
                                               "fallback."));
     backend.insert(QStringLiteral("enum"), QJsonArray{QStringLiteral("auto"), QStringLiteral("rife-ncnn"), QStringLiteral("dain-ncnn"),
-                                                      QStringLiteral("ffmpeg-minterpolate")});
+                                                      QStringLiteral("ffmpeg-minterpolate"), QStringLiteral("cloud")});
     properties.insert(QStringLiteral("backend"), backend);
     properties.insert(QStringLiteral("model"),
                       prop(QStringLiteral("string"),
@@ -1533,6 +1553,8 @@ void registerAiInterpolateTools(ToolRegistry &registry)
                       prop(QStringLiteral("boolean"),
                            QStringLiteral("Allow the declared non-AI ffmpeg minterpolate fallback when no RIFE/DAIN backend is installed (default true). "
                                           "false fails with no_backend instead of using classical interpolation.")));
+    properties.insert(QStringLiteral("allow_cloud"),
+                      prop(QStringLiteral("boolean"), QStringLiteral("Explicit opt-in for backend \"cloud\" (no cloud backend is configured for ai_interpolate; without it cloud is refused).")));
     properties.insert(QStringLiteral("job_id"), prop(QStringLiteral("string"), QStringLiteral("job:<uuid> from ai_interpolate start (status/result/cancel).")));
 
     ToolDef def;

@@ -7,6 +7,7 @@
 #include "kdenlivesettings.h"
 #include "core.h"
 
+#include <QCoreApplication>
 #include <QDir>
 #include <QFile>
 #include <QStandardPaths>
@@ -567,15 +568,47 @@ template <typename AssetType> QDomElement AbstractAssetsRepository<AssetType>::g
 
 template <typename AssetType> QStringList AbstractAssetsRepository<AssetType>::qtDataDir(const QString &assetLocation) const
 {
+    // The shipped XML still lives under share/kdenlive/<assetLocation>,
+    // but the application was renamed to mcplive, so the AppDataLocation
+    // lookup in assetDirs() (share/mcplive/...) no longer finds it and
+    // only bare MLT metadata remained: brightness lost its animated
+    // "level" parameter (empty keyframable list) and audiopan, whose id
+    // exists only in audiopan.xml (MLT tag "panner"), vanished from the
+    // catalog entirely -- appending it then crashed the server. Search
+    // every data root the install can plausibly be under, not just
+    // QT_DATA_DIRS (which the MCP wrapper/container does not set; it
+    // sets XDG_DATA_DIRS to the install prefix instead).
     QStringList dirs;
-    QString qtDataDirsEnv = qEnvironmentVariable("QT_DATA_DIRS");
+    const auto addDir = [&dirs](const QString &dir) {
+        const QString cleaned = QDir::cleanPath(dir);
+        if (!cleaned.isEmpty() && !dirs.contains(cleaned)) {
+            dirs.push_back(cleaned);
+        }
+    };
 #ifdef Q_OS_WIN
     auto separator = u';';
 #else
     auto separator = u':';
 #endif
-    for (const auto dir : qTokenize(qtDataDirsEnv, separator)) {
-        dirs.push_back(QDir::cleanPath(dir.toString() + "/kdenlive/" + assetLocation));
+    for (const char *envName : {"QT_DATA_DIRS", "XDG_DATA_DIRS"}) {
+        for (const auto dir : qTokenize(qEnvironmentVariable(envName), separator)) {
+            if (!dir.isEmpty()) {
+                addDir(dir.toString() + QStringLiteral("/kdenlive/") + assetLocation);
+            }
+        }
+    }
+    // GenericDataLocation is XDG_DATA_HOME + XDG_DATA_DIRS on Unix and
+    // the equivalent per-user/system data roots elsewhere.
+    for (const QString &root : QStandardPaths::standardLocations(QStandardPaths::GenericDataLocation)) {
+        addDir(root + QStringLiteral("/kdenlive/") + assetLocation);
+    }
+    // Relocatable install (AppImage, tarball, dev prefix): the binary
+    // sits in <prefix>/bin, the XML in <prefix>/share/kdenlive. Also
+    // cover a build tree where the binary is one level deeper.
+    const QString appDir = QCoreApplication::applicationDirPath();
+    if (!appDir.isEmpty()) {
+        addDir(appDir + QStringLiteral("/../share/kdenlive/") + assetLocation);
+        addDir(appDir + QStringLiteral("/../../share/kdenlive/") + assetLocation);
     }
     return dirs;
 }

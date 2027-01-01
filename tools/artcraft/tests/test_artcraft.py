@@ -81,3 +81,21 @@ def test_probe_survives_non_dict_stdout():
 def test_detect_explicit_missing_fails_closed(monkeypatch):
     monkeypatch.setenv("MCPLIVE_BIN", "/bin/true")
     assert detect.find_binary("/no/such/mcplive") is None
+
+def test_cursor_and_vscode_portable_declare_stdio():
+    # Cursor (.cursor/mcp.json) and VS Code Copilot (.mcp.json) entries
+    # declare type stdio under mcpServers; plain json (Claude) does not.
+    srv = mcp_config.servers("mcplive", None, ["/videos"], False)
+    for fmt in ("cursor", "vscode-portable"):
+        d = json.loads(mcp_config.render(fmt, srv))
+        assert d["mcpServers"]["MCPLive"]["type"] == "stdio", fmt
+        assert d["mcpServers"]["MCPLive"]["args"] == ["--mcp"]
+    assert "type" not in json.loads(mcp_config.render("json", srv))["mcpServers"]["MCPLive"]
+
+def test_codex_startup_timeout_for_qt_cold_start():
+    # Codex handshakes with a 30s default; a Qt cold start can exceed it.
+    import tomllib
+    srv = mcp_config.servers("mcplive", "craft-ai-mcp", [], False)
+    d = tomllib.loads(mcp_config.render("codex", srv))
+    assert d["mcp_servers"]["MCPLive"]["startup_timeout_sec"] == 120
+    assert "startup_timeout_sec" not in d["mcp_servers"]["ArtCraft"]

@@ -198,7 +198,7 @@
             "action": "start",
             "prompt": "a red cube on a table",
             "kind": "image",
-            "backend": "cloud"
+            "backend": "cloud-openai"
           }
         }
       },

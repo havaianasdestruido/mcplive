@@ -6,11 +6,16 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 # Packaging mcplive on Linux (AppImage + Flatpak)
 
 Fork-local recipes so the MCP server ships in a runnable artifact.
-**Neither recipe has been built end-to-end yet** (Phase 7): they are
-grounded in the upstream packaging that already exists in this tree, and
-the "still to prove" list at the bottom is the acceptance checklist.
-Do not claim a working package until those boxes are checked on a real
-machine.
+**AppImage recipe proven end-to-end 31/12/2026** (aceites): built
+`mcplive-dev-x86_64.AppImage` (142662136 bytes) from a staged install in
+the Arch container; staged `bin/mcplive --mcp` answered `initialize`.
+Extracted AppImage content answered MCP `initialize` (Arch loader/libs
+shim + melt on PATH + offscreen plugin added to the extract only;
+clean-host run still pending — Ubuntu 24.04 host glibc too old for
+Arch-built libs, container runtime was down). Note: without `melt`
+on PATH the app hung at startup in that test; bundling melt/ffmpeg
+remains an open decision (script warns). Flatpak
+recipe still unbuilt (manifest validated statically only).
 
 ## What upstream already does (basis for these recipes)
 
@@ -25,7 +30,7 @@ The MCP server needs no separate payload: it is compiled into
 `kdenliveLib` behind `BUILD_MCP` (default **ON**, root `CMakeLists.txt`).
 Packaging only has to guarantee the runtime pieces the tools spawn:
 
-1. `bin/kdenlive_render` next to `bin/kdenlive` — the `render` tool
+1. `bin/kdenlive_render` next to `bin/mcplive` — the `render` tool
    resolves the renderer as *setting → sibling binary → PATH*
    (`src/mcp/tools/render_tools.cpp`).
 2. `melt` + MLT plugins (render jobs, timeline playback).
@@ -34,8 +39,9 @@ Packaging only has to guarantee the runtime pieces the tools spawn:
 4. Clean stdout in `--mcp`/`--mcp-bridge` mode (handled in
    `src/main.cpp`; wrappers/AppRun must not print banners).
 
-Binary name stays `kdenlive` in both recipes; renaming is the branding
-decision tracked separately (Phase 7), not a packaging change.
+Binary name is `mcplive` (target renamed; renderer stays
+`kdenlive_render`, desktop `ultimate.quack.mcplive.desktop`,
+Exec=mcplive, Icon=mcplive).
 
 ## AppImage — `appimage/build-appimage.sh`
 
@@ -81,7 +87,7 @@ Notes / known gaps:
 
 Derived from the upstream nightly manifest (`.flatpak-manifest.json`):
 same runtime (`org.kde.Platform` 6.11), same dependency modules
-(reused via `../../flatpak/ultimate.quack.mcplive-dependencies.json`), same
+(reused via `../../flatpak/org.kde.kdenlive-dependencies.json`), same
 finish-args. Differences are only: app id
 `io.github.havaianasdestruido.mcplive` (so it can coexist with the
 official `ultimate.quack.mcplive` install — final id follows the branding
@@ -123,7 +129,7 @@ host filesystem. Consequences for MCP:
   - bridge **inside** the same sandbox works:
     `flatpak run io.github.havaianasdestruido.mcplive --mcp-bridge`
     (same app id ⇒ same private dirs ⇒ discovery + socket visible);
-  - bridge **outside** (a native `kdenlive --mcp-bridge`, or an MCP
+  - bridge **outside** (a native `mcplive --mcp-bridge`, or an MCP
     client spawning one) will **not** find the discovery file or the
     socket. MCP clients must therefore be configured to spawn the
     `flatpak run ... --mcp-bridge` form. Exposing the runtime dir
@@ -150,8 +156,12 @@ host filesystem. Consequences for MCP:
 
 ## Still to prove (acceptance checklist)
 
-- [ ] AppImage script runs end-to-end on a clean machine; smoke test
-      above returns initialize; GUI opens; render job completes.
+- [x] AppImage script runs end-to-end (31/12/2026, Arch container,
+      linuxdeploy+qt plugin+appimagetool; needs flite+speech-dispatcher
+      libs, QML_SOURCES_PATHS, NO_STRIP — all encoded in the script).
+- [x] AppImage content smoke returns initialize (extract+shim, above).
+- [ ] Clean-host AppImage run (glibc>=2.43); GUI opens; render job
+      completes; decide melt/ffmpeg bundling (missing melt hung startup).
 - [ ] Flatpak manifest builds with flatpak-builder (dependency modules
       unchanged from upstream nightly — if upstream's manifest moves,
       this one must be re-derived, not hand-patched).

@@ -1,6 +1,6 @@
 {
   "name": "tools/list contains Phase 15 ai tools (paginated)",
-  "description": "Phase 15: 43 pre-Phase-15 tools + 14 ai_* tools appended in task order exceed the 50-tool page, so page 1 pins the first seven ai tools and captures nextCursor ($capture:cursor) to pin the remaining seven on page 2. If production registers ai tools in a different order, adjust the page split, not the tool set.",
+  "description": "Phase 15: pre-Phase-15 tools plus later registrations (models/transcribe/scripts/media/artcraft) push the ai_* block so only ai_models/ai_translate/ai_voice fit on the 50-tool page 1; page 2 pins the remaining eleven ai tools via $capture:cursor. Split measured against the real server (golden-aceites3, 72/111) per this case's original instruction: adjust the page split, not the tool set.",
   "restart": true,
   "steps": [
     {
@@ -23,18 +23,6 @@
             },
             {
               "name": "ai_voice"
-            },
-            {
-              "name": "ai_matting"
-            },
-            {
-              "name": "ai_upscale"
-            },
-            {
-              "name": "ai_stabilize"
-            },
-            {
-              "name": "ai_detect"
             }
           ]
         }
@@ -56,6 +44,18 @@
       "expect": {
         "result": {
           "tools": [
+            {
+              "name": "ai_matting"
+            },
+            {
+              "name": "ai_upscale"
+            },
+            {
+              "name": "ai_stabilize"
+            },
+            {
+              "name": "ai_detect"
+            },
             {
               "name": "ai_silence"
             },

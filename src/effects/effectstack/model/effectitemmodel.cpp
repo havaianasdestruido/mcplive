@@ -39,10 +39,18 @@ EffectItemModel::EffectItemModel(const QList<QVariant> &effectData, std::unique_
 // static
 std::shared_ptr<EffectItemModel> EffectItemModel::construct(const QString &effectId, std::shared_ptr<AbstractTreeModel> stack, bool effectEnabled)
 {
-    Q_ASSERT(EffectsRepository::get()->exists(effectId));
+    // Unknown ids (missing plugin/XML) must fail soft: callers that
+    // append by id check for nullptr instead of crashing the process.
+    if (!EffectsRepository::get()->exists(effectId)) {
+        qWarning() << "Cannot construct unknown effect" << effectId;
+        return nullptr;
+    }
     QDomElement xml = EffectsRepository::get()->getXml(effectId);
 
     std::unique_ptr<Mlt::Properties> effect = EffectsRepository::get()->getEffect(effectId);
+    if (!effect) {
+        return nullptr;
+    }
     effect->set("kdenlive_id", effectId.toUtf8().constData());
 
     QList<QVariant> data;

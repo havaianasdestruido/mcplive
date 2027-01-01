@@ -9,7 +9,18 @@
 # fails the run (stale entry), so entries are removed ONLY after a
 # green re-run proves it -- never on code inspection alone.
 #
-# Phase 7 audit (2026-12-29): no entry removed yet. The Phase 1
+# Re-measured 2026-12-31 against build-push (integration 8fcc55b)
+# plus the subscribe-capability fix: 37 active scenarios, 12 pass
+# outright (input-required-result-missing-input-response and
+# -ignore-extra-params are WARNING only, but the runner still
+# counts a WARNING as a baselined failure, so their entries stay,
+# narrowed to the warning check), every
+# wire-schema-valid check passes, entries narrowed to per-check.
+# The three server-stateless subscription checks that failed
+# (advertised subscribe, subscriptions/listen -32601 over HTTP)
+# were a real capability/transport mismatch, fixed by advertising
+# resources.subscribe=false where the transport cannot push.
+# Phase 7 audit (2026-12-29) history: The Phase 1
 # justifications ("Phase 5 will fix prompts/image", "MRTR not in
 # v1", "progress Phase 2+") are stale: prompts (Phase 5), image
 # content (Phase 5), MRTR elicitation with HMAC requestState
@@ -25,34 +36,37 @@ server:
   # Fixture-gated: remaining checks call fixture tools by name.
   # Stateless wire itself (_meta validation, HTTP status mapping,
   # discover) is implemented and golden-tested.
-  - server-stateless
-  - tools-call-simple-text
-  - tools-call-error
-  - resources-read-text
+  - server-stateless:sep-2575-server-rejects-undeclared-capability
+  - server-stateless:sep-2575-missing-capability-http-400
+  - server-stateless:sep-2575-http-server-no-independent-requests-on-stream
+  - server-stateless:sep-2575-server-no-log-without-loglevel
+  - tools-call-simple-text:tools-call-simple-text
+  - tools-call-error:tools-call-error
+  - resources-read-text:resources-read-text
   # tools-call-image: CANDIDATE -- preview_frame/contact_sheet
   # return real MCP image blocks since Phase 5, but the scenario
   # calls a fixture tool, so it likely still fails by name.
-  - tools-call-image
+  - tools-call-image:tools-call-image
   # Genuinely not produced (by design): no audio content blocks
   # (waveform returns numeric peaks), no embedded-resource or
   # mixed-content tool results, no binary resources yet (frame
   # resource is a Phase 7 follow-up). Justified, not bugs.
-  - tools-call-audio
-  - tools-call-embedded-resource
-  - tools-call-mixed-content
-  - resources-read-binary
+  - tools-call-audio:tools-call-audio
+  - tools-call-embedded-resource:tools-call-embedded-resource
+  - tools-call-mixed-content:tools-call-mixed-content
+  - resources-read-binary:resources-read-binary
   # Prompts exist since Phase 5 (8 workflow prompts, list+get both
   # eras, golden 52). simple/with-args: CANDIDATE, fixture-gated
   # by prompt name. embedded-resource/with-image prompts are not
   # produced (our prompts are text) -- justified.
-  - prompts-get-simple
-  - prompts-get-with-args
-  - prompts-get-embedded-resource
-  - prompts-get-with-image
+  - prompts-get-simple:prompts-get-simple
+  - prompts-get-with-args:prompts-get-with-args
+  - prompts-get-embedded-resource:prompts-get-embedded-resource
+  - prompts-get-with-image:prompts-get-with-image
   # No resource templates yet (templates/list answers empty);
   # frame template resource is a Phase 7 follow-up -- remove
   # only after it lands AND a re-run passes.
-  - resources-templates-read
+  - resources-templates-read:resources-templates-read
   # MRTR: elicitation input_required is implemented (Phase 3:
   # resultType/inputRequests/requestState, HMAC-bound state,
   # tamper/expiry rejected) but only reachable via the
@@ -61,22 +75,27 @@ server:
   # re-run; sampling and list-roots are deliberately NOT
   # implemented (PLAN: no Sampling in v1; roots not needed by
   # an editor with allowed-roots) -- permanent justification.
-  - input-required-result-basic-elicitation
-  - input-required-result-basic-sampling
-  - input-required-result-basic-list-roots
-  - input-required-result-request-state
-  - input-required-result-multiple-input-requests
-  - input-required-result-multi-round
-  - input-required-result-missing-input-response
-  - input-required-result-non-tool-request
-  - input-required-result-result-type
-  - input-required-result-tampered-state
-  - input-required-result-capability-check
-  - input-required-result-ignore-extra-params
+  - input-required-result-basic-elicitation:sep-2322-elicitation-incomplete
+  - input-required-result-basic-sampling:sep-2322-sampling-incomplete
+  - input-required-result-basic-list-roots:sep-2322-list-roots-incomplete
+  - input-required-result-request-state:sep-2322-request-state-incomplete
+  - input-required-result-multiple-input-requests:sep-2322-multiple-inputs-incomplete
+  - input-required-result-multi-round:sep-2322-multi-round-r1
+  # WARNING-only (SHOULD-level): server answers a JSON-RPC error
+  # instead of re-requesting / ignoring extra keys, via fixture
+  # tool names. Kept because the runner treats WARNING as a
+  # failure for baseline matching (proven 2026-12-31: removing
+  # them makes the run red).
+  - input-required-result-missing-input-response:sep-2322-missing-response-rerequests
+  - input-required-result-ignore-extra-params:sep-2322-ignore-unexpected-params
+  - input-required-result-non-tool-request:sep-2322-non-tool-incomplete
+  - input-required-result-result-type:sep-2322-result-type-included
+  - input-required-result-tampered-state:sep-2322-reject-tampered-state
+  - input-required-result-capability-check:sep-2322-respect-client-capabilities
   # CANDIDATE: progress notifications implemented Phase 6
   # (_meta.progressToken bound to job/task progress), but the
   # scenario's fixture tool does not exist here.
-  - tools-call-with-progress
+  - tools-call-with-progress:tools-call-with-progress
   # SSE streams: GET is 405 by design (no server-initiated
   # stream in v1; subscriptions/listen covers notifications).
   # No baselined SSE scenario names in the 0.2.0 modern set.

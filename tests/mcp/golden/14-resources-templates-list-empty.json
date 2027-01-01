@@ -1,6 +1,6 @@
 {
-  "name": "resources/templates/list is empty",
-  "description": "Phase 1 registers no URI templates (PROTOCOL.md: vazio ok), but the method must exist and answer an empty resourceTemplates array, not -32601.",
+  "name": "resources/templates/list has frame template",
+  "description": "Phase 7 registers the kdenlive://frame/{sequence}/{frame} URI template; templates/list must return it, not -32601.",
   "steps": [
     {
       "note": "resources/templates/list",
@@ -13,7 +13,12 @@
       "expect": {
         "jsonrpc": "2.0",
         "result": {
-          "resourceTemplates": "$empty_array"
+          "resourceTemplates": [
+            {
+              "uriTemplate": "kdenlive://frame/{sequence}/{frame}",
+              "name": "frame"
+            }
+          ]
         }
       }
     }

@@ -115,7 +115,7 @@
           "name": "ai_translate",
           "arguments": {
             "action": "start",
-            "bin_id": "$capture:bin_id"
+            "text": "Ola mundo"
           }
         }
       },
@@ -132,7 +132,7 @@
       }
     },
     {
-      "note": "bin_id+path conflict teaches",
+      "note": "text+segments conflict teaches",
       "send": {
         "jsonrpc": "2.0",
         "id": 719,
@@ -141,8 +141,14 @@
           "name": "ai_translate",
           "arguments": {
             "action": "start",
-            "bin_id": "$capture:bin_id",
-            "path": "tests/dataset/red.mp4",
+            "text": "Ola",
+            "segments": [
+              {
+                "start_frame": 0,
+                "end_frame": 25,
+                "text": "Ola"
+              }
+            ],
             "target_language": "en"
           }
         }
@@ -194,11 +200,11 @@
           "name": "ai_translate",
           "arguments": {
             "action": "start",
-            "bin_id": "$capture:bin_id",
             "target_language": "en",
             "source_language": "pt",
             "backend": "$capture:backend_name",
-            "dry_run": true
+            "dry_run": true,
+            "text": "Ola mundo"
           }
         }
       },
@@ -225,10 +231,10 @@
           "name": "ai_translate",
           "arguments": {
             "action": "start",
-            "bin_id": "$capture:bin_id",
             "target_language": "en",
             "source_language": "pt",
-            "backend": "cloud"
+            "backend": "cloud",
+            "text": "Ola mundo"
           }
         }
       },
@@ -257,9 +263,9 @@
           "name": "ai_translate",
           "arguments": {
             "action": "start",
-            "bin_id": "$capture:bin_id",
             "target_language": "en",
-            "source_language": "pt"
+            "source_language": "pt",
+            "text": "Ola mundo"
           }
         }
       },

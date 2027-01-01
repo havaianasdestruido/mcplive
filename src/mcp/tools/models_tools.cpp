@@ -509,6 +509,29 @@ void failJob(const std::shared_ptr<JobState> &state, const QString &code, const 
     finishJob(state, false, message, result);
 }
 
+// download/install_deps promise a job (header contract): when setup
+// fails synchronously (missing scripts, deps not installed) the job
+// already exists and is terminal-failed, so report it as a job the
+// caller can poll instead of a bare synchronous error with no job_id.
+ToolResult jobFailedResult(const QString &action, const std::shared_ptr<JobState> &state, const QString &code,
+                           const QString &message)
+{
+    QJsonObject out;
+    out.insert(QStringLiteral("action"), action);
+    out.insert(QStringLiteral("job_id"), state->jobId);
+    out.insert(QStringLiteral("state"), QStringLiteral("error"));
+    out.insert(QStringLiteral("code"), code);
+    out.insert(QStringLiteral("hint"), message);
+    out.insert(QStringLiteral("retryable"), errorRetryable(code));
+    if (!state->entry.id.isEmpty()) {
+        out.insert(QStringLiteral("model_id"), state->entry.id);
+    }
+    if (!state->entry.feature.isEmpty()) {
+        out.insert(QStringLiteral("feature"), state->entry.feature);
+    }
+    return ToolResult::ok(out);
+}
+
 QString sha256OfFile(const QString &path)
 {
     QFile file(path);
@@ -1100,6 +1123,38 @@ QJsonObject cacheSummaryJson(const std::vector<CatalogEntry> &catalog)
             folders.insert(folder, json);
         }
     }
+    // Report the intended model folders even before anything is
+    // installed (empty HOME / fresh install): destPath is empty then,
+    // but the cache report still owes path + free space per feature.
+    {
+        SpeechToTextWhisper whisper;
+        SpeechToTextVosk vosk;
+        SamInterface sam;
+        const QList<QPair<QString, QString>> intended = {{QStringLiteral("whisper"), whisper.modelFolder(true, false)},
+                                                         {QStringLiteral("vosk"), vosk.modelFolder(true, false)},
+                                                         {QStringLiteral("sam2"), sam.modelFolder(true)}};
+        for (const auto &pair : intended) {
+            if (pair.second.isEmpty() || folders.contains(pair.second)) {
+                continue;
+            }
+            QJsonObject json;
+            json.insert(QStringLiteral("path"), pair.second);
+            json.insert(QStringLiteral("feature"), pair.first);
+            QString probe = pair.second;
+            while (!probe.isEmpty() && !QFileInfo::exists(probe)) {
+                const QString parent = QFileInfo(probe).absolutePath();
+                if (parent == probe) {
+                    break;
+                }
+                probe = parent;
+            }
+            const qint64 freeBytes = QStorageInfo(probe).bytesAvailable();
+            if (freeBytes >= 0) {
+                json.insert(QStringLiteral("free_bytes"), freeBytes);
+            }
+            folders.insert(pair.second, json);
+        }
+    }
     qint64 partialBytes = 0, quarantineBytes = 0, stalePartialBytes = 0;
     int partialCount = 0, quarantineCount = 0;
     for (const CacheFile &file : scanCacheFiles(catalog)) {
@@ -1247,6 +1302,13 @@ ToolResult modelsDownload(const QJsonObject &args)
     const QString modelId = args.value(QStringLiteral("model_id")).toString().trimmed();
     CatalogEntry entry;
     if (!findEntry(modelId, entry)) {
+        if (modelId.startsWith(QLatin1String("vosk:"))) {
+            // Vosk has no automatic catalog, installed or not: teach
+            // the Settings route instead of "unknown model_id".
+            return codedError(QStringLiteral("unsupported"),
+                              QStringLiteral("Vosk models have no automatic catalog. Download an archive from alphacephei.com/vosk/models and add it in "
+                                             "Settings > Plugins > Speech to text; models list then shows it as vosk:<name>."));
+        }
         return codedError(QStringLiteral("invalid_argument"),
                           QStringLiteral("Unknown model_id '%1'. Call models list for catalog ids (model_id is a catalog key, not a URL or path).").arg(modelId));
     }
@@ -1294,7 +1356,7 @@ ToolResult modelsDownload(const QJsonObject &args)
         const QString error = depsStages(entry.feature, state->stages, 0.05, errorCode);
         if (!error.isEmpty()) {
             failJob(state, errorCode, error);
-            return codedError(errorCode, error);
+            return jobFailedResult(QStringLiteral("download"), state, errorCode, error);
         }
     }
     if (entry.feature == QLatin1String("seamless")) {
@@ -1306,7 +1368,7 @@ ToolResult modelsDownload(const QJsonObject &args)
         if (python.isEmpty() || script.isEmpty()) {
             const QString error = QStringLiteral("Seamless deps are not installed. Call models download with include_deps:true (default) or models install_deps {feature:\"seamless\"} first.");
             failJob(state, QStringLiteral("deps-missing"), error);
-            return codedError(QStringLiteral("deps_missing"), error);
+            return jobFailedResult(QStringLiteral("download"), state, QStringLiteral("deps_missing"), error);
         }
         state->stages.push_back({QStringLiteral("downloading"), python, {script, QStringLiteral("task=download")}, 0.5});
     } else {
@@ -1318,7 +1380,7 @@ ToolResult modelsDownload(const QJsonObject &args)
             if (python.isEmpty() && !includeDeps) {
                 const QString error = QStringLiteral("Whisper catalog URL unknown and deps not installed. Retry with include_deps:true so the catalog can be resolved, or open Settings > Plugins once.");
                 failJob(state, QStringLiteral("deps-missing"), error);
-                return codedError(QStringLiteral("deps_missing"), error);
+                return jobFailedResult(QStringLiteral("download"), state, QStringLiteral("deps_missing"), error);
             }
             const QString stagePython = python.isEmpty() ? venvPythonPath(entry.feature) : python;
             state->stages.push_back({QStringLiteral("resolve-catalog"), stagePython, {script, QStringLiteral("task=list")}, 0.45});
@@ -1337,6 +1399,11 @@ ToolResult modelsDownload(const QJsonObject &args)
 ToolResult modelsInstallDeps(const QJsonObject &args)
 {
     const QString feature = normalizeFeature(args.value(QStringLiteral("feature")).toString());
+    if (feature != QLatin1String("whisper") && feature != QLatin1String("vosk") && feature != QLatin1String("seamless")
+        && feature != QLatin1String("sam2")) {
+        return codedError(QStringLiteral("invalid_argument"),
+                          QStringLiteral("Unknown feature '%1'. Valid features: whisper, vosk, seamless, sam2.").arg(feature));
+    }
     const QString existing = activeJobs().value(QStringLiteral("deps:") + feature);
     if (!existing.isEmpty()) {
         QJsonObject out;
@@ -1352,7 +1419,7 @@ ToolResult modelsInstallDeps(const QJsonObject &args)
     const QString error = depsStages(feature, state->stages, 0.05, errorCode);
     if (!error.isEmpty()) {
         failJob(state, errorCode, error);
-        return codedError(errorCode, error);
+        return jobFailedResult(QStringLiteral("install_deps"), state, errorCode, error);
     }
     runNextStage(state);
     QJsonObject out;
@@ -1373,7 +1440,8 @@ ToolResult modelsCancel(const QJsonObject &args)
     QJsonObject out;
     out.insert(QStringLiteral("action"), QStringLiteral("cancel"));
     out.insert(QStringLiteral("job_id"), jobId);
-    out.insert(QStringLiteral("hint"), QStringLiteral("Cancelled; partial .part data is kept and retrying the download resumes."));
+    out.insert(QStringLiteral("hint"),
+               QStringLiteral("Cancelled job %1; partial .part data is kept and retrying the download resumes.").arg(jobId));
     return ToolResult::ok(out);
 }
 

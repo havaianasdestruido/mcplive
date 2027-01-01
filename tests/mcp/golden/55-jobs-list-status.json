@@ -134,7 +134,12 @@
       },
       "expect": {
         "result": {
-          "isError": true
+          "isError": false,
+          "structuredContent": {
+            "job": {
+              "state": "$nonempty_string"
+            }
+          }
         }
       }
     }

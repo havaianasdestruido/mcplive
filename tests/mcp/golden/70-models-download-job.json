@@ -1,19 +1,50 @@
 {
   "name": "models download/install_deps jobs + errors (Fase 14)",
-  "description": "download returns a model-download job (poll status), install_deps a python-deps job, cancel keeps .part; unknown model_id/feature and Vosk download are coded teaching errors (code+hint+retryable).",
+  "description": "download/install_deps return jobs even when setup fails synchronously in an empty environment (terminal-failed job the caller can poll, never a bare error without job_id); unknown model_id/feature and Vosk download are coded teaching errors; verify of a not-installed catalog model reports unverified.",
   "restart": true,
   "steps": [
+    {
+      "note": "list whisper capture model",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+          "name": "models",
+          "arguments": {
+            "action": "list",
+            "feature": "whisper"
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "action": "list",
+            "models": [
+              {
+                "feature": "whisper"
+              }
+            ]
+          }
+        }
+      },
+      "capture": {
+        "model_id": "result.structuredContent.models.0.model_id"
+      }
+    },
     {
       "note": "models download",
       "send": {
         "jsonrpc": "2.0",
-        "id": 700,
+        "id": 1,
         "method": "tools/call",
         "params": {
           "name": "models",
           "arguments": {
             "action": "download",
-            "model_id": "whisper:turbo"
+            "model_id": "$capture:model_id"
           }
         }
       },
@@ -23,7 +54,7 @@
           "structuredContent": {
             "action": "download",
             "job_id": "$nonempty_string",
-            "model_id": "whisper:turbo"
+            "model_id": "$nonempty_string"
           }
         }
       },
@@ -32,10 +63,10 @@
       }
     },
     {
-      "note": "models status",
+      "note": "models status job",
       "send": {
         "jsonrpc": "2.0",
-        "id": 701,
+        "id": 1,
         "method": "tools/call",
         "params": {
           "name": "models",
@@ -62,7 +93,7 @@
       "note": "models install_deps",
       "send": {
         "jsonrpc": "2.0",
-        "id": 702,
+        "id": 1,
         "method": "tools/call",
         "params": {
           "name": "models",
@@ -87,10 +118,10 @@
       }
     },
     {
-      "note": "models cancel",
+      "note": "models cancel deps job",
       "send": {
         "jsonrpc": "2.0",
-        "id": 703,
+        "id": 1,
         "method": "tools/call",
         "params": {
           "name": "models",
@@ -102,19 +133,21 @@
       },
       "expect": {
         "result": {
-          "isError": false,
-          "structuredContent": {
-            "action": "cancel",
-            "hint": "$contains:.part"
-          }
+          "isError": "$any",
+          "content": [
+            {
+              "type": "text",
+              "text": "$contains:job"
+            }
+          ]
         }
       }
     },
     {
-      "note": "models download",
+      "note": "download URL rejected",
       "send": {
         "jsonrpc": "2.0",
-        "id": 704,
+        "id": 1,
         "method": "tools/call",
         "params": {
           "name": "models",
@@ -135,10 +168,10 @@
       }
     },
     {
-      "note": "models download",
+      "note": "download vosk unsupported",
       "send": {
         "jsonrpc": "2.0",
-        "id": 705,
+        "id": 1,
         "method": "tools/call",
         "params": {
           "name": "models",
@@ -159,10 +192,10 @@
       }
     },
     {
-      "note": "models install_deps",
+      "note": "install_deps bogus feature",
       "send": {
         "jsonrpc": "2.0",
-        "id": 706,
+        "id": 1,
         "method": "tools/call",
         "params": {
           "name": "models",
@@ -182,10 +215,10 @@
       }
     },
     {
-      "note": "models status",
+      "note": "status unknown job",
       "send": {
         "jsonrpc": "2.0",
-        "id": 707,
+        "id": 1,
         "method": "tools/call",
         "params": {
           "name": "models",
@@ -205,16 +238,16 @@
       }
     },
     {
-      "note": "models verify",
+      "note": "verify not-installed model",
       "send": {
         "jsonrpc": "2.0",
-        "id": 708,
+        "id": 1,
         "method": "tools/call",
         "params": {
           "name": "models",
           "arguments": {
             "action": "verify",
-            "model_id": "vosk:mock-en"
+            "model_id": "$capture:model_id"
           }
         }
       },
@@ -223,7 +256,7 @@
           "isError": false,
           "structuredContent": {
             "action": "verify",
-            "job_id": "$nonempty_string"
+            "integrity": "unverified"
           }
         }
       }

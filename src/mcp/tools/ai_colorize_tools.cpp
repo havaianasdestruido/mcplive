@@ -5,6 +5,8 @@
 
 #include "ai_colorize_tools.h"
 
+#include "mcp/tools/ai_contract.h"
+
 #include "bin/clipcreator.hpp"
 #include "bin/projectclip.h"
 #include "bin/projectitemmodel.h"
@@ -1124,8 +1126,18 @@ ToolResult startJob(const QJsonObject &args)
     }
     const QString wantedBackend = args.value(QStringLiteral("backend")).toString().trimmed();
     QString model = args.value(QStringLiteral("model")).toString().trimmed();
-
+    if (AiContract::wantsCloud(args)) {
+        return AiContract::allowCloud(args) ? AiContract::cloudUnavailable(QStringLiteral("ai_colorize"))
+                                            : AiContract::cloudRefusal(QStringLiteral("ai_colorize"));
+    }
     const std::vector<Backend> backends = detectBackends();
+    if (AiContract::dryRun(args)) {
+        bool available = false;
+        for (const Backend &b : backends) {
+            available = available || (b.available && (wantedBackend.isEmpty() || b.id == wantedBackend));
+        }
+        return AiContract::dryPlan(QStringLiteral("ai_colorize"), wantedBackend, available, backendsJson(backends));
+    }
     const Backend *chosen = nullptr;
     if (!wantedBackend.isEmpty()) {
         for (const Backend &b : backends) {
@@ -1386,6 +1398,7 @@ ToolResult aiColorize(const QJsonObject &args)
         QJsonObject out;
         out.insert(QStringLiteral("action"), action);
         out.insert(QStringLiteral("backends"), backendsJson(detectBackends()));
+        out.insert(QStringLiteral("cloud_requires_opt_in"), true);
         out.insert(QStringLiteral("ffmpeg"), ffmpegProgram().isEmpty() ? QJsonValue() : QJsonValue(ffmpegProgram()));
         out.insert(QStringLiteral("ffprobe"), ffprobeProgram().isEmpty() ? QJsonValue() : QJsonValue(ffprobeProgram()));
         out.insert(QStringLiteral("note"),
@@ -1504,7 +1517,7 @@ void registerAiColorizeTools(ToolRegistry &registry)
     properties.insert(QStringLiteral("path"),
                       prop(QStringLiteral("string"), QStringLiteral("Video file to colorize (inside allowed roots). Mutually exclusive with bin_id.")));
     QJsonObject backend = prop(QStringLiteral("string"), QStringLiteral("Force a backend; omit to autodetect (ddcolor first, then deoldify)."));
-    backend.insert(QStringLiteral("enum"), QJsonArray{QStringLiteral("ddcolor"), QStringLiteral("deoldify")});
+    backend.insert(QStringLiteral("enum"), QJsonArray{QStringLiteral("ddcolor"), QStringLiteral("deoldify"), QStringLiteral("cloud")});
     properties.insert(QStringLiteral("backend"), backend);
     properties.insert(QStringLiteral("model"),
                       prop(QStringLiteral("string"),
@@ -1540,6 +1553,10 @@ void registerAiColorizeTools(ToolRegistry &registry)
                            QStringLiteral("Import the result as a new bin clip in one undoable step. Default true; false only writes the file.")));
     properties.insert(QStringLiteral("folder_id"),
                       prop(QStringLiteral("string"), QStringLiteral("Bin folder for the new clip (folder:<id> from bin_list). Default: bin root.")));
+    properties.insert(QStringLiteral("allow_cloud"),
+                      prop(QStringLiteral("boolean"), QStringLiteral("Explicit opt-in for backend \"cloud\" (no cloud colorize backend is configured; without it cloud is refused).")));
+    properties.insert(QStringLiteral("dry_run"),
+                      prop(QStringLiteral("boolean"), QStringLiteral("Start only: return the plan and run nothing (succeeds even with no backend installed).")));
     properties.insert(QStringLiteral("job_id"), prop(QStringLiteral("string"), QStringLiteral("job:<uuid> from ai_colorize start (status/result/cancel).")));
 
     QJsonObject schema;

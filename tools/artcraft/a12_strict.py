@@ -6,7 +6,7 @@ tools; it validates their outputs strictly and fails closed:
 
 - manifest: exact key allowlist, exact types (bool is not an int here),
   slug/bundle/repo/site/platform/file-type/cli shapes;
-- MCP config: generation + strict re-parse of json/vscode/codex(TOML),
+- MCP config: generation + strict re-parse of json/cursor/vscode/vscode-portable/codex(TOML),
   merge that preserves foreign servers and rejects malformed input;
 - detection: explicit binary must exist and be executable (no silent
   fallback), PATH search, desktop-entry Exec parsing;
@@ -167,12 +167,20 @@ def build_servers(mcplive="mcplive", gateway="craft-ai-mcp", roots=(), bridge=Fa
     return srv
 
 
+JSON_FORMATS = {  # fmt -> (top-level key, entry declares type stdio)
+    "json": ("mcpServers", False),
+    "cursor": ("mcpServers", True),
+    "vscode": ("servers", True),
+    "vscode-portable": ("mcpServers", True),
+}
+
+
 def render_config(fmt, srv):
-    if fmt == "json":
-        return json.dumps({"mcpServers": srv}, indent=2) + "\n"
-    if fmt == "vscode":
-        return json.dumps({"servers": {k: {"type": "stdio", **v}
-                                        for k, v in srv.items()}}, indent=2) + "\n"
+    if fmt in JSON_FORMATS:
+        key, typed = JSON_FORMATS[fmt]
+        entries = {k: ({"type": "stdio", **v} if typed else v)
+                   for k, v in srv.items()}
+        return json.dumps({key: entries}, indent=2) + "\n"
     if fmt == "codex":
         out = []
         for name in sorted(srv):
@@ -180,6 +188,8 @@ def render_config(fmt, srv):
             out.append(f"[mcp_servers.{name}]")
             out.append(f"command = {json.dumps(v['command'])}")
             out.append(f"args = {json.dumps(v['args'])}")
+            if name == "MCPLive":
+                out.append("startup_timeout_sec = 120")
             if "env" in v:
                 out.append(f"[mcp_servers.{name}.env]")
                 for k in sorted(v["env"]):
@@ -191,12 +201,12 @@ def render_config(fmt, srv):
 
 def parse_config(fmt, text):
     """Strictly parse a rendered config back to {name: server}; raises."""
-    if fmt in ("json", "vscode"):
+    if fmt in JSON_FORMATS:
         try:
             data = json.loads(text)
         except ValueError as e:
             raise StrictError(f"invalid JSON: {e}") from e
-        key = "servers" if fmt == "vscode" else "mcpServers"
+        key, typed = JSON_FORMATS[fmt]
         if not isinstance(data, dict) or not isinstance(data.get(key), dict):
             raise StrictError(f"top level must be an object with object {key!r}")
         srv = {}
@@ -204,7 +214,7 @@ def parse_config(fmt, text):
             if not isinstance(v, dict):
                 raise StrictError(f"server {name!r} must be an object")
             v = dict(v)
-            if fmt == "vscode":
+            if typed:
                 if v.pop("type", None) != "stdio":
                     raise StrictError(f"server {name!r} must declare type stdio")
             srv[name] = v
@@ -232,8 +242,13 @@ def validate_servers(srv, bridge=False, require_gateway=True):
     _check_command(mc.get("command"), "MCPLive")
     if mc.get("args") != ["--mcp-bridge" if bridge else "--mcp"]:
         raise StrictError("MCPLive args must match headless/bridge mode exactly")
-    if set(mc) - {"command", "args", "env"}:
+    if set(mc) - {"command", "args", "env", "startup_timeout_sec"}:
         raise StrictError("MCPLive has unknown keys")
+    if "startup_timeout_sec" in mc and not (
+            isinstance(mc["startup_timeout_sec"], int)
+            and not isinstance(mc["startup_timeout_sec"], bool)
+            and mc["startup_timeout_sec"] > 0):
+        raise StrictError("startup_timeout_sec must be a positive integer")
     env = mc.get("env", {})
     if not isinstance(env, dict) or set(env) - {"MCPLIVE_MCP_ROOTS"}:
         raise StrictError("MCPLive env may only carry MCPLIVE_MCP_ROOTS")
@@ -255,7 +270,9 @@ def merge_config_text(fmt, existing_text, srv):
     """
     if fmt == "codex":
         raise StrictError("codex merge is append-only by hand; refusing to rewrite TOML")
-    key = "servers" if fmt == "vscode" else "mcpServers"
+    if fmt not in JSON_FORMATS:
+        raise StrictError(f"unknown format {fmt!r}")
+    key, typed = JSON_FORMATS[fmt]
     if existing_text is None or not existing_text.strip():
         data = {}
     else:
@@ -270,7 +287,7 @@ def merge_config_text(fmt, existing_text, srv):
     merged = dict(data)
     servers = dict(merged.get(key, {}))
     for name, v in srv.items():
-        servers[name] = {"type": "stdio", **v} if fmt == "vscode" else v
+        servers[name] = {"type": "stdio", **v} if typed else v
     merged[key] = servers
     return json.dumps(merged, indent=2) + "\n"
 
@@ -513,7 +530,7 @@ def run_acceptance(manifest):
 
         def configs():
             srv = build_servers(mcplive, gateway, roots=[d])
-            for fmt in ("json", "vscode", "codex"):
+            for fmt in ("json", "cursor", "vscode", "vscode-portable", "codex"):
                 validate_servers(parse_config(fmt, render_config(fmt, srv)))
             existing = json.dumps({"mcpServers": {"Other": {"command": "x"}},
                                    "unrelated": 1})
@@ -522,8 +539,8 @@ def run_acceptance(manifest):
             assert merged["unrelated"] == 1
             assert merge_config_text("json", json.dumps(merged), srv) == \
                 json.dumps(merged, indent=2) + "\n", "merge not idempotent"
-            return "json+vscode+codex parse, merge preserves + idempotent"
-        step("config generated valid (3 formats) + merge", configs)
+            return "json+cursor+vscode+vscode-portable+codex parse, merge preserves + idempotent"
+        step("config generated valid (5 formats) + merge", configs)
 
         def probes():
             a = probe_argv([mcplive, "--mcp"])

@@ -685,9 +685,20 @@ ToolResult mutation(const QJsonObject &args, const QString &action, bool dryRun)
                 // (plus a regex compile+scan for .ass) just to estimate a
                 // cue count doubled the file in memory for a dry run.
                 const QByteArray content = file.readAll();
-                cues = static_cast<int>(content.count("-->"));
-                if (cues == 0) {
-                    cues = static_cast<int>(content.count("\nDialogue:")) + (content.startsWith("Dialogue:") ? 1 : 0);
+                if (lower.endsWith(QLatin1String(".sbv"))) {
+                    // SBV timing lines are "0:02:30.000,0:04:46.000"
+                    // (no "-->", no "Dialogue:"), so the generic count
+                    // below estimated 0 cues for every SBV file.
+                    static const QRegularExpression sbvTiming(
+                        QStringLiteral(R"(^\d+:\d{2}:\d{2}[.,]\d+\s*,\s*\d+:\d{2}:\d{2}[.,]\d+\s*$)"),
+                        QRegularExpression::MultilineOption);
+                    const QString text = QString::fromLatin1(content);
+                    cues = static_cast<int>(text.count(sbvTiming));
+                } else {
+                    cues = static_cast<int>(content.count("-->"));
+                    if (cues == 0) {
+                        cues = static_cast<int>(content.count("\nDialogue:")) + (content.startsWith("Dialogue:") ? 1 : 0);
+                    }
                 }
             }
             out.insert(QStringLiteral("would_import"), QJsonObject{{QStringLiteral("path"), path},

@@ -27,6 +27,8 @@
 
 #include <atomic>
 #include <cstdio>
+#include <filesystem>
+#include <system_error>
 
 namespace
 {
@@ -282,6 +284,9 @@ bool isReadTool(const QString &tool, const QString &action, const QJsonObject &a
     // ArtCraft proxy (A11): listing apps/tools only spawns the app's MCP
     // server to enumerate it; action=call forwards an arbitrary external
     // tool and is classified destructive below, never read.
+    if (tool == QLatin1String("agentic")) {
+        return action == QLatin1String("status") || action == QLatin1String("events");
+    }
     if (tool == QLatin1String("artcraft")) {
         return action == QLatin1String("apps") || action == QLatin1String("tools");
     }
@@ -998,9 +1003,18 @@ bool commitTempFile(const QString &tempPath, const QString &destPath, bool overw
         return false;
     }
     if (!overwrite) {
-        // Exclusive: link(2) fails with EEXIST if anything (file or
-        // dangling symlink) appeared at dest since the exists() check.
-        if (!QFile::link(tempPath, destPath)) {
+        // Exclusive: a hard link fails with EEXIST if anything (file
+        // or dangling symlink) appeared at dest since the exists()
+        // check. QFile::link() is NOT link(2): it creates a symbolic
+        // link, so the committed "file" was a symlink to the temp
+        // sibling -- which the next line then deleted, leaving a
+        // dangling symlink as the export result (golden 86: the
+        // overwrite step then refused the symlink instead of issuing
+        // a confirm_token, and QFileInfo::exists() on it is false).
+        std::error_code linkError;
+        std::filesystem::create_hard_link(std::filesystem::path(QFile::encodeName(tempPath).toStdString()),
+                                          std::filesystem::path(QFile::encodeName(destPath).toStdString()), linkError);
+        if (linkError) {
             QFile::remove(tempPath);
             error = QStringLiteral("'%1' already exists; refusing to overwrite it (overwrite=false).").arg(destPath);
             return false;
@@ -1037,7 +1051,11 @@ void clearConsumedConfirmTokenForCurrentCall()
 
 bool consumeBoundConfirmToken(const QString &token, const QString &tool, const QJsonObject &args, QString &reason)
 {
-    if (!token.isEmpty() && token == g_centrallyConsumedToken && tool == g_centrallyConsumedTool) {
+    // Tool-name aliases (registry "subtitles" vs runMutation
+    // "subtitles_export") must not reject a token already validated
+    // and consumed earlier in this same dispatch; the token value
+    // itself is the proof, cleared per call by the server.
+    if (!token.isEmpty() && token == g_centrallyConsumedToken) {
         g_centrallyConsumedToken.clear();
         g_centrallyConsumedTool.clear();
         return true; // already validated + consumed by checkPermission
@@ -1174,8 +1192,9 @@ bool checkPermission(const QString &tool, const QJsonObject &args, ToolResult &e
     // the user's confirmation.
     if (!args.value(QStringLiteral("dry_run")).toBool(false)) {
         const QString presentedToken = args.value(QStringLiteral("confirm_token")).toString();
-        if (!presentedToken.isEmpty() && presentedToken == g_centrallyConsumedToken
-            && tool == g_centrallyConsumedTool) {
+        if (!presentedToken.isEmpty() && presentedToken == g_centrallyConsumedToken) {
+            // Already validated+consumed this dispatch (possibly under
+            // a tool-name alias, e.g. subtitles vs subtitles_export).
             return true; // same dispatch, second gate: already consumed
         }
         if (!presentedToken.isEmpty()) {

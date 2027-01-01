@@ -438,6 +438,27 @@ KdenliveDoc::~KdenliveDoc()
     }
     m_commandStack->clear();
     m_timelines.clear();
+    // Headless docs own their QUndoGroup (ProjectManager parents it to
+    // the doc so it does not leak per project), and the DocUndoStack
+    // is both a QObject child of that group and held by shared_ptr
+    // (here, plus transient copies such as Mcp::runMutation's macro
+    // stack, which is alive while a project close executes). If the
+    // group survived until QObject::deleteChildren() at the end of
+    // this destructor, it would free the stack under those
+    // shared_ptrs: double free, then UAF on stack->endMacro()
+    // (golden 26/34, exit 139). Detach the stack from the doc-owned
+    // group and delete the group now, leaving the shared_ptrs as sole
+    // owners; the stack is freed when the last copy goes away. In GUI
+    // mode the group belongs to MainWindow (not parented to the doc)
+    // and already outlives it, so it is left alone.
+    if (m_commandStack) {
+        if (auto *group = qobject_cast<QUndoGroup *>(m_commandStack->parent()); group && group->parent() == this) {
+            group->removeStack(m_commandStack.get());
+            m_commandStack->setParent(nullptr);
+            group->setParent(nullptr);
+            delete group;
+        }
+    }
     if (m_autosave) {
         if (!m_autosave->fileName().isEmpty()) {
             m_autosave->remove();

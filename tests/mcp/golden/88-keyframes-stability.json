@@ -116,7 +116,7 @@
         "result": {
           "isError": false,
           "structuredContent": {
-            "keyframes_total": 0,
+            "keyframes_total": 1,
             "keyframable_parameters": [
               "level"
             ]
@@ -381,7 +381,7 @@
             "frame": 0,
             "value": 0.5,
             "interpolation": "bounce_out",
-            "existed": false
+            "existed": true
           }
         }
       }

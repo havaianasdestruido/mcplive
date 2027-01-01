@@ -22,8 +22,8 @@ blueprint pointed at this repo, with MCP left enabled.
 
 ## What changes for the fork
 
-- **Binary name**: still `kdenlive.exe` (branding decision pending, see
-  `dev-docs/mcp/branding.md`). MCP is compiled in by default
+- **Binary name**: `mcplive.exe` (target renamed in `src/CMakeLists.txt`; renderer stays
+  `kdenlive_render.exe`). MCP is compiled in by default
   (`BUILD_MCP=ON` in the top-level `CMakeLists.txt`) and adds only a
   `Qt::Network` link dependency — no new DLLs to bundle beyond QtNetwork,
   which Craft's Qt already ships.
@@ -49,7 +49,7 @@ blueprint pointed at this repo, with MCP left enabled.
   pollute the stdio JSON-RPC stream on Windows. Known gap; the stdio
   transport still works if nothing else writes to fd 1. Also verify the
   executable is built as a console-subsystem binary (or that `--mcp`
-  attaches to the parent console) — a GUI-subsystem `kdenlive.exe` has no
+  attaches to the parent console) — a GUI-subsystem `mcplive.exe` has no
   inherited stdio when launched from a terminal, which would break every
   MCP client's stdio launch. **This is the #1 bring-up check.**
 - **CRLF**: JSON-RPC framing is newline-delimited; ensure stdin/stdout are
@@ -65,7 +65,7 @@ blueprint pointed at this repo, with MCP left enabled.
    `-DBUILD_MCP=OFF`.
 3. `craft kdenlive` then the packaging step (`--package` / NSIS or AppX
    per blueprint settings).
-4. Smoke test on a clean VM: `kdenlive.exe --mcp` with an MCP client
+4. Smoke test on a clean VM: `mcplive.exe --mcp` with an MCP client
    (initialize + tools/list), GUI opt-in + `--mcp-bridge`, render job.
 
 `build-craft.ps1` in this directory sketches steps 2–3; it has never run.

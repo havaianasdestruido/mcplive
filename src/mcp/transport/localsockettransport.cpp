@@ -231,8 +231,18 @@ void LocalSocketTransport::onClientDisconnected(quint64 clientId)
 
 void LocalSocketTransport::processBuffer(quint64 clientId, Client &clientRef)
 {
-    // Consume by offset, remove once (see StdioTransport::processBuffer):
-    // per-line left()+remove(0,n) is quadratic over pipelined messages.
+    // processLine() is reentrant: a handler may pump the event loop
+    // while it runs (the legacy elicitation wait does), which fires
+    // onClientReadable() again and lands back here with more bytes
+    // appended to the same client's buffer. So no consumption state
+    // may live in a local across processLine(): the previous
+    // offset-based version kept the already-dispatched line in the
+    // buffer until the outer call returned, and the inner call then
+    // sliced "<dispatched line>\n<elicitation reply>" as one line,
+    // answering -32700 "garbage at the end of the document" and
+    // losing the reply (golden 35, stdio twin). Commit each line's
+    // removal from the buffer before dispatching it, and re-read the
+    // buffer/scanOffset from scratch on every iteration.
     // The Client lives in a QHash: processLine()/sendError() emit into
     // handlers that may disconnect clients or accept new ones, and a
     // rehash invalidates a held reference even when this client lives.
@@ -243,61 +253,54 @@ void LocalSocketTransport::processBuffer(quint64 clientId, Client &clientRef)
         client = it == m_clients.end() ? nullptr : &it.value();
         return client != nullptr;
     };
-    qsizetype consumed = 0;
     for (;;) {
-        const qsizetype newline = client->buffer.indexOf('\n', qMax(consumed, client->scanOffset));
+        const qsizetype newline = client->buffer.indexOf('\n', client->scanOffset);
         if (newline < 0) {
             client->scanOffset = client->buffer.size();
-            if (client->buffer.size() - consumed > kMaxLineSize) {
-                if (client->authenticated) {
-                    sendError(clientId, -32700, QStringLiteral("Parse error"),
-                              QStringLiteral("line exceeds maximum size of %1 bytes").arg(kMaxLineSize));
-                    if (!refresh()) {
-                        return;
-                    }
-                    client->buffer.clear();
-                    client->scanOffset = 0;
-                    client->discardingOversizedLine = true;
-                } else {
+            if (client->buffer.size() > kMaxLineSize) {
+                if (!client->authenticated) {
                     dropClient(clientId); // oversized auth line: just close
+                    return;
                 }
-                return;
+                client->buffer.clear();
+                client->scanOffset = 0;
+                client->discardingOversizedLine = true;
+                sendError(clientId, -32700, QStringLiteral("Parse error"),
+                          QStringLiteral("line exceeds maximum size of %1 bytes").arg(kMaxLineSize));
             }
-            break;
+            return;
         }
-        const qsizetype lineSize = newline - consumed;
-        consumed = newline + 1;
-        client->scanOffset = consumed;
+        // Size-check BEFORE left() copies the (possibly huge) line;
+        // the removal itself is committed before any dispatch below.
+        const bool oversized = newline > kMaxLineSize || (!client->authenticated && newline > kMaxAuthLineSize);
+        const QByteArray line = oversized ? QByteArray() : client->buffer.left(newline);
+        client->buffer.remove(0, newline + 1);
+        client->scanOffset = 0;
         if (client->discardingOversizedLine) {
             client->discardingOversizedLine = false;
             continue;
         }
-        // Size-check BEFORE mid() copies the (possibly huge) line.
-        if (lineSize > kMaxLineSize || (!client->authenticated && lineSize > kMaxAuthLineSize)) {
-            if (client->authenticated) {
-                sendError(clientId, -32700, QStringLiteral("Parse error"),
-                          QStringLiteral("line exceeds maximum size of %1 bytes").arg(kMaxLineSize));
-                // sendError may have dropped this client or rehashed
-                // m_clients; re-find before touching the entry again.
-                if (!refresh()) {
-                    return;
-                }
-                continue;
+        if (oversized) {
+            if (!client->authenticated) {
+                dropClient(clientId);
+                return;
             }
-            dropClient(clientId);
-            return;
+            sendError(clientId, -32700, QStringLiteral("Parse error"),
+                      QStringLiteral("line exceeds maximum size of %1 bytes").arg(kMaxLineSize));
+            // sendError may have dropped this client or rehashed
+            // m_clients; re-find before touching the entry again.
+            if (!refresh()) {
+                return;
+            }
+            continue;
         }
-        processLine(clientId, *client, client->buffer.mid(newline - lineSize, lineSize));
+        processLine(clientId, *client, line);
         // processLine may have dropped this client (bad auth), a signal
         // handler may have disconnected it, or a new client may have
         // rehashed m_clients; re-find before continuing.
         if (!refresh()) {
             return;
         }
-    }
-    if (consumed > 0) {
-        client->buffer.remove(0, consumed);
-        client->scanOffset -= consumed;
     }
 }
 

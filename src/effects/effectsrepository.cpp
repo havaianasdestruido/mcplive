@@ -256,8 +256,16 @@ QString EffectsRepository::assetPreferredListPath() const
 }
 std::unique_ptr<Mlt::Filter> EffectsRepository::getEffect(const QString &effectId) const
 {
-    Q_ASSERT(exists(effectId));
-    QString service_name = m_assets.at(effectId).mltId;
+    // Not an assert: in Release builds Q_ASSERT is compiled out and
+    // m_assets.at() threw std::out_of_range across the MCP handler,
+    // killing the server (golden 85: set_pan appended "audiopan" while
+    // its XML was undiscovered, exit 139). Unknown id = no effect.
+    const auto it = m_assets.find(effectId);
+    if (it == m_assets.end()) {
+        qWarning() << "Unknown effect" << effectId << "(not in catalog, missing plugin/XML?)";
+        return nullptr;
+    }
+    QString service_name = it->second.mltId;
     // We create the Mlt element from its name
     auto filter = std::make_unique<Mlt::Filter>(pCore->getProjectProfile(), service_name.toLatin1().constData(), nullptr);
     return filter;

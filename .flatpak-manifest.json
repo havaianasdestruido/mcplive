@@ -7,8 +7,8 @@
     "sdk-extensions": [
         "org.freedesktop.Sdk.Extension.llvm21"
     ],
-    "command": "kdenlive",
-    "rename-icon": "kdenlive",
+    "command": "mcplive",
+    "rename-icon": "mcplive",
     "desktop-file-name-suffix": " (Nightly)",
     "finish-args": [
         "--device=all",

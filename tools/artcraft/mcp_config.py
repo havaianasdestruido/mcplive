@@ -1,10 +1,14 @@
 #!/usr/bin/env python3
 """Generate assistant MCP config with BOTH servers: ArtCraft gateway + MCPLive.
 
-Formats mirror craft-launcher crates/core/src/mcp_config.rs:
-- json:   {"mcpServers": {...}}            Claude Desktop, Cursor, LM Studio, Windsurf
-- vscode: {"servers": {.. "type":"stdio"}} VS Code mcp.json
-- codex:  [mcp_servers.<name>] TOML        Codex config.toml
+Formats (client docs checked 2026-12-31, dev-docs/mcp/clients.md):
+- json:            {"mcpServers": {...}}             Claude Code .mcp.json, Claude Desktop
+- cursor:          {"mcpServers": {.. "type":"stdio"}} Cursor .cursor/mcp.json
+- vscode:          {"servers": {.. "type":"stdio"}}    VS Code .vscode/mcp.json
+- vscode-portable: {"mcpServers": {.. "type":"stdio"}} VS Code Copilot .mcp.json
+- codex:           [mcp_servers.<name>] TOML           Codex config.toml
+                   (MCPLive gets startup_timeout_sec: Qt cold start can
+                   exceed Codex's 30s handshake default on a slow machine)
 
 --merge <file> inserts/updates only our two keys, preserving everything else.
 The merge owns the MCPLive and ArtCraft keys: merging without a gateway
@@ -17,6 +21,14 @@ existing file's permissions, and follow a symlinked config to its target.
 import argparse, json, os, pathlib, sys, tempfile
 
 OWNED = ("MCPLive", "ArtCraft")
+# fmt -> (top-level key, entry must declare "type": "stdio")
+JSON_FORMATS = {
+    "json": ("mcpServers", False),
+    "cursor": ("mcpServers", True),
+    "vscode": ("servers", True),
+    "vscode-portable": ("mcpServers", True),
+}
+CODEX_STARTUP_TIMEOUT_SEC = 120
 
 def _clean_roots(roots):
     seen, out = set(), []
@@ -45,15 +57,19 @@ def servers(mcplive, gateway, roots, bridge):
     return s
 
 def render(fmt, srv):
-    if fmt == "json":
-        return json.dumps({"mcpServers": srv}, indent=2) + "\n"
-    if fmt == "vscode":
-        return json.dumps({"servers": {k: {"type": "stdio", **v} for k, v in srv.items()}}, indent=2) + "\n"
+    if fmt in JSON_FORMATS:
+        key, typed = JSON_FORMATS[fmt]
+        entries = {k: ({"type": "stdio", **v} if typed else v) for k, v in srv.items()}
+        return json.dumps({key: entries}, indent=2) + "\n"
+    if fmt != "codex":
+        raise ValueError(f"unknown format {fmt!r}")
     out = []
     for name, v in srv.items():
         out.append(f"[mcp_servers.{name}]")
         out.append(f"command = {json.dumps(v['command'])}")
         out.append(f"args = {json.dumps(v['args'])}")
+        if name == "MCPLive":
+            out.append(f"startup_timeout_sec = {CODEX_STARTUP_TIMEOUT_SEC}")
         if "env" in v:
             out.append(f"[mcp_servers.{name}.env]")
             for k, val in v["env"].items():
@@ -97,7 +113,9 @@ def merge_json(path, fmt, srv):
                     "JSONC comments/trailing commas must be removed first.") from e
     if not isinstance(data, dict):
         raise ValueError(f"{p}: top level must be a JSON object, got {type(data).__name__}; file untouched")
-    key = "servers" if fmt == "vscode" else "mcpServers"
+    if fmt not in JSON_FORMATS:
+        raise ValueError(f"merge supports JSON formats {sorted(JSON_FORMATS)}, not {fmt!r}")
+    key, typed = JSON_FORMATS[fmt]
     existing = data.setdefault(key, {})
     if not isinstance(existing, dict):
         raise ValueError(f"{p}: {key!r} must be an object, got {type(existing).__name__}; file untouched")
@@ -105,24 +123,24 @@ def merge_json(path, fmt, srv):
         if name not in srv:
             existing.pop(name, None)  # converge: no stale gateway entry
     for name, v in srv.items():
-        existing[name] = ({"type": "stdio", **v} if fmt == "vscode" else v)
+        existing[name] = ({"type": "stdio", **v} if typed else v)
     _atomic_write(p, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
     return data
 
 if __name__ == "__main__":
     a = argparse.ArgumentParser(description=__doc__)
-    a.add_argument("--format", choices=["json", "vscode", "codex"], default="json")
+    a.add_argument("--format", choices=[*JSON_FORMATS, "codex"], default="json")
     a.add_argument("--mcplive", default="mcplive")
     a.add_argument("--gateway", default="craft-ai-mcp", help="ArtCraft gateway binary; empty string omits it")
     a.add_argument("--root", action="append", default=[])
     a.add_argument("--bridge", action="store_true", help="live GUI bridge instead of headless")
-    a.add_argument("--merge", help="merge into existing JSON config file (json/vscode formats)")
+    a.add_argument("--merge", help="merge into existing JSON config file (all formats except codex)")
     args = a.parse_args()
     try:
         srv = servers(args.mcplive, args.gateway or None, args.root, args.bridge)
         if args.merge:
             if args.format == "codex":
-                sys.exit("--merge supports json/vscode; for codex append the printed TOML")
+                sys.exit("--merge supports the JSON formats; for codex append the printed TOML")
             merge_json(args.merge, args.format, srv)
             print(f"merged MCPLive{'+ArtCraft' if args.gateway else ''} into {args.merge}")
         else:

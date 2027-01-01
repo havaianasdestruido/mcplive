@@ -5,8 +5,11 @@
 
 #include "ai_stabilize_tools.h"
 
+#include "mcp/tools/ai_contract.h"
+
 #include "bin/abstractprojectitem.h"
 #include "bin/bin.h"
+#include "bin/clipcreator.hpp"
 #include "bin/projectclip.h"
 #include "bin/projectfolder.h"
 #include "bin/projectitemmodel.h"
@@ -831,13 +834,29 @@ void requestCancel(const std::shared_ptr<Job> &job)
 
 bool applyNewClip(const std::shared_ptr<Job> &job, QString &error)
 {
-    if (!pCore || !pCore->bin() || !pCore->projectItemModel()) {
+    if (!pCore || !pCore->currentDoc() || !pCore->projectItemModel()) {
         error = QStringLiteral("Stabilized file was written to %1 but no project/bin is open to add it to. Open the project and import it (bin_import), "
                                "or re-run with output_mode=file.")
                     .arg(job->outputPath);
         return false;
     }
-    if (!pCore->bin()->addProjectClipInFolder(job->outputPath, job->source.binClipId, job->source.folderId, QString())) {
+    // pCore->bin() is the GUI Bin widget: null headless, where the
+    // project model exists without it. Use the headless-safe creator
+    // (same path as bin_import) when there is no widget.
+    bool added = false;
+    if (pCore->bin()) {
+        added = pCore->bin()->addProjectClipInFolder(job->outputPath, job->source.binClipId, job->source.folderId, QString());
+    } else {
+        Fun undo = []() { return true; };
+        Fun redo = []() { return true; };
+        const QString folder = job->source.folderId.isEmpty() ? pCore->projectItemModel()->getRootFolder()->clipId() : job->source.folderId;
+        const QString binId = ClipCreator::createClipFromFile(job->outputPath, folder, pCore->projectItemModel(), undo, redo);
+        added = !binId.isEmpty() && binId != QLatin1String("-1");
+        if (added) {
+            pCore->pushUndo(undo, redo, QStringLiteral("Add stabilized clip"));
+        }
+    }
+    if (!added) {
         error = QStringLiteral("Stabilized file was written to %1 but adding it to the bin failed. Import it manually (bin_import path=%1).").arg(job->outputPath);
         return false;
     }
@@ -1222,6 +1241,10 @@ ToolResult startJob(const QJsonObject &args, bool dryRun)
     }
     Params params;
     params.backend = args.value(QStringLiteral("backend")).toString().trimmed();
+    if (AiContract::wantsCloud(args)) {
+        return AiContract::allowCloud(args) ? AiContract::cloudUnavailable(QStringLiteral("ai_stabilize"))
+                                            : AiContract::cloudRefusal(QStringLiteral("ai_stabilize"));
+    }
     if (params.backend == QLatin1String("auto")) {
         params.backend.clear();
     }
@@ -1240,7 +1263,7 @@ ToolResult startJob(const QJsonObject &args, bool dryRun)
                           QStringLiteral("output_mode=effect needs \"clip_id\" (the timeline clip the effect is applied to). Pass clip_id from timeline_get, or use "
                                          "output_mode=new_clip/file with bin_id/path."));
     }
-    if (params.output == QLatin1String("new_clip") && (!pCore || !pCore->currentDoc() || !pCore->bin())) {
+    if (params.output == QLatin1String("new_clip") && (!pCore || !pCore->currentDoc() || !pCore->projectItemModel())) {
         return codedError(QStringLiteral("no_project"),
                           QStringLiteral("output_mode=new_clip adds the stabilized clip to the project bin, but no project/bin is open. Open a project first, or use "
                                          "output_mode=file to just write the stabilized file."));
@@ -1312,6 +1335,9 @@ ToolResult startJob(const QJsonObject &args, bool dryRun)
                                   .arg(params.backend));
         }
         if (!chosen->available) {
+            if (dryRun) {
+                return AiContract::dryPlan(QStringLiteral("ai_stabilize"), chosen->id, false, backendsJson(backends));
+            }
             QJsonObject extra;
             extra.insert(QStringLiteral("backends"), backendsJson(backends));
             return codedError(QStringLiteral("no_backend"),
@@ -1359,6 +1385,9 @@ ToolResult startJob(const QJsonObject &args, bool dryRun)
             extra.insert(QStringLiteral("backends"), backendsJson(backends));
             if (anyAvailable && !incompatibleReasons.isEmpty()) {
                 return codedError(QStringLiteral("unsupported_parameter"), incompatibleReasons.join(QStringLiteral(" ")), extra);
+            }
+            if (dryRun) {
+                return AiContract::dryPlan(QStringLiteral("ai_stabilize"), QString(), false, backendsJson(backends));
             }
             return codedError(QStringLiteral("no_backend"), noBackendMessage(), extra);
         }
@@ -1467,6 +1496,11 @@ ToolResult startJob(const QJsonObject &args, bool dryRun)
         QJsonObject out = jobResultJson(*job);
         out.insert(QStringLiteral("action"), QStringLiteral("start"));
         out.insert(QStringLiteral("would_start"), true);
+        QJsonObject plan;
+        plan.insert(QStringLiteral("tool"), QStringLiteral("ai_stabilize"));
+        plan.insert(QStringLiteral("action"), QStringLiteral("start"));
+        plan.insert(QStringLiteral("backend"), chosen->id);
+        out.insert(QStringLiteral("plan"), plan);
         out.insert(QStringLiteral("note"), QStringLiteral("dry_run: nothing was started, written or mutated. Repeat without dry_run to run."));
         return ToolResult::ok(out);
     }
@@ -1543,6 +1577,7 @@ ToolResult aiStabilize(const QJsonObject &args)
         QJsonObject out;
         out.insert(QStringLiteral("action"), action);
         out.insert(QStringLiteral("backends"), backendsJson(detectBackends()));
+        out.insert(QStringLiteral("cloud_requires_opt_in"), true);
         out.insert(QStringLiteral("note"),
                    QStringLiteral("No AI/ML stabilization model is bundled: mlt-vidstab/ffmpeg-vidstab are libvidstab camera-path smoothing, ffmpeg-deshake is "
                                   "block-motion compensation, frei0r-bigsh0t-360 is 360-only, and Gyroflow is detected but not wired."));
@@ -1649,7 +1684,7 @@ void registerAiStabilizeTools(ToolRegistry &registry)
                       prop(QStringLiteral("string"), QStringLiteral("sequence:<uuid> for clip_id; omit for the active sequence.")));
     properties.insert(QStringLiteral("backend"),
                       enumProp({QStringLiteral("auto"), QStringLiteral("mlt-vidstab"), QStringLiteral("ffmpeg-vidstab"), QStringLiteral("ffmpeg-deshake"),
-                                QStringLiteral("frei0r-bigsh0t-360"), QStringLiteral("gyroflow")},
+                                QStringLiteral("frei0r-bigsh0t-360"), QStringLiteral("gyroflow"), QStringLiteral("cloud")},
                                QStringLiteral("Force a backend; omit/auto picks mlt-vidstab, then ffmpeg-vidstab, then ffmpeg-deshake (effect output: mlt-vidstab; "
                                               "rolling_shutter: ffmpeg-deshake; .mp4 output_path: ffmpeg-vidstab). frei0r-bigsh0t-360 is 360-only and never auto.")));
     properties.insert(QStringLiteral("output_mode"),
@@ -1685,6 +1720,8 @@ void registerAiStabilizeTools(ToolRegistry &registry)
                       prop(QStringLiteral("string"),
                           QStringLiteral("Analysis file (.trf for vidstab, .bigsh0t360motion for bigsh0t; inside allowed write roots, never overwritten). Omit for "
                                          "the default next to the output/source.")));
+    properties.insert(QStringLiteral("allow_cloud"),
+                      prop(QStringLiteral("boolean"), QStringLiteral("Explicit opt-in for backend \"cloud\" (no cloud stabilize backend is configured; without it cloud is refused).")));
     properties.insert(QStringLiteral("job_id"), prop(QStringLiteral("string"), QStringLiteral("job:<uuid> from ai_stabilize start (status/result/cancel).")));
 
     ToolDef def;

@@ -14,7 +14,7 @@
 # Inputs (env):
 #   PREFIX     install prefix of a BUILD_MCP=ON build (default: /usr/local)
 #              i.e. the tree `cmake --install build --prefix "$PREFIX"` made,
-#              containing bin/kdenlive, bin/kdenlive_render, share/applications
+#              containing bin/mcplive, bin/kdenlive_render, share/applications
 #   VERSION    version string for the file name (default: dev)
 #   OUTDIR     where the .AppImage lands (default: .)
 # Tools required on PATH (or set LINUXDEPLOY / APPIMAGETOOL):
@@ -24,7 +24,7 @@
 #
 # The MCP server needs no extra payload: it is compiled into kdenliveLib
 # (BUILD_MCP, default ON). What packaging must guarantee is:
-#   1. bin/kdenlive_render next to bin/kdenlive (render tool resolves the
+#   1. bin/kdenlive_render next to bin/mcplive (render tool resolves the
 #      renderer as sibling binary -> PATH; see src/mcp/tools/render_tools.cpp)
 #   2. melt + MLT plugins reachable (render + timeline playback)
 #   3. ffmpeg/ffprobe on PATH or bundled (media_analyze, render_validate,
@@ -43,16 +43,16 @@ ARCH="$(uname -m)"
 
 fail() { echo "build-appimage: $*" >&2; exit 1; }
 
-[ -x "$PREFIX/bin/kdenlive" ] || fail "no $PREFIX/bin/kdenlive -- build+install first (BUILD_MCP=ON, the default)"
+[ -x "$PREFIX/bin/mcplive" ] || fail "no $PREFIX/bin/mcplive -- build+install first (BUILD_MCP=ON, the default)"
 [ -x "$PREFIX/bin/kdenlive_render" ] || fail "no $PREFIX/bin/kdenlive_render -- MCP render tool would fail to start jobs"
 command -v "$LINUXDEPLOY" >/dev/null || fail "linuxdeploy not found (set LINUXDEPLOY=path)"
 command -v "$APPIMAGETOOL" >/dev/null || fail "appimagetool not found (set APPIMAGETOOL=path)"
 
 DESKTOP="$PREFIX/share/applications/ultimate.quack.mcplive.desktop"
 [ -f "$DESKTOP" ] || fail "no $DESKTOP in install tree"
-ICON="$PREFIX/share/icons/hicolor/256x256/apps/kdenlive.png"
-[ -f "$ICON" ] || ICON="$(find "$PREFIX/share/icons" -name 'kdenlive.png' | sort | tail -1)"
-[ -n "${ICON:-}" ] && [ -f "$ICON" ] || fail "no kdenlive.png icon in install tree"
+ICON="$PREFIX/share/icons/hicolor/256x256/apps/mcplive.png"
+[ -f "$ICON" ] || ICON="$(find "$PREFIX/share/icons" -name 'mcplive.png' | sort | tail -1)"
+[ -n "${ICON:-}" ] && [ -f "$ICON" ] || fail "no mcplive.png icon in install tree"
 
 # ffmpeg/ffprobe: warn, do not bundle silently-wrong. linuxdeploy only
 # bundles libraries of executables it is told about; pass them explicitly
@@ -74,11 +74,28 @@ mkdir -p "$APPDIR"
 cp -a "$PREFIX/." "$APPDIR/usr/"
 
 export QMAKE="${QMAKE:-qmake6}"
+# The app's own QML module (org.kde.kdenlive) lives in the install tree,
+# not in Qt's qml dir: point the qt plugin's QML scanner at it or it
+# hard-fails with "Missing qml module: org.kde.kdenlive".
+export QML_SOURCES_PATHS="${QML_SOURCES_PATHS:-$PREFIX/lib/qml}"
+# linuxdeploy's bundled strip is too old for .relr.dyn sections in
+# current Arch libraries and fails the whole plugin run; skip strip.
+export NO_STRIP="${NO_STRIP:-1}"
 # linuxdeploy-plugin-qt needs to find the Qt the binary was built against.
 # If Qt lives outside the prefix, point QMAKE at that Qt's qmake6.
+# linuxdeploy-plugin-qt deploys the Qt texttospeech flite plugin when the
+# binary links QtTextToSpeech, and hard-fails if libflite.so.1 is absent
+# (optional qt6-speech dependency on Arch). Fail early with the fix
+# instead of a cryptic plugin error; --exclude-library does not reach
+# the qt plugin (verified 31/12/2026).
+for _lib in libflite.so libspeechd.so; do
+    if ! ldconfig -p 2>/dev/null | grep -q "$_lib" && [ -z "${LD_LIBRARY_PATH:-}" ]; then
+        fail "$_lib not found -- install flite + speech-dispatcher (qt6-speech optional deps) or set LD_LIBRARY_PATH to dirs containing them"
+    fi
+done
 "$LINUXDEPLOY" \
     --appdir "$APPDIR" \
-    --executable "$APPDIR/usr/bin/kdenlive" \
+    --executable "$APPDIR/usr/bin/mcplive" \
     --executable "$APPDIR/usr/bin/kdenlive_render" \
     "${EXTRA_EXEC[@]}" \
     --desktop-file "$DESKTOP" \
@@ -86,11 +103,15 @@ export QMAKE="${QMAKE:-qmake6}"
     --plugin qt
 
 # linuxdeploy rewrites the desktop Exec to the AppRun entry; keep the
-# binary name `kdenlive` inside (branding decision is Phase 7/a13, and
+# binary name `mcplive` inside (branding decision is Phase 7/a13, and
 # --mcp/--mcp-bridge are flags on this same binary).
 mkdir -p "$OUTDIR"
+# RUNTIME_FILE: pre-downloaded type2 runtime for offline/firewalled
+# build hosts (appimagetool otherwise downloads it from GitHub).
+APPIMAGETOOL_ARGS=()
+[ -n "${RUNTIME_FILE:-}" ] && APPIMAGETOOL_ARGS+=(--runtime-file "$RUNTIME_FILE")
 OUTPUT="$OUTDIR/mcplive-$VERSION-$ARCH.AppImage" \
-    "$APPIMAGETOOL" "$APPDIR" "$OUTDIR/mcplive-$VERSION-$ARCH.AppImage"
+    "$APPIMAGETOOL" "${APPIMAGETOOL_ARGS[@]}" "$APPDIR" "$OUTDIR/mcplive-$VERSION-$ARCH.AppImage"
 
 echo "Built $OUTDIR/mcplive-$VERSION-$ARCH.AppImage"
 echo "Smoke test (must print a JSON-RPC initialize result, nothing else on stdout):"

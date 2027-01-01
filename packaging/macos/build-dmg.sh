@@ -21,7 +21,7 @@ cmake --install "$BUILD"
 
 # Bundle Qt frameworks into the .app (KF6/MLT data may need manual copying;
 # Craft's packager does this properly upstream - prefer it for releases).
-APP="$(find "$STAGE" -maxdepth 3 -name 'MCPLive.app' -o -maxdepth 3 -name 'kdenlive.app' | head -1)"
+APP="$(find "$STAGE" -maxdepth 3 -name 'MCPLive.app' -o -maxdepth 3 -name 'mcplive.app' | head -1)"
 if [ -z "$APP" ]; then
     echo "No .app bundle found under $STAGE - check install layout" >&2
     exit 1

@@ -5,6 +5,8 @@
 
 #include "ai_matting_tools.h"
 
+#include "mcp/tools/ai_contract.h"
+
 #include "bin/clipcreator.hpp"
 #include "bin/projectclip.h"
 #include "bin/projectitemmodel.h"
@@ -1155,6 +1157,18 @@ ToolResult startJob(const QJsonObject &args)
         return source.error;
     }
     const QString wantedBackend = args.value(QStringLiteral("backend")).toString().trimmed();
+    if (AiContract::wantsCloud(args)) {
+        return AiContract::allowCloud(args) ? AiContract::cloudUnavailable(QStringLiteral("ai_matting"))
+                                            : AiContract::cloudRefusal(QStringLiteral("ai_matting"));
+    }
+    if (AiContract::dryRun(args)) {
+        const std::vector<Backend> backends = detectBackends();
+        bool available = false;
+        for (const Backend &b : backends) {
+            available = available || (b.available && (wantedBackend.isEmpty() || b.id == wantedBackend));
+        }
+        return AiContract::dryPlan(QStringLiteral("ai_matting"), wantedBackend, available, backendsJson(backends));
+    }
     QString model = args.value(QStringLiteral("model")).toString().trimmed();
     const QString edgeMode = args.value(QStringLiteral("edge_mode")).toString().trimmed().isEmpty()
         ? QStringLiteral("none") : args.value(QStringLiteral("edge_mode")).toString().trimmed();
@@ -1516,6 +1530,7 @@ ToolResult aiMatting(const QJsonObject &args)
         QJsonObject out;
         out.insert(QStringLiteral("action"), action);
         out.insert(QStringLiteral("backends"), backendsJson(detectBackends()));
+        out.insert(QStringLiteral("cloud_requires_opt_in"), true);
         out.insert(QStringLiteral("ffmpeg"), ffmpegProgram().isEmpty() ? QJsonValue() : QJsonValue(ffmpegProgram()));
         out.insert(QStringLiteral("ffprobe"), ffprobeProgram().isEmpty() ? QJsonValue() : QJsonValue(ffprobeProgram()));
         out.insert(QStringLiteral("python"), aiPython().isEmpty() ? QJsonValue() : QJsonValue(aiPython()));
@@ -1605,7 +1620,7 @@ void registerAiMattingTools(ToolRegistry &registry)
                            QStringLiteral("Where the alpha result lands (inside allowed write roots; extension must match output_format). "
                                           "Omit for \"<source>-nobg.<ext>\" next to the source. The file appears only on success.")));
     properties.insert(QStringLiteral("backend"),
-                      enumProp({QStringLiteral("rembg"), QStringLiteral("rvm"), QStringLiteral("modnet")},
+                      enumProp({QStringLiteral("rembg"), QStringLiteral("rvm"), QStringLiteral("modnet"), QStringLiteral("cloud")},
                                QStringLiteral("Force a backend; omit to autodetect (rembg, then rvm for video / modnet for stills). "
                                               "rvm = RobustVideoMatting (recurrent, temporally stable, people); modnet = portrait matting.")));
     properties.insert(QStringLiteral("model"),
@@ -1650,6 +1665,10 @@ void registerAiMattingTools(ToolRegistry &registry)
     properties.insert(QStringLiteral("overwrite"),
                       prop(QStringLiteral("boolean"),
                            QStringLiteral("Replace an existing explicit output_path (only once matting succeeds). Default false.")));
+    properties.insert(QStringLiteral("allow_cloud"),
+                      prop(QStringLiteral("boolean"), QStringLiteral("Explicit opt-in for backend \"cloud\" (no cloud matting backend is configured; without it cloud is refused).")));
+    properties.insert(QStringLiteral("dry_run"),
+                      prop(QStringLiteral("boolean"), QStringLiteral("Start only: return the plan and run nothing (succeeds even with no backend installed).")));
     properties.insert(QStringLiteral("job_id"), prop(QStringLiteral("string"), QStringLiteral("job:<uuid> from ai_matting start (status/result/cancel).")));
 
     QJsonObject schema;

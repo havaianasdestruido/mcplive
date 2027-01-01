@@ -276,6 +276,11 @@ set(CMAKE_POSITION_INDEPENDENT_CODE TRUE)
 # Sources
 add_subdirectory(src)
 add_subdirectory(renderer)
+# The MCP render tool launches kdenlive_render as a sibling binary;
+# building only the mcplive target (the usual dev loop) used to leave
+# bin/ without it and every render start failed with an empty
+# renderer path (golden 53/54/55).
+add_dependencies(mcplive kdenlive_render)
 add_subdirectory(thumbnailer)
 add_subdirectory(data)
 

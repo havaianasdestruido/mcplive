@@ -653,7 +653,7 @@ std::optional<QJsonObject> Server::handleMessage(const QJsonObject &message)
 
         QJsonObject result;
         result.insert(QStringLiteral("protocolVersion"), m_negotiatedProtocolVersion);
-        result.insert(QStringLiteral("capabilities"), serverCapabilities());
+        result.insert(QStringLiteral("capabilities"), serverCapabilities(false, m_notificationsClientId != 0));
         result.insert(QStringLiteral("serverInfo"), serverInfo());
         result.insert(QStringLiteral("instructions"), instructions());
         return makeResultResponse(id, result, modern);
@@ -667,7 +667,7 @@ std::optional<QJsonObject> Server::handleMessage(const QJsonObject &message)
         }
         QJsonObject result;
         result.insert(QStringLiteral("supportedVersions"), supported);
-        result.insert(QStringLiteral("capabilities"), serverCapabilities(modern));
+        result.insert(QStringLiteral("capabilities"), serverCapabilities(modern, m_notificationsClientId != 0));
         result.insert(QStringLiteral("serverInfo"), serverInfo());
         result.insert(QStringLiteral("instructions"), instructions());
         addModernCacheFields(result, modern);

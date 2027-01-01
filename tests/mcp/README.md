@@ -201,24 +201,46 @@ fresh connection (different protocol era, fresh document), set
 The 14 Phase 15 tools (`ai_models`, `ai_translate`, `ai_voice`,
 `ai_matting`, `ai_upscale`, `ai_stabilize`, `ai_detect`, `ai_silence`,
 `ai_separate`, `ai_denoise`, `ai_colorize`, `ai_interpolate`,
-`ai_generate`, `ai_search`) share the transcribe-shaped job contract:
-`action` is `backends|start|status|result|cancel` (`ai_models`:
-`list|backends|download`); `backends` always lists the known backends
-as `{backend, available, detail}` plus `cloud_requires_opt_in: true`
-(local first); conditional requirements (`target_language`, `text`,
-`prompt`, `query`, a media source, ...) are taught by the handler
-naming the argument, not schema-required, so `backends`/`status`
-calls don't need them; `dry_run: true` on start/download returns
-`{dry_run: true, plan: {tool, ...}}` and runs/downloads nothing (it
-succeeds even with no backend installed); `backend: "cloud"` without
-`allow_cloud: true` is refused with
-`structuredContent.code == "cloud_opt_in_required"` naming
-`allow_cloud`; and a real local start/download with no backend/model
-installed fails honestly with `code == "no_backend"` plus the
-`backends` array instead of faking a job. Cases 70-83 assume CI has
-no AI backend/model installed (same assumption as
-`59-transcribe-gate`); the success path (job progress/result applied
-to the timeline) needs a real backend fixture and is not pinned by
-these cases. Case 69 assumes the ai tools are registered after the
-43 pre-Phase-15 tools in the order above, so they straddle the
-50-tool `tools/list` page boundary.
+`ai_generate`, `ai_search`) each have their own production schema --
+discover it via `tools/list`, there is no single generic field set
+(`ai_models` is `catalog|list|status|download|remove`, catalog vs
+installed-only list; `ai_search` is `backends|index|status|query|cancel`
+with `text`/`top_k`, and status without `job_id` is the index-cache
+summary). What is uniform, and what golden 69-84 pin:
+
+- `backends` (or `ai_models catalog`/`list`) reports entries as
+  `{backend, available, detail}` plus `cloud_requires_opt_in: true`
+  (local first);
+- conditional requirements (`target_language`, `text`, `prompt`, a
+  media source, ...) are taught by the handler naming the argument,
+  not schema-required, so `backends`/`status` calls don't need them;
+- `dry_run: true` on start/download (and `ai_search index`) returns
+  `{dry_run: true, plan: {tool, ...}}` and runs/downloads/indexes
+  nothing, succeeding even with no backend installed;
+- `backend: "cloud"` (or a cloud model/backend id) without
+  `allow_cloud: true` is refused with
+  `structuredContent.code == "cloud_opt_in_required"` naming
+  `allow_cloud`, before any availability check -- including tools
+  with no cloud backend at all;
+- a real start forcing an unavailable backend fails honestly with
+  `code == "no_backend"` plus the `backends` array instead of faking
+  a job. Declared fallbacks (ffmpeg vidstab/scene/silencedetect/
+  afftdn/minterpolate, filename search) make autodetect succeed, so
+  the no_backend steps force a specific unavailable backend.
+
+Cases 70-83 assume CI has no AI backend/model installed (same
+assumption as `59-transcribe-gate`); the success path (job
+progress/result applied to the timeline) needs a real backend
+fixture and is not pinned by these cases. Case 69 pins the measured
+`tools/list` page split of the real registry (ai tools straddle the
+50-tool page boundary; `agentic` registers last).
+
+Phase 14 `models` golden (69-71) likewise assume an empty HOME: no
+installed/partial fixture, `download`/`install_deps` always return a
+pollable job (terminal-failed when setup cannot run), Vosk download
+is `unsupported` with the Settings route, and remove/cache cleanup
+are confirm-first. Phase 19 `agentic` (69-70): `enable`/`pause`/
+`resume`/`disable`/`status`/`events`; while enabled, each successful
+mutation appends to the event trail and pushes one
+`notifications/agentic/event` AFTER the tool response; while paused,
+mutations are refused with `agentic_paused`.

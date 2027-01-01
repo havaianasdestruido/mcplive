@@ -73,16 +73,17 @@ QJsonObject serverInfo()
     return info;
 }
 
-QJsonObject serverCapabilities(bool modern)
+QJsonObject serverCapabilities(bool modern, bool notificationsAvailable)
 {
     QJsonObject tools;
     tools.insert(QStringLiteral("listChanged"), false);
 
     QJsonObject resources;
     // Phase 3: resources/subscribe + subscriptions/listen dispatch to
-    // Mcp::Notifications (notifications.h); listChanged stays false
+    // Mcp::Notifications (notifications.h) only where the host
+    // registered a bidirectional channel; listChanged stays false
     // until that layer actually pushes list changes.
-    resources.insert(QStringLiteral("subscribe"), true);
+    resources.insert(QStringLiteral("subscribe"), notificationsAvailable);
     resources.insert(QStringLiteral("listChanged"), false);
 
     QJsonObject prompts;

@@ -1181,6 +1181,10 @@ ToolResult applyExportOptions(const QJsonObject &exp, RenderPresetParams &params
         }
         if (!paramValueSafe(v)) return bad(QStringLiteral("export.%1 must be a plain encoder token.").arg(QLatin1String(name)));
         params.insert(QLatin1String(key), v);
+        // Without touch(), explicitKeys never saw vcodec/acodec/vb/ab/
+        // pix_fmt/preset, so validateCodecCompat downgraded explicit
+        // bad combos (aac in webm) to warnings.
+        touch(QLatin1String(key));
         return ToolResult::ok({});
     };
     if ((r = strField("video_codec", "vcodec", {QStringLiteral("libx264"), QStringLiteral("libx265"), QStringLiteral("libvpx-vp9"), QStringLiteral("libaom-av1"), QStringLiteral("mpeg4"), QStringLiteral("prores_ks"), QStringLiteral("libvpx"), QStringLiteral("qtrle"), QStringLiteral("ffv1"), QStringLiteral("copy"), QStringLiteral("h264_nvenc"), QStringLiteral("hevc_nvenc"), QStringLiteral("av1_nvenc"), QStringLiteral("h264_vaapi"), QStringLiteral("hevc_vaapi"), QStringLiteral("vp9_vaapi"), QStringLiteral("h264_qsv"), QStringLiteral("hevc_qsv"), QStringLiteral("vp9_qsv"), QStringLiteral("av1_qsv"), QStringLiteral("h264_amf"), QStringLiteral("hevc_amf"), QStringLiteral("av1_amf"), QStringLiteral("h264_videotoolbox"), QStringLiteral("hevc_videotoolbox")})).isError) return r;
@@ -1233,6 +1237,11 @@ ToolResult applyExportOptions(const QJsonObject &exp, RenderPresetParams &params
         }
         if (hasAudioEnabled && !audioEnabled) {
             return bad(QStringLiteral("export.audio_only=true conflicts with audio_enabled=false; that would render neither audio nor video."));
+        }
+        if (exp.value(QStringLiteral("audio_codec")).toString() == QLatin1String("none")) {
+            // audio_only re-enabled audio below, silently resurrecting
+            // the stream audio_codec=none just disabled (golden 74).
+            return bad(QStringLiteral("export.audio_only=true conflicts with audio_codec=\"none\"; that would render neither audio nor video. Drop one."));
         }
         videoEnabled = false;
         audioEnabled = true;
@@ -1862,7 +1871,16 @@ ToolResult validateCodecCompat(RenderPresetParams &params, const QString &output
     static const QRegularExpression bitrate(QStringLiteral("^[0-9]+(\\.[0-9]+)?[kKmMgG]?$"));
     for (const QString &key : {QStringLiteral("vb"), QStringLiteral("ab")}) {
         const QString value = params.value(key);
-        if (!value.isEmpty() && (!bitrate.match(value).hasMatch() || value.toDouble() == 0 && !value.contains(QLatin1Char('k'), Qt::CaseInsensitive))) {
+        // QString::toDouble() on "12M" is 0 (whole-string parse), so the
+        // old zero check rejected every M/G-suffixed bitrate while
+        // exempting k. Parse the numeric prefix instead.
+        QString numeric = value;
+        if (!numeric.isEmpty() && numeric.back().isLetter()) {
+            numeric.chop(1);
+        }
+        bool numericOk = false;
+        const double amount = numeric.toDouble(&numericOk);
+        if (!value.isEmpty() && (!bitrate.match(value).hasMatch() || !numericOk || amount <= 0)) {
             // vb=0 is the VP9 constrained-quality idiom: allow exactly "0".
             if (!(key == QLatin1String("vb") && value == QLatin1String("0"))) {
                 return bad(QStringLiteral("Bitrate %1='%2' is not valid. Use a number with optional suffix, "
@@ -2686,6 +2704,30 @@ ToolResult renderPresetSave(const QJsonObject &args)
                           QStringLiteral("preset_save needs encoder params: pass \"from_preset\" (clone + tweak), "
                                          "\"params\" {f,vcodec,crf,acodec,ab,...} and/or \"export\" "
                                          "{platform,video_codec,crf,...}. Example: export={platform:\"reels\"}."));
+    }
+    // export{platform:"reels"} alone sets size/crf/ab but no container
+    // or codecs (render start gets those from its format defaults), so
+    // extension derivation saw f="" and refused the save (golden 70).
+    // Mirror the format:mp4 defaults for whatever is still missing.
+    if (params.value(QStringLiteral("f")).isEmpty()) {
+        params.insert(QStringLiteral("f"),
+                      extension == QLatin1String("mkv") ? QStringLiteral("matroska")
+                      : extension.isEmpty() ? QStringLiteral("mp4") : extension);
+    }
+    const QString presetFormat = params.value(QStringLiteral("f")).toLower();
+    if (params.value(QStringLiteral("vcodec")).isEmpty() && !isAudioOnlyFormat(presetFormat)
+        && params.value(QStringLiteral("vn")) != QLatin1String("1")) {
+        params.insert(QStringLiteral("vcodec"),
+                      presetFormat == QLatin1String("webm") ? QStringLiteral("libvpx-vp9")
+                                                            : QStringLiteral("libx264"));
+    }
+    if (params.value(QStringLiteral("acodec")).isEmpty()
+        && params.value(QStringLiteral("an")) != QLatin1String("1")) {
+        params.insert(QStringLiteral("acodec"),
+                      presetFormat == QLatin1String("webm") ? QStringLiteral("libopus")
+                      : presetFormat == QLatin1String("mp3") ? QStringLiteral("libmp3lame")
+                      : presetFormat == QLatin1String("wav") ? QStringLiteral("pcm_s16le")
+                                                             : QStringLiteral("aac"));
     }
     if (ToolResult check = validateParams(params, QStringLiteral("preset params")); check.isError) {
         return check;

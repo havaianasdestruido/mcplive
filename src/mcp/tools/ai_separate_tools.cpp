@@ -5,6 +5,8 @@
 
 #include "ai_separate_tools.h"
 
+#include "mcp/tools/ai_contract.h"
+
 #include "bin/abstractprojectitem.h"
 #include "bin/clipcreator.hpp"
 #include "bin/projectclip.h"
@@ -1581,9 +1583,18 @@ QJsonObject jobStatusJson(const Job &job)
 
 ToolResult startJob(const QJsonObject &args, bool dryRun)
 {
+    if (AiContract::wantsCloud(args)) {
+        return AiContract::allowCloud(args) ? AiContract::cloudUnavailable(QStringLiteral("ai_separate"))
+                                            : AiContract::cloudRefusal(QStringLiteral("ai_separate"));
+    }
     Plan plan;
     ToolResult error;
     if (!resolvePlan(args, plan, error)) {
+        if (dryRun && error.structured.value(QStringLiteral("code")).toString() == QLatin1String("no_backend")) {
+            return AiContract::dryPlan(QStringLiteral("ai_separate"),
+                                       args.value(QStringLiteral("backend")).toString().trimmed(), false,
+                                       error.structured.value(QStringLiteral("backends")).toArray());
+        }
         return error;
     }
     QJsonObject out = planJson(plan);
@@ -1615,6 +1626,11 @@ ToolResult startJob(const QJsonObject &args, bool dryRun)
     }
     if (dryRun) {
         out.insert(QStringLiteral("would_start"), true);
+        QJsonObject planObj;
+        planObj.insert(QStringLiteral("tool"), QStringLiteral("ai_separate"));
+        planObj.insert(QStringLiteral("action"), QStringLiteral("start"));
+        planObj.insert(QStringLiteral("backend"), plan.backend.id);
+        out.insert(QStringLiteral("plan"), planObj);
         out.insert(QStringLiteral("hint"),
                    QStringLiteral("Dry run: nothing was separated, imported or placed. Re-call without dry_run to start the job."));
         return ToolResult::ok(out);
@@ -1725,6 +1741,7 @@ ToolResult aiSeparate(const QJsonObject &args)
         QJsonObject out;
         out.insert(QStringLiteral("action"), action);
         out.insert(QStringLiteral("backends"), backendsJson(detectBackends()));
+        out.insert(QStringLiteral("cloud_requires_opt_in"), true);
         out.insert(QStringLiteral("ffmpeg"), ffmpegProgram().isEmpty() ? QJsonValue() : QJsonValue(ffmpegProgram()));
         out.insert(QStringLiteral("note"),
                    QStringLiteral("Detection is executable presence on PATH (or MCPLIVE_DEMUCS/MCPLIVE_SPLEETER/MCPLIVE_UVR overrides); "
@@ -1814,7 +1831,7 @@ void registerAiSeparateTools(ToolRegistry &registry)
                       prop(QStringLiteral("string"), QStringLiteral("Media file to separate (inside allowed roots). Mutually exclusive with bin_id.")));
     QJsonObject backend = prop(QStringLiteral("string"),
                                QStringLiteral("Force a backend; omit or \"auto\" to autodetect (demucs > spleeter > uvr, skipping backends that cannot produce the requested stems)."));
-    backend.insert(QStringLiteral("enum"), QJsonArray{QStringLiteral("auto"), QStringLiteral("demucs"), QStringLiteral("spleeter"), QStringLiteral("uvr")});
+    backend.insert(QStringLiteral("enum"), QJsonArray{QStringLiteral("auto"), QStringLiteral("demucs"), QStringLiteral("spleeter"), QStringLiteral("uvr"), QStringLiteral("cloud")});
     properties.insert(QStringLiteral("backend"), backend);
     properties.insert(QStringLiteral("model"),
                       prop(QStringLiteral("string"),
@@ -1873,6 +1890,8 @@ void registerAiSeparateTools(ToolRegistry &registry)
     timeout.insert(QStringLiteral("minimum"), 60);
     timeout.insert(QStringLiteral("maximum"), 86400);
     properties.insert(QStringLiteral("timeout_seconds"), timeout);
+    properties.insert(QStringLiteral("allow_cloud"),
+                      prop(QStringLiteral("boolean"), QStringLiteral("Explicit opt-in for backend \"cloud\" (no cloud backend is configured for ai_separate; without it cloud is refused).")));
     properties.insert(QStringLiteral("job_id"), prop(QStringLiteral("string"), QStringLiteral("job:<uuid> from ai_separate start (status/result/cancel).")));
 
     ToolDef def;

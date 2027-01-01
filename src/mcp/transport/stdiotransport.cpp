@@ -5,10 +5,12 @@
 
 #include "stdiotransport.h"
 
+#include <QDebug>
 #include <QJsonDocument>
 #include <QJsonParseError>
 #include <QJsonValue>
 #include <QSocketNotifier>
+#include <QTimer>
 #include <QtGlobal>
 
 #ifdef Q_OS_WIN
@@ -27,6 +29,7 @@
 #include <cerrno>
 #include <csignal>
 #include <fcntl.h>
+#include <poll.h>
 #include <unistd.h>
 #endif
 
@@ -171,6 +174,29 @@ void StdioTransport::start()
     }
     m_notifier = new QSocketNotifier(STDIN_FILENO, QSocketNotifier::Read, this);
     connect(m_notifier, &QSocketNotifier::activated, this, &StdioTransport::onStdinReadable);
+    // EOF fallback: after a long session (golden run, 111 cases) the
+    // server did not exit when the client closed stdin and had to be
+    // killed, with no shutdown log at all -- either the notifier never
+    // delivered the hangup (fd inherited/replaced by a child process,
+    // container stdin forwarding) or it was lost while the event loop
+    // was busy. Poll for POLLHUP/POLLERR with no readable data left;
+    // onStdinReadable() then drains and sees read()==0 as usual. A
+    // 250 ms poll on one fd is negligible next to tool work.
+    m_eofPollTimer = new QTimer(this);
+    m_eofPollTimer->setInterval(250);
+    connect(m_eofPollTimer, &QTimer::timeout, this, [this]() {
+        if (m_closed) {
+            return;
+        }
+        pollfd pfd{};
+        pfd.fd = STDIN_FILENO;
+        pfd.events = POLLIN;
+        if (::poll(&pfd, 1, 0) > 0 && (pfd.revents & (POLLHUP | POLLERR | POLLNVAL)) != 0 && (pfd.revents & POLLIN) == 0) {
+            qInfo("mcplive MCP stdio: stdin hangup detected by EOF poll");
+            onStdinReadable();
+        }
+    });
+    m_eofPollTimer->start();
     // Data may already be waiting (or stdin may already be at EOF, e.g. a
     // regular file): QSocketNotifier reports readiness, but check once now
     // so an immediately-closed stdin still produces closed().
@@ -228,43 +254,45 @@ void StdioTransport::onStdinReadable()
 
 void StdioTransport::processBuffer()
 {
-    // Consume by offset and remove once at the end: left()+remove(0,n)
-    // per line memmoved the whole remainder for every pipelined message
-    // (quadratic in one read chunk) and indexOf rescanned from 0.
-    qsizetype consumed = 0;
+    // processLine() is reentrant: a handler may pump the event loop
+    // while it runs (the legacy elicitation wait does), which fires
+    // onStdinReadable() again and lands back here with more bytes
+    // appended to m_buffer. So no consumption state may live in a
+    // local across processLine(): the previous offset-based version
+    // kept the already-dispatched line in m_buffer until the outer
+    // call returned, and the inner call then sliced
+    // "<dispatched line>\n<elicitation reply>" as one line, answering
+    // -32700 "garbage at the end of the document" and losing the
+    // reply (golden 35). Commit each line's removal from m_buffer
+    // before dispatching it, and re-read m_buffer/m_scanOffset from
+    // scratch on every iteration. The per-line remove(0,n) memmove is
+    // bounded by one read chunk plus a partial line, because complete
+    // lines are drained on every call.
     for (;;) {
-        const qsizetype newline = m_buffer.indexOf('\n', qMax(consumed, m_scanOffset));
-        if (newline < 0) {
-            m_scanOffset = m_buffer.size();
-            if (m_buffer.size() - consumed > kMaxLineSize) {
-                sendError(-32700, QStringLiteral("Parse error"),
-                          QStringLiteral("line exceeds maximum size of %1 bytes").arg(kMaxLineSize));
-                m_buffer.clear();
-                m_scanOffset = 0;
-                m_discardingOversizedLine = true;
-                return;
-            }
-            break;
-        }
-        const QByteArray line = m_buffer.mid(consumed, newline - consumed);
-        consumed = newline + 1;
-        m_scanOffset = consumed;
-        if (line.size() > kMaxLineSize) {
-            sendError(-32700, QStringLiteral("Parse error"),
-                      QStringLiteral("line exceeds maximum size of %1 bytes").arg(kMaxLineSize));
-            if (m_closed) {
-                return; // finishEof() already cleared m_buffer
-            }
-            continue;
-        }
-        processLine(line);
         if (m_closed) {
             return; // finishEof() already cleared m_buffer
         }
-    }
-    if (consumed > 0) {
-        m_buffer.remove(0, consumed);
-        m_scanOffset -= consumed;
+        const qsizetype newline = m_buffer.indexOf('\n', m_scanOffset);
+        if (newline < 0) {
+            m_scanOffset = m_buffer.size();
+            if (m_buffer.size() > kMaxLineSize) {
+                m_buffer.clear();
+                m_scanOffset = 0;
+                m_discardingOversizedLine = true;
+                sendError(-32700, QStringLiteral("Parse error"),
+                          QStringLiteral("line exceeds maximum size of %1 bytes").arg(kMaxLineSize));
+            }
+            return;
+        }
+        const QByteArray line = m_buffer.left(newline);
+        m_buffer.remove(0, newline + 1);
+        m_scanOffset = 0;
+        if (line.size() > kMaxLineSize) {
+            sendError(-32700, QStringLiteral("Parse error"),
+                      QStringLiteral("line exceeds maximum size of %1 bytes").arg(kMaxLineSize));
+            continue;
+        }
+        processLine(line);
     }
 }
 
@@ -381,8 +409,12 @@ void StdioTransport::finishEof(bool processPendingLine)
     // Mark closed first: answering the final line below may fail to write
     // and re-enter here, and closed() must be emitted exactly once.
     m_closed = true;
+    qInfo("mcplive MCP stdio: stdin EOF, closing transport");
     if (m_notifier) {
         m_notifier->setEnabled(false);
+    }
+    if (m_eofPollTimer) {
+        m_eofPollTimer->stop();
     }
     // A final line without trailing newline is still a message.
     if (processPendingLine && !m_buffer.isEmpty() && !m_discardingOversizedLine) {

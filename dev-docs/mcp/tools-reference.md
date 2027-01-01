@@ -2,7 +2,7 @@
 
 # MCP tools reference
 
-61 tools, in registration order (a later registration with the same name replaces the earlier definition). Generated from the ToolDef sources; `tools/list` on a running server is the ground truth. Times are integer frames at the project fps; ids are stable prefixed strings (`clip:`, `track:`, `bin:`, `sequence:`, `effect:`, `composition:`).
+63 tools, in registration order (a later registration with the same name replaces the earlier definition). Generated from the ToolDef sources; `tools/list` on a running server is the ground truth. Times are integer frames at the project fps; ids are stable prefixed strings (`clip:`, `track:`, `bin:`, `sequence:`, `effect:`, `composition:`).
 
 | Tool | Title | Actions | Read-only |
 |---|---|---|---|
@@ -67,6 +67,8 @@
 | [`ai_interpolate`](#ai_interpolate) | AI frame interpolation | `backends`, `start`, `status`, `result`, `cancel` | no |
 | [`ai_generate`](#ai_generate) | Generate image/video with AI | `start`, `status`, `result`, `cancel`, `backends` | no |
 | [`ai_search`](#ai_search) | AI semantic bin search | `backends`, `index`, `status`, `query`, `cancel` | no |
+| [`artcraft`](#artcraft) | ArtCraft suite | — | no |
+| [`agentic`](#agentic) | Live agentic mode | `enable`, `disable`, `pause`, `resume`, `status`, `events` | no |
 
 ## app_status
 
@@ -573,7 +575,7 @@ Actions: `set`, `list`, `remove`, `move`
 | `value` | ? |  | Keyframe value for set. Numeric parameters: a finite number in raw MLT units (not display units) - a string never bypasses the range check. Rect parameters: "x y width height opacity" (4-5 whitespace-separated numbers, width/height > 0, opacity 0..1, components within +/-1000000 px); point parameters: "x y"; color parameters: "#RRGGBB" or "#AARRGGBB". Out-of-range errors teach the valid range and default. |
 | `offset` | integer |  | list: skip this many keyframes (pagination). |
 | `limit` | integer |  | list: max keyframes returned (default 1000, max 10000); keyframes_total/keyframes_truncated report the full count. |
-| `interpolation` | enum (`linear`, `smooth`, `smooth_natural`, `hold`, `bounce_in`, `bounce_out`, `cubic_in`, `cubic_out`, `exponential_in`, `exponential_out`, `circular_in`, `circular_out`, `elastic_in`, `elastic_out`) |  | Interpolation from this keyframe to the next (default linear). |
+| `interpolation` | enum (`linear`, `smooth`, `smooth_loose`, `smooth_natural`, `hold`, `bounce_in`, `bounce_out`, `cubic_in`, `cubic_out`, `exponential_in`, `exponential_out`, `circular_in`, `circular_out`, `elastic_in`, `elastic_out`) |  | Interpolation from this keyframe to the next (default linear). |
 
 _also accepts the shared mutation args (dry_run, expected_revision, confirm_token)._
 
@@ -1027,6 +1029,7 @@ Actions: `catalog`, `list`, `status`, `download`, `remove`
 | `model_id` | string |  | Catalog id, e.g. "whisper-cpp-base" (status/download/remove). Discover ids via action "catalog". |
 | `local_only` | boolean |  | catalog only: hide cloud entries. Local is always preferred; cloud is opt-in and paid. |
 | `allow_cloud` | boolean |  | download only: explicit user opt-in for a cloud entry. Without it cloud entries are refused; with it there is still nothing to download (set the api_key_env instead). |
+| `dry_run` | boolean |  | download only: return the download plan and download nothing (succeeds even when no download source is available). |
 | `force` | boolean |  | download only: re-download even when already installed (replaces current files). |
 | `confirm_token` | string |  | Confirmation token from a previous confirmation_required error (remove). Repeat the identical call with it. |
 
@@ -1114,7 +1117,7 @@ Actions: `start`, `status`, `result`, `cancel`, `backends`
 | `bin_id` | string |  | bin:<uuid> from bin_list. Mutually exclusive with path. |
 | `path` | string |  | Image/video file to matte (inside allowed roots). Mutually exclusive with bin_id. |
 | `output_path` | string |  | Where the alpha result lands (inside allowed write roots; extension must match output_format). Omit for "<source>-nobg.<ext>" next to the source. The file appears only on success. |
-| `backend` | enum (`rembg`, `rvm`, `modnet`) |  | Force a backend; omit to autodetect (rembg, then rvm for video / modnet for stills). rvm = RobustVideoMatting (recurrent, temporally stable, people); modnet = portrait matting. |
+| `backend` | enum (`rembg`, `rvm`, `modnet`, `cloud`) |  | Force a backend; omit to autodetect (rembg, then rvm for video / modnet for stills). rvm = RobustVideoMatting (recurrent, temporally stable, people); modnet = portrait matting. |
 | `model` | string |  | rembg model name (default u2net; birefnet-general for quality, u2net_human_seg for people, bria-rmbg only explicitly -- it needs a paid BRIA licence for commercial use), or ONNX model file path for rvm/modnet (else MCPLIVE_RVM_ONNX / MCPLIVE_MODNET_ONNX). |
 | `edge_mode` | enum (`none`, `decontaminate`, `alpha_matting`, `vitmatte`) |  | rembg edge refinement: decontaminate (-dc, colour halo), alpha_matting (-a, hair/fur shape, slow), vitmatte (-vm, neural, extra download). Default none. |
 | `alpha_threshold` | number |  | Alpha threshold 0..0.95: alpha at/below it becomes fully transparent, the rest is rescaled. Cleans faint background residue. Default 0. Needs Python Pillow+numpy. |
@@ -1125,6 +1128,8 @@ Actions: `start`, `status`, `result`, `cancel`, `backends`
 | `keep_audio` | boolean |  | Carry the source audio (trimmed to the frame range) into the output video. Default true. |
 | `add_to_bin` | boolean |  | Import the result into the project bin as one undo step. Default true; false only writes the file. |
 | `overwrite` | boolean |  | Replace an existing explicit output_path (only once matting succeeds). Default false. |
+| `allow_cloud` | boolean |  | Explicit opt-in for backend "cloud" (no cloud matting backend is configured; without it cloud is refused). |
+| `dry_run` | boolean |  | Start only: return the plan and run nothing (succeeds even with no backend installed). |
 | `job_id` | string |  | job:<uuid> from ai_matting start (status/result/cancel). |
 
 ## ai_upscale
@@ -1143,7 +1148,7 @@ Actions: `backends`, `start`, `status`, `result`, `cancel`
 | `bin_id` | string |  | bin:<uuid> from bin_list. Mutually exclusive with path. |
 | `path` | string |  | Video or image file to upscale (inside allowed roots). Mutually exclusive with bin_id. |
 | `scale` | integer |  | Upscale factor: 2 or 4 (default 2). 4x costs much more GPU time than 2x. |
-| `backend` | string (`realesrgan-ncnn`, `waifu2x-ncnn`) |  | Force a backend; omit to autodetect (Real-ESRGAN first, then waifu2x). |
+| `backend` | string (`realesrgan-ncnn`, `waifu2x-ncnn`, `cloud`) |  | Force a backend; omit to autodetect (Real-ESRGAN first, then waifu2x). |
 | `model` | string |  | Installed model name (see action "backends"; e.g. realesrgan-x4plus, realesrgan-x4plus-anime, models-cunet). Omit for the backend default. |
 | `output_path` | string |  | Output file inside write allowed-roots (.mp4/.mov/.mkv/.webm video, .png/.jpg/.webp image). Default: <source>-upscale<scale>x next to the source. Never the source path itself. |
 | `denoise` | integer |  | waifu2x only: denoise level -1 (none, default) to 3 (models-cunet; upconv models -1..1). |
@@ -1155,6 +1160,7 @@ Actions: `backends`, `start`, `status`, `result`, `cancel`
 | `dry_run` | boolean |  | Plan start (probe + estimate + warnings) without upscaling or starting a job. |
 | `confirm_token` | string |  | Single-use token from a confirmation_required response. |
 | `expected_revision` | integer |  | Accepted for consistency; the job snapshots the source file path. |
+| `allow_cloud` | boolean |  | Explicit opt-in for backend "cloud" (no cloud upscale backend is configured; without it cloud is refused). |
 | `job_id` | string |  | job:<uuid> from ai_upscale start (status/result/cancel). |
 
 ## ai_stabilize
@@ -1174,7 +1180,7 @@ Actions: `start`, `status`, `result`, `cancel`, `backends`
 | `bin_id` | string |  | bin:<uuid> from bin_list. Mutually exclusive with clip_id/path. |
 | `path` | string |  | Media file to stabilize (inside allowed roots). Mutually exclusive with clip_id/bin_id. |
 | `sequence_id` | string |  | sequence:<uuid> for clip_id; omit for the active sequence. |
-| `backend` | enum (`auto`, `mlt-vidstab`, `ffmpeg-vidstab`, `ffmpeg-deshake`, `frei0r-bigsh0t-360`, `gyroflow`) |  | Force a backend; omit/auto picks mlt-vidstab, then ffmpeg-vidstab, then ffmpeg-deshake (effect output: mlt-vidstab; rolling_shutter: ffmpeg-deshake; .mp4 output_path: ffmpeg-vidstab). frei0r-bigsh0t-360 is 360-only and never auto. |
+| `backend` | enum (`auto`, `mlt-vidstab`, `ffmpeg-vidstab`, `ffmpeg-deshake`, `frei0r-bigsh0t-360`, `gyroflow`, `cloud`) |  | Force a backend; omit/auto picks mlt-vidstab, then ffmpeg-vidstab, then ffmpeg-deshake (effect output: mlt-vidstab; rolling_shutter: ffmpeg-deshake; .mp4 output_path: ffmpeg-vidstab). frei0r-bigsh0t-360 is 360-only and never auto. |
 | `output_mode` | enum (`new_clip`, `effect`, `file`) |  | new_clip (default): stabilized clip added to the bin, source never replaced. effect: apply vidstab/bigsh0t effect to clip_id as one undo step. file: write the file only, no project mutation. |
 | `smoothness` | integer |  | Smoothness 0..100 (default 50). Maps to vidstab smoothing frames 0..30 (50 -> 15), deshake search radius, and bigsh0t smoothing frames. |
 | `crop_mode` | enum (`zoom`, `black`, `keep`) |  | Border handling: zoom (default, optimal zoom hides borders), black (black borders), keep (keep border area). |
@@ -1185,6 +1191,7 @@ Actions: `start`, `status`, `result`, `cancel`, `backends`
 | `out_frame` | integer |  | Range end, integer frame inclusive. With in_frame; defaults to the clip out-point for clip_id, whole file otherwise. |
 | `output_path` | string |  | Output file (inside allowed write roots, never overwritten). .mlt for mlt-vidstab, .mp4/.mkv/.mov for ffmpeg backends. Omit for a uniquified <source>-stabilized.* next to the source. Not for output_mode=effect. |
 | `analysis_path` | string |  | Analysis file (.trf for vidstab, .bigsh0t360motion for bigsh0t; inside allowed write roots, never overwritten). Omit for the default next to the output/source. |
+| `allow_cloud` | boolean |  | Explicit opt-in for backend "cloud" (no cloud stabilize backend is configured; without it cloud is refused). |
 | `job_id` | string |  | job:<uuid> from ai_stabilize start (status/result/cancel). |
 
 _also accepts the shared mutation args (dry_run, expected_revision, confirm_token)._
@@ -1203,7 +1210,7 @@ Actions: `backends`, `start`, `status`, `result`, `cancel`
 |---|---|---|---|
 | `action` | string (`backends`, `start`, `status`, `result`, `cancel`) | yes | backends: report probed detection backends (ffmpeg-scene, yolo-onnx, mediapipe) with licenses/install steps. start: begin async detection {kind, bin_id\|path} -> job_id. status/result/cancel: by job_id. |
 | `kind` | string (`scenes`, `objects`, `faces`) |  | What to detect (start): scenes = ffmpeg scene-score cuts; objects = labeled boxes (YOLO ONNX / MediaPipe); faces = face boxes, position only, never identification. |
-| `backend` | string (`ffmpeg-scene`, `yolo-onnx`, `mediapipe`) |  | Force a backend; omit to autodetect for the kind. |
+| `backend` | string (`ffmpeg-scene`, `yolo-onnx`, `mediapipe`, `cloud`) |  | Force a backend; omit to autodetect for the kind. |
 | `bin_id` | string |  | bin:<uuid> from bin_list. Mutually exclusive with path. |
 | `path` | string |  | Media file to detect in (inside allowed roots). Mutually exclusive with bin_id. |
 | `model` | string |  | Model file path: .onnx for yolo-onnx (YOLOX Apache-2.0 preferred; Ultralytics YOLO is AGPL-3.0), .tflite for mediapipe tasks. Omit to use MCPLIVE_YOLO_ONNX_MODEL / MCPLIVE_MEDIAPIPE_MODEL or a single file in the ai-models folder. Also accepted by backends to check a specific model. |
@@ -1216,6 +1223,8 @@ Actions: `backends`, `start`, `status`, `result`, `cancel`
 | `max_detections` | integer |  | Maximum detections/cuts in result (default 2000); count/truncated report the rest. |
 | `track` | boolean |  | Group detections into positional IoU tracks (default true). Tracks are continuity, not identity. |
 | `track_iou` | number |  | Minimum box IoU to continue a track between samples (default 0.3). |
+| `allow_cloud` | boolean |  | Explicit opt-in for backend "cloud" (no cloud detect backend is configured; without it cloud is refused). |
+| `dry_run` | boolean |  | Start only: return the plan and run nothing (succeeds even with no backend installed). |
 | `job_id` | string |  | job:<uuid> from ai_detect start (status/result/cancel). |
 
 ## ai_silence
@@ -1235,7 +1244,7 @@ Actions: `backends`, `start`, `status`, `result`, `apply`, `cancel`
 | `sequence_id` | string |  | Sequence holding clip_id (sequence:<uuid>); omit for the active sequence. |
 | `bin_id` | string |  | start: bin:<uuid> from bin_list. Mutually exclusive with clip_id/path. |
 | `path` | string |  | start: media file to detect on (inside allowed roots). Mutually exclusive with clip_id/bin_id. |
-| `backend` | string (`auto`, `silero`, `webrtc`, `ffmpeg`) |  | Force a backend; omit/auto = Silero VAD, then WebRTC VAD, then the declared ffmpeg silencedetect fallback (energy threshold, NOT VAD). |
+| `backend` | string (`auto`, `silero`, `webrtc`, `ffmpeg`, `cloud`) |  | Force a backend; omit/auto = Silero VAD, then WebRTC VAD, then the declared ffmpeg silencedetect fallback (energy threshold, NOT VAD). |
 | `threshold` | ? |  | VAD speech-probability limiar in [0,1], default 0.5. Higher = stricter speech gate (more counted as silence). Ignored by the ffmpeg fallback (use noise_db). |
 | `noise_db` | ? |  | ffmpeg fallback silence limiar in dB, [-90,0], default -40. Ignored by VAD backends (use threshold). |
 | `min_silence_frames` | ? |  | Shortest silence worth reporting/cutting, in project frames. Default 12. |
@@ -1243,6 +1252,7 @@ Actions: `backends`, `start`, `status`, `result`, `apply`, `cancel`
 | `padding_frames` | ? |  | Respiro: frames of silence kept on each side of every cut. Default 3 at start; apply may override. |
 | `vad_aggressiveness` | ? |  | WebRTC VAD aggressiveness 0..3. Omit to derive it from threshold (0.5 -> 2). |
 | `model_path` | string |  | Silero .onnx model file (inside allowed roots) for the onnxruntime variant; or set MCPLIVE_SILERO_MODEL. Omit to use the silero_vad Python package. |
+| `allow_cloud` | boolean |  | Explicit opt-in for backend "cloud" (no cloud silence backend is configured; without it cloud is refused). |
 | `job_id` | string |  | job:<uuid> from ai_silence start (status/result/apply/cancel). |
 | `ripple_all_tracks` | boolean |  | apply: extract each cut on every unlocked track (keeps A/V in sync). Default true; false cuts only the clip's track. |
 | `refresh` | boolean |  | backends: re-probe Python interpreters instead of using the cached detection. |
@@ -1264,7 +1274,7 @@ Actions: `backends`, `start`, `status`, `result`, `cancel`
 | `action` | string (`backends`, `start`, `status`, `result`, `cancel`) |  | backends: report detected Demucs/Spleeter/UVR (audio-separator) CLIs. start: begin async separation of bin_id\|path -> job_id (dry_run validates and plans only). status/result/cancel: by job_id. |
 | `bin_id` | string |  | bin:<uuid> from bin_list. Mutually exclusive with path. |
 | `path` | string |  | Media file to separate (inside allowed roots). Mutually exclusive with bin_id. |
-| `backend` | string (`auto`, `demucs`, `spleeter`, `uvr`) |  | Force a backend; omit or "auto" to autodetect (demucs > spleeter > uvr, skipping backends that cannot produce the requested stems). |
+| `backend` | string (`auto`, `demucs`, `spleeter`, `uvr`, `cloud`) |  | Force a backend; omit or "auto" to autodetect (demucs > spleeter > uvr, skipping backends that cannot produce the requested stems). |
 | `model` | string |  | Model: Demucs name (htdemucs, htdemucs_ft, htdemucs_6s for guitar/piano, mdx_extra...), Spleeter 2stems/4stems/5stems (optionally -16kHz), or UVR model filename (UVR-MDX-NET-Inst_HQ_3.onnx...). Omit to derive from stems/backend default. First use may download the model. |
 | `stems` | array |  | Stems to keep: vocals, drums, bass, other, piano, guitar, instrumental (aliases accompaniment/no_vocals). instrumental only pairs with vocals. Omit for the backend/model default set. |
 | `format` | string (`wav`, `flac`, `mp3`) |  | Stem file format (default wav). |
@@ -1279,6 +1289,7 @@ Actions: `backends`, `start`, `status`, `result`, `cancel`
 | `track_id` | string |  | First audio track for placement (track:<id> from timeline_get); stems go on successive unlocked audio tracks from there. Omit for the first unlocked audio tracks. |
 | `frame` | integer |  | Timeline placement start frame (default 0). |
 | `timeout_seconds` | integer |  | Separator timeout in seconds, 60..86400 (default 7200). |
+| `allow_cloud` | boolean |  | Explicit opt-in for backend "cloud" (no cloud backend is configured for ai_separate; without it cloud is refused). |
 | `job_id` | string |  | job:<uuid> from ai_separate start (status/result/cancel). |
 
 _also accepts the shared mutation args (dry_run, expected_revision, confirm_token)._
@@ -1298,13 +1309,14 @@ Actions: `start`, `status`, `result`, `cancel`, `backends`
 | `action` | string (`start`, `status`, `result`, `cancel`, `backends`) | yes | backends: report detected denoise backends. start: begin async denoise of bin_id\|path -> job_id. status/result/cancel: by job_id. |
 | `bin_id` | string |  | bin:<uuid> from bin_list. Mutually exclusive with path. |
 | `path` | string |  | Media file to denoise (inside allowed roots). Mutually exclusive with bin_id. |
-| `backend` | string (`auto`, `deepfilternet`, `rnnoise`, `ffmpeg-afftdn`) |  | auto (default): DeepFilterNet, else RNNoise, else the declared non-AI ffmpeg afftdn fallback. Forcing an unavailable backend errors with no_backend instead of substituting. |
+| `backend` | string (`auto`, `deepfilternet`, `rnnoise`, `ffmpeg-afftdn`, `cloud`) |  | auto (default): DeepFilterNet, else RNNoise, else the declared non-AI ffmpeg afftdn fallback. Forcing an unavailable backend errors with no_backend instead of substituting. |
 | `strength` | ? |  | Suppression strength 0..1 (default 0.7). DeepFilterNet: attenuation limit 4..36 dB (1 = unlimited). afftdn: nr 3..30 dB, nf -50..-35 dB. arnndn: native mix. rnnoise_demo has no knob: strength scales the wet mix. |
 | `mix` | ? |  | Wet proportion 0..1 in the final dry/wet blend (default 1 = fully denoised; 0.7 keeps some room tone). |
 | `model` | string |  | Explicit backend only. DeepFilterNet: model tar.gz path (deep-filter) or model name/dir (deepFilter). RNNoise: .rnnn model path for ffmpeg arnndn. Env defaults: MCPLIVE_DEEPFILTER_MODEL / |
 | `output_path` | string |  | Output .wav path inside the allowed roots; must not exist (never overwrites). Default: <source>-denoised-<backend>.wav beside the source, uniquified. |
 | `add_to_bin` | boolean |  | Add the result to the bin as a new clip in one undo step (default true; needs an open project). false only writes the WAV file. |
 | `dry_run` | boolean |  | Validate and report the plan (backend, output_path) without starting a job. |
+| `allow_cloud` | boolean |  | Explicit opt-in for backend "cloud" (no cloud backend is configured for ai_denoise; without it cloud is refused). |
 | `job_id` | string |  | job:<uuid> from ai_denoise start (status/result/cancel). |
 
 ## ai_colorize
@@ -1322,7 +1334,7 @@ Actions: `start`, `status`, `result`, `cancel`, `backends`
 | `action` | string (`start`, `status`, `result`, `cancel`, `backends`) | yes | start: begin async colorization of bin_id\|path -> job_id. status/result/cancel: by job_id. backends: report detected DDColor/DeOldify installs. |
 | `bin_id` | string |  | bin:<uuid> from bin_list. Mutually exclusive with path. |
 | `path` | string |  | Video file to colorize (inside allowed roots). Mutually exclusive with bin_id. |
-| `backend` | string (`ddcolor`, `deoldify`) |  | Force a backend; omit to autodetect (ddcolor first, then deoldify). |
+| `backend` | string (`ddcolor`, `deoldify`, `cloud`) |  | Force a backend; omit to autodetect (ddcolor first, then deoldify). |
 | `model` | string |  | DDColor: ddcolor_modelscope\|ddcolor_paper\|ddcolor_artistic\|ddcolor_paper_tiny or a local checkpoint path. DeOldify: artistic\|stable. Omit for the backend default. |
 | `output_path` | string |  | Where to write the colorized MP4 (inside allowed roots, must not exist; never overwritten). Default: <source-stem>-colorized.mp4 next to the source. |
 | `start_frame` | integer |  | First frame to colorize, integer frames at the project fps from the file start. Default 0. |
@@ -1335,6 +1347,8 @@ Actions: `start`, `status`, `result`, `cancel`, `backends`
 | `include_audio` | boolean |  | Mux the original audio (same range) into the result. Default true. |
 | `add_to_bin` | boolean |  | Import the result as a new bin clip in one undoable step. Default true; false only writes the file. |
 | `folder_id` | string |  | Bin folder for the new clip (folder:<id> from bin_list). Default: bin root. |
+| `allow_cloud` | boolean |  | Explicit opt-in for backend "cloud" (no cloud colorize backend is configured; without it cloud is refused). |
+| `dry_run` | boolean |  | Start only: return the plan and run nothing (succeeds even with no backend installed). |
 | `job_id` | string |  | job:<uuid> from ai_colorize start (status/result/cancel). |
 
 ## ai_interpolate
@@ -1353,12 +1367,13 @@ Actions: `backends`, `start`, `status`, `result`, `cancel`
 | `bin_id` | string |  | bin:<uuid> from bin_list. Mutually exclusive with path. |
 | `path` | string |  | Video file to interpolate (inside allowed roots). Mutually exclusive with bin_id. |
 | `factor` | integer |  | Frame-rate multiplier: 2 or 4 (default 2). Target fps is the exact rational source fps times this factor; duration and audio are preserved. |
-| `backend` | string (`auto`, `rife-ncnn`, `dain-ncnn`, `ffmpeg-minterpolate`) |  | Force a backend; omit/auto prefers rife-ncnn, then dain-ncnn, then the declared non-AI ffmpeg-minterpolate |
+| `backend` | string (`auto`, `rife-ncnn`, `dain-ncnn`, `ffmpeg-minterpolate`, `cloud`) |  | Force a backend; omit/auto prefers rife-ncnn, then dain-ncnn, then the declared non-AI ffmpeg-minterpolate |
 | `model` | string |  | RIFE model name (e.g. rife-v4.6) or model directory path; DAIN model directory path. Omit for the detected default. |
 | `output_path` | string |  | Output .mp4/.mkv/.mov inside the write roots. Omit to derive <source>-interp<factor>x-<backend>.mp4 next to the source. |
 | `overwrite` | boolean |  | Replace output_path if it exists (default false; derived names are uniquified instead). |
 | `add_to_bin` | boolean |  | Import the result as a NEW bin clip in one undo step when done (default true; original untouched). false writes only the file. |
 | `allow_fallback` | boolean |  | Allow the declared non-AI ffmpeg minterpolate fallback when no RIFE/DAIN backend is installed (default true). false fails with no_backend instead of using classical interpolation. |
+| `allow_cloud` | boolean |  | Explicit opt-in for backend "cloud" (no cloud backend is configured for ai_interpolate; without it cloud is refused). |
 | `job_id` | string |  | job:<uuid> from ai_interpolate start (status/result/cancel). |
 
 _also accepts the shared mutation args (dry_run, expected_revision, confirm_token)._
@@ -1424,4 +1439,30 @@ Actions: `backends`, `index`, `status`, `query`, `cancel`
 | `force_reindex` | boolean |  | index: ignore the hash-keyed cache and re-embed (default false). |
 | `top_k` | ? |  | query: max clips/frames returned (default 20). |
 | `min_score` | ? |  | query: minimum cosine score for a frame hit (default 0). |
+| `allow_cloud` | boolean |  | Explicit opt-in for backend "cloud" (no cloud search backend is configured; without it cloud is refused). |
+| `dry_run` | boolean |  | index only: return the plan and index nothing (succeeds even with no backend installed). |
 | `allow_fallback` | boolean |  | query: when no backend/index is available, fall back to declared filename/tag matching (default true). |
+
+## artcraft
+
+**ArtCraft suite**
+
+Proxy to ArtCraft apps' MCP servers: list installed apps and the craft-ai-mcp gateway, list tools, call a tool. via=direct uses <app>-cli mcp, via=gateway uses craft-ai-mcp --stdio (tool names are the gateway's own), via=auto (default) prefers direct and falls back to the gateway. action=call is destructive-classified: it needs the confirm_token flow and its nested arguments paths must stay inside the allowed roots.
+
+source: `src/mcp/tools/artcraft_tools.cpp` · annotations: destructiveHint=true, openWorldHint=true
+
+## agentic
+
+**Live agentic mode**
+
+Control the live agentic mode (Phase 19): action "enable" {speed: realtime|fast|instant} makes every successful mutation push one notifications/agentic/event {tool, action, revision} after its response and records it in the audit trail (action "events"); "pause" refuses new mutations with an agentic_paused error while reads and status keep working, "resume" reopens the gate, "disable" stops events and clears any pause. Works headless (speed instant); presentation (cursor/highlight/panel) is GUI-only.
+
+source: `src/mcp/tools/agentic_tools.cpp` · annotations: readOnlyHint=false, destructiveHint=false, idempotentHint=false, openWorldHint=false
+
+Actions: `enable`, `disable`, `pause`, `resume`, `status`, `events`
+
+| Argument | Type | Required | Description |
+|---|---|---|---|
+| `action` | string (`enable`, `disable`, `pause`, `resume`, `status`, `events`) | yes | enable {speed?}: turn live agentic mode on. disable: turn it off (clears pause). pause/resume: gate mutations while enabled (paused mutations are refused, reads keep working). status: enabled/paused/speed/current_step/next_step. events {limit?}: audit trail of mutations recorded while enabled. |
+| `speed` | string |  | enable only: presentation speed "realtime" \| "fast" \| "instant" (instant = no pacing, headless-safe). Aliases real-time/accelerated are accepted. |
+| `limit` | integer |  | events only: max trail entries returned (default 50). |

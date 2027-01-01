@@ -2223,10 +2223,34 @@ ToolResult startJob(const QJsonObject &args)
         Plan plan;
         ToolResult error;
         if (!resolvePlan(args, plan, error)) {
+            // Dry run plans even with no backend installed (contract):
+            // validation errors still teach, availability does not block.
+            if (dryRun && error.structured.value(QStringLiteral("code")).toString() == QLatin1String("no_backend")) {
+                QJsonObject planObj;
+                planObj.insert(QStringLiteral("tool"), QStringLiteral("ai_voice"));
+                planObj.insert(QStringLiteral("action"), QStringLiteral("start"));
+                const QString wanted = args.value(QStringLiteral("backend")).toString().trimmed();
+                planObj.insert(QStringLiteral("backend"), wanted.isEmpty() ? QStringLiteral("autodetect-local") : wanted);
+                planObj.insert(QStringLiteral("backend_available"), false);
+                QJsonObject out;
+                out.insert(QStringLiteral("action"), QStringLiteral("start"));
+                out.insert(QStringLiteral("dry_run"), true);
+                out.insert(QStringLiteral("plan"), planObj);
+                out.insert(QStringLiteral("backends"), error.structured.value(QStringLiteral("backends")));
+                out.insert(QStringLiteral("note"),
+                           QStringLiteral("Dry run: no voice backend is installed, so a real start would fail with no_backend; "
+                                          "nothing synthesized, no file written, no job created."));
+                return ToolResult::ok(out);
+            }
             return error;
         }
         if (dryRun) {
             QJsonObject out = planJson(plan);
+            QJsonObject planObj;
+            planObj.insert(QStringLiteral("tool"), QStringLiteral("ai_voice"));
+            planObj.insert(QStringLiteral("action"), QStringLiteral("start"));
+            planObj.insert(QStringLiteral("backend"), plan.backend);
+            out.insert(QStringLiteral("plan"), planObj);
             out.insert(QStringLiteral("action"), QStringLiteral("start"));
             out.insert(QStringLiteral("would_synthesize"), true);
             out.insert(QStringLiteral("note"),
@@ -2447,6 +2471,7 @@ ToolResult aiVoice(const QJsonObject &args)
         QJsonObject out;
         out.insert(QStringLiteral("action"), action);
         out.insert(QStringLiteral("backends"), backendsJson(detectBackends()));
+        out.insert(QStringLiteral("cloud_requires_opt_in"), true);
         const QString ffmpeg = ffmpegProgram();
         out.insert(QStringLiteral("ffmpeg"), ffmpeg.isEmpty() ? QJsonValue() : QJsonValue(ffmpeg));
         out.insert(QStringLiteral("note"),

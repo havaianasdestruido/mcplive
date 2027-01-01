@@ -16,6 +16,7 @@
 #include <QSet>
 #include <QPointer>
 #include <QTimer>
+#include <QVector>
 
 namespace Mcp
 {
@@ -62,6 +63,7 @@ struct State {
     // walk every client 150 ms later just to deliver nothing.
     int revisionInterest = 0;
     QSet<ListKind> pendingLists;
+    QVector<QJsonObject> pendingAgenticEvents;
     QElapsedTimer pendingSince;
     bool flushing = false;
 };
@@ -576,6 +578,30 @@ void notifyListChanged(ListKind kind)
     scheduleFlush();
 }
 
+void queueAgenticEvent(const QJsonObject &params)
+{
+    state().pendingAgenticEvents.append(params);
+}
+
+void flushAgenticEvents()
+{
+    State &s = state();
+    if (s.pendingAgenticEvents.isEmpty() || s.clients.isEmpty()) {
+        s.pendingAgenticEvents.clear();
+        return;
+    }
+    const QVector<QJsonObject> pending = s.pendingAgenticEvents;
+    s.pendingAgenticEvents.clear();
+    std::vector<Delivery> deliveries;
+    for (const Client &client : s.clients) {
+        for (const QJsonObject &params : pending) {
+            deliveries.push_back({client.send, makeNotification(QStringLiteral("notifications/agentic/event"), params,
+                                                                 QJsonValue(QJsonValue::Undefined))});
+        }
+    }
+    deliver(deliveries);
+}
+
 void flushPending()
 {
     State &s = state();
@@ -594,6 +620,7 @@ void flushPending()
     const QSet<ListKind> lists = s.pendingLists;
     s.revisionPending = false;
     s.pendingLists.clear();
+    s.pendingAgenticEvents.clear();
     s.pendingSince.invalidate();
 
     // Build each distinct message once per flush and share it across

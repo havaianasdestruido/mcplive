@@ -229,12 +229,36 @@ conformance run or a real client objects. `ttl`/`pollInterval`
 units (assumed ms) and empty capability object sub-flags remain
 unverified against the dated schema — honest under-pinning.
 
+### Re-run 2026-12-31 (acceptance)
+
+Suite 0.2.0 (still latest on npm) re-run on both revisions against
+the integration build (`8fcc55b`) via the proxy recipe above.
+Legacy 2025-11-25: 31 active scenarios, 43 checks pass / 21 fail,
+all 21 failures single fixture-name checks. Modern 2026-07-28:
+37 scenarios, 77 pass / 28 fail after the fix below (31 before).
+Every `wire-schema-valid` check passes on both wires.
+
+One real bug was hiding inside the whole-scenario
+`server-stateless` baseline: the server advertised
+`resources.subscribe=true` on HTTP while `subscriptions/listen`
+answered -32601 there (the HTTP transport cannot push; only
+stdio/GUI register a notifications client). Fixed by advertising
+`subscribe=false` on transports without a registered notifications
+channel; the three subscription checks now SKIP instead of FAIL,
+and `server-stateless` is narrowed to its four fixture-gated
+checks. Baselines are now per-check throughout.
+`input-required-result-missing-input-response` and
+`-ignore-extra-params` are WARNING-only but stay baselined: the
+runner counts WARNING as a failure for baseline matching.
+`server-sse-polling` (not in the active suite) passes a forced
+single-scenario run, so its entry was removed as stale.
+
 ### Next run checklist
 
 1. Re-run both revisions (proxy recipe above); triage
    `checks.json`.
-2. Remove CANDIDATE entries that now pass; narrow survivors to
-   per-check entries (`- scenario:check-id`) where only the
-   fixture-name check fails.
-3. Any failure outside the baseline is a bug; any baseline entry
+2. Any failure outside the baseline is a bug; any baseline entry
    that passes must leave in the same commit.
+3. `--requirements <revision>` (48/69 frozen scenarios) has no
+   baseline yet; it needs its own triage before any conformance
+   claim.

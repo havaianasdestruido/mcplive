@@ -1,6 +1,6 @@
 {
-  "name": "ai_search backends/validation/dry_run/cloud/no_backend",
-  "description": "Phase 15: ai_search backends is honest (available/detail per backend, cloud_requires_opt_in, first backend captured and spent as $capture:backend_name); invalid start teaches the offending argument; status without job_id teaches job_id; dry_run start returns a plan and runs nothing (succeeds even with no backend installed); backend=cloud without allow_cloud:true is refused (cloud_opt_in_required, naming allow_cloud); a real local start with no backend/model installed fails honestly (no_backend + backends array) instead of faking a job; unknown job_id teaches. Assumes CI has no AI backend/model installed, like 59-transcribe-gate; success-path job/result is not pinned here (needs a real backend fixture).",
+  "name": "ai_search backends/index/query gates",
+  "description": "Phase 15 ai_search production contract: backends honest with cloud_requires_opt_in, query validation teaches text, status without job_id is the index-cache summary, dry_run index plans without indexing, cloud without allow_cloud refused, query forcing an unavailable backend with allow_fallback:false fails no_backend with backends, unknown job status errors. No model is downloaded and nothing is indexed.",
   "restart": true,
   "steps": [
     {
@@ -49,34 +49,10 @@
       }
     },
     {
-      "note": "insert",
-      "send": {
-        "jsonrpc": "2.0",
-        "id": 832,
-        "method": "tools/call",
-        "params": {
-          "name": "clip_insert",
-          "arguments": {
-            "bin_id": "$capture:bin_id",
-            "track_id": "track:3",
-            "frame": 0
-          }
-        }
-      },
-      "expect": {
-        "result": {
-          "isError": false
-        }
-      },
-      "capture": {
-        "clip_id": "result.structuredContent.clip_id"
-      }
-    },
-    {
       "note": "backends honest",
       "send": {
         "jsonrpc": "2.0",
-        "id": 833,
+        "id": 1,
         "method": "tools/call",
         "params": {
           "name": "ai_search",
@@ -91,32 +67,24 @@
           "structuredContent": {
             "action": "backends",
             "cloud_requires_opt_in": true,
-            "backends": [
-              {
-                "backend": "$nonempty_string",
-                "available": "$type:boolean",
-                "detail": "$nonempty_string"
-              }
-            ]
+            "backends": "$type:array"
           }
         }
       },
       "capture": {
-        "backend_name": "result.structuredContent.backends.0.backend"
+        "backend": "result.structuredContent.backends.0.backend"
       }
     },
     {
-      "note": "validation teaches",
+      "note": "query validation teaches text",
       "send": {
         "jsonrpc": "2.0",
-        "id": 834,
+        "id": 1,
         "method": "tools/call",
         "params": {
           "name": "ai_search",
           "arguments": {
-            "action": "start",
-            "query": "red",
-            "limit": 0
+            "action": "query"
           }
         }
       },
@@ -126,17 +94,17 @@
           "content": [
             {
               "type": "text",
-              "text": "$contains:limit"
+              "text": "$contains:text"
             }
           ]
         }
       }
     },
     {
-      "note": "status without job_id teaches",
+      "note": "status without job_id is index summary",
       "send": {
         "jsonrpc": "2.0",
-        "id": 835,
+        "id": 1,
         "method": "tools/call",
         "params": {
           "name": "ai_search",
@@ -147,29 +115,25 @@
       },
       "expect": {
         "result": {
-          "isError": true,
-          "content": [
-            {
-              "type": "text",
-              "text": "$contains:job_id"
-            }
-          ]
+          "isError": false,
+          "structuredContent": {
+            "action": "status",
+            "indexed_clips": "$type:integer"
+          }
         }
       }
     },
     {
-      "note": "dry_run plans, runs nothing",
+      "note": "dry_run index plans, indexes nothing",
       "send": {
         "jsonrpc": "2.0",
-        "id": 836,
+        "id": 1,
         "method": "tools/call",
         "params": {
           "name": "ai_search",
           "arguments": {
-            "action": "start",
-            "query": "red",
-            "limit": 10,
-            "backend": "$capture:backend_name",
+            "action": "index",
+            "backend": "$capture:backend",
             "dry_run": true
           }
         }
@@ -178,7 +142,7 @@
         "result": {
           "isError": false,
           "structuredContent": {
-            "action": "start",
+            "action": "index",
             "dry_run": true,
             "plan": {
               "tool": "ai_search"
@@ -191,14 +155,13 @@
       "note": "cloud without opt-in refused",
       "send": {
         "jsonrpc": "2.0",
-        "id": 837,
+        "id": 1,
         "method": "tools/call",
         "params": {
           "name": "ai_search",
           "arguments": {
-            "action": "start",
-            "query": "red",
-            "limit": 10,
+            "action": "query",
+            "text": "dog",
             "backend": "cloud"
           }
         }
@@ -206,54 +169,49 @@
       "expect": {
         "result": {
           "isError": true,
+          "structuredContent": {
+            "code": "cloud_opt_in_required"
+          },
           "content": [
             {
               "type": "text",
               "text": "$contains:allow_cloud"
             }
-          ],
-          "structuredContent": {
-            "code": "cloud_opt_in_required"
-          }
+          ]
         }
       }
     },
     {
-      "note": "start no_backend honest",
+      "note": "query no_backend honest",
       "send": {
         "jsonrpc": "2.0",
-        "id": 838,
+        "id": 1,
         "method": "tools/call",
         "params": {
           "name": "ai_search",
           "arguments": {
-            "action": "start",
-            "query": "red",
-            "limit": 10
+            "action": "query",
+            "text": "dog",
+            "backend": "$capture:backend",
+            "allow_fallback": false
           }
         }
       },
       "expect": {
         "result": {
           "isError": true,
-          "content": [
-            {
-              "type": "text",
-              "text": "$contains:backend"
-            }
-          ],
           "structuredContent": {
-            "backends": "$type:array",
-            "code": "no_backend"
+            "code": "no_backend",
+            "backends": "$type:array"
           }
         }
       }
     },
     {
-      "note": "status unknown job teaches",
+      "note": "status unknown job errors",
       "send": {
         "jsonrpc": "2.0",
-        "id": 840,
+        "id": 1,
         "method": "tools/call",
         "params": {
           "name": "ai_search",

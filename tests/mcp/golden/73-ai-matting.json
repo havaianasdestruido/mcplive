@@ -165,9 +165,9 @@
           "name": "ai_matting",
           "arguments": {
             "action": "start",
-            "clip_id": "$capture:clip_id",
             "backend": "$capture:backend_name",
-            "dry_run": true
+            "dry_run": true,
+            "bin_id": "$capture:bin_id"
           }
         }
       },
@@ -194,8 +194,8 @@
           "name": "ai_matting",
           "arguments": {
             "action": "start",
-            "clip_id": "$capture:clip_id",
-            "backend": "cloud"
+            "backend": "cloud",
+            "bin_id": "$capture:bin_id"
           }
         }
       },
@@ -224,7 +224,7 @@
           "name": "ai_matting",
           "arguments": {
             "action": "start",
-            "clip_id": "$capture:clip_id"
+            "bin_id": "$capture:bin_id"
           }
         }
       },

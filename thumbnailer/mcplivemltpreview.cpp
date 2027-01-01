@@ -18,7 +18,7 @@
 
 K_PLUGIN_CLASS_WITH_JSON(McpliveMltPreview, "mcplivemltpreview.json")
 
-McpliveMltPreview::MltPreview(QObject *parent, const QVariantList &args)
+McpliveMltPreview::McpliveMltPreview(QObject *parent, const QVariantList &args)
     : KIO::ThumbnailCreator(parent, args)
 {
     // block MLT Qt5 modules to prevent crashes
@@ -30,7 +30,7 @@ McpliveMltPreview::MltPreview(QObject *parent, const QVariantList &args)
     LocaleHandling::resetLocale();
 }
 
-McpliveMltPreview::~MltPreview()
+McpliveMltPreview::~McpliveMltPreview()
 {
     Mlt::Factory::close();
 }

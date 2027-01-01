@@ -114,8 +114,7 @@
         "params": {
           "name": "ai_voice",
           "arguments": {
-            "action": "start",
-            "bin_id": "$capture:bin_id"
+            "action": "start"
           }
         }
       },
@@ -166,7 +165,6 @@
           "name": "ai_voice",
           "arguments": {
             "action": "start",
-            "bin_id": "$capture:bin_id",
             "text": "Ola mundo",
             "backend": "$capture:backend_name",
             "dry_run": true
@@ -196,7 +194,6 @@
           "name": "ai_voice",
           "arguments": {
             "action": "start",
-            "bin_id": "$capture:bin_id",
             "text": "Ola mundo",
             "backend": "cloud"
           }
@@ -227,7 +224,6 @@
           "name": "ai_voice",
           "arguments": {
             "action": "start",
-            "bin_id": "$capture:bin_id",
             "text": "Ola mundo"
           }
         }

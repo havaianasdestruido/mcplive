@@ -7,7 +7,7 @@
   },
   "steps": [
     {
-      "note": "read-only backends ok",
+      "note": "read-only ai_models catalog ok",
       "send": {
         "jsonrpc": "2.0",
         "id": 840,
@@ -15,7 +15,7 @@
         "params": {
           "name": "ai_models",
           "arguments": {
-            "action": "backends"
+            "action": "catalog"
           }
         }
       },
@@ -23,15 +23,9 @@
         "result": {
           "isError": false,
           "structuredContent": {
-            "action": "backends",
+            "action": "catalog",
             "cloud_requires_opt_in": true,
-            "backends": [
-              {
-                "backend": "$nonempty_string",
-                "available": "$type:boolean",
-                "detail": "$nonempty_string"
-              }
-            ]
+            "models": "$type:array"
           }
         }
       }

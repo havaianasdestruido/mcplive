@@ -1043,6 +1043,34 @@ ToolResult startJob(const QJsonObject &args)
         if (chosen->id == QLatin1String("whisper-translate")) {
             return codedError(QStringLiteral("invalid_argument"), chosen->detail);
         }
+        // Cloud opt-in is refused before availability: backend:"cloud"
+        // without allow_cloud is a consent error, not a missing backend.
+        if (chosen->cloud && !allowCloud) {
+            QJsonObject extra;
+            extra.insert(QStringLiteral("backends"), backendsJson(backends));
+            return codedError(QStringLiteral("cloud_opt_in_required"),
+                              QStringLiteral("Backend \"%1\" sends subtitle text to %2, outside this machine. It is opt-in only: repeat the call "
+                                             "with allow_cloud:true if that is intended, or use a local backend (argos/nllb/libretranslate-local).")
+                                  .arg(chosen->id, chosen->endpoint),
+                              extra);
+        }
+        if (args.value(QStringLiteral("dry_run")).toBool(false)) {
+            QJsonObject plan;
+            plan.insert(QStringLiteral("tool"), QStringLiteral("ai_translate"));
+            plan.insert(QStringLiteral("action"), QStringLiteral("start"));
+            plan.insert(QStringLiteral("backend"), chosen->id);
+            plan.insert(QStringLiteral("backend_available"), chosen->available);
+            plan.insert(QStringLiteral("source_language"), sourceLanguage);
+            plan.insert(QStringLiteral("target_language"), targetLanguage);
+            plan.insert(QStringLiteral("segment_count"), int(source.segments.size()));
+            QJsonObject out;
+            out.insert(QStringLiteral("action"), QStringLiteral("start"));
+            out.insert(QStringLiteral("dry_run"), true);
+            out.insert(QStringLiteral("plan"), plan);
+            out.insert(QStringLiteral("hint"),
+                       QStringLiteral("Dry run: nothing was translated and no job was created. Repeat without dry_run to start."));
+            return ToolResult::ok(out);
+        }
         // NLLB can become available through the model argument even when
         // no MCPLIVE_NLLB_MODEL is configured; that is checked below.
         if (!chosen->available && chosen->id != QLatin1String("nllb")) {
@@ -1066,6 +1094,25 @@ ToolResult startJob(const QJsonObject &args)
             }
         }
         if (!chosen) {
+            if (args.value(QStringLiteral("dry_run")).toBool(false)) {
+                QJsonObject plan;
+                plan.insert(QStringLiteral("tool"), QStringLiteral("ai_translate"));
+                plan.insert(QStringLiteral("action"), QStringLiteral("start"));
+                plan.insert(QStringLiteral("backend"), QStringLiteral("autodetect-local"));
+                plan.insert(QStringLiteral("backend_available"), false);
+                plan.insert(QStringLiteral("source_language"), sourceLanguage);
+                plan.insert(QStringLiteral("target_language"), targetLanguage);
+                plan.insert(QStringLiteral("segment_count"), int(source.segments.size()));
+                QJsonObject out;
+                out.insert(QStringLiteral("action"), QStringLiteral("start"));
+                out.insert(QStringLiteral("dry_run"), true);
+                out.insert(QStringLiteral("plan"), plan);
+                out.insert(QStringLiteral("backends"), backendsJson(backends));
+                out.insert(QStringLiteral("hint"),
+                           QStringLiteral("Dry run: no local backend is installed, so a real start would fail with no_backend; "
+                                          "nothing was translated and no job was created."));
+                return ToolResult::ok(out);
+            }
             QJsonObject extra;
             extra.insert(QStringLiteral("backends"), backendsJson(backends));
             return codedError(QStringLiteral("no_backend"), noBackendMessage(), extra);
@@ -1073,7 +1120,7 @@ ToolResult startJob(const QJsonObject &args)
     }
 
     if (chosen->cloud && !allowCloud) {
-        return codedError(QStringLiteral("cloud_not_allowed"),
+        return codedError(QStringLiteral("cloud_opt_in_required"),
                           QStringLiteral("Backend \"%1\" sends subtitle text to %2, outside this machine. It is opt-in only: repeat the call "
                                          "with allow_cloud:true if that is intended, or use a local backend (argos/nllb/libretranslate-local).")
                               .arg(chosen->id, chosen->endpoint));
@@ -1428,6 +1475,7 @@ ToolResult aiTranslate(const QJsonObject &args)
         QJsonObject out;
         out.insert(QStringLiteral("action"), action);
         out.insert(QStringLiteral("backends"), backendsJson(detectBackends()));
+        out.insert(QStringLiteral("cloud_requires_opt_in"), true);
         out.insert(QStringLiteral("note"),
                    QStringLiteral("Local backends only by default; cloud requires backend:\"cloud\" plus allow_cloud:true and is never "
                                   "autodetected. Nothing is downloaded implicitly."));

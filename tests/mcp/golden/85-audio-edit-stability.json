@@ -453,7 +453,7 @@
       }
     },
     {
-      "note": "set_volume -6 reports state, no envelope replaced",
+      "note": "set_volume -6 reports state, default envelope replaced",
       "send": {
         "jsonrpc": "2.0",
         "id": 8518,
@@ -472,7 +472,7 @@
           "isError": false,
           "structuredContent": {
             "volume_db": -6,
-            "replaced_keyframes": false,
+            "replaced_keyframes": true,
             "audio": {
               "volume_db": -6,
               "volume_keyframed": false
@@ -501,7 +501,7 @@
           "isError": false,
           "structuredContent": {
             "pan": 0.5,
-            "replaced_keyframes": false,
+            "replaced_keyframes": true,
             "audio": {
               "pan": 0.5,
               "pan_keyframed": false
@@ -824,7 +824,7 @@
           "isError": true,
           "content": [
             {
-              "text": "$contains:video track"
+              "text": "$contains:audio tracks"
             }
           ]
         }

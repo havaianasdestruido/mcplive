@@ -5,6 +5,8 @@
 
 #include "ai_upscale_tools.h"
 
+#include "mcp/tools/ai_contract.h"
+
 #include "bin/abstractprojectitem.h"
 #include "bin/clipcreator.hpp"
 #include "bin/projectclip.h"
@@ -1231,7 +1233,21 @@ ToolResult startJob(const QJsonObject &args)
     const QString wantedBackend = args.value(QStringLiteral("backend")).toString().trimmed();
     QString model = args.value(QStringLiteral("model")).toString().trimmed();
 
+    if (AiContract::wantsCloud(args)) {
+        return AiContract::allowCloud(args) ? AiContract::cloudUnavailable(QStringLiteral("ai_upscale"))
+                                            : AiContract::cloudRefusal(QStringLiteral("ai_upscale"));
+    }
     const std::vector<Backend> backends = detectBackends();
+    if (dryRun) {
+        bool available = false;
+        for (const Backend &b : backends) {
+            available = available || (b.available && (wantedBackend.isEmpty() || b.id == wantedBackend));
+        }
+        QJsonObject extra;
+        extra.insert(QStringLiteral("scale"), scale);
+        extra.insert(QStringLiteral("source"), source.path);
+        return AiContract::dryPlan(QStringLiteral("ai_upscale"), wantedBackend, available, backendsJson(backends), extra);
+    }
     const Backend *chosen = nullptr;
     if (!wantedBackend.isEmpty()) {
         for (const Backend &b : backends) {
@@ -1571,6 +1587,7 @@ ToolResult aiUpscale(const QJsonObject &args)
         QJsonObject out;
         out.insert(QStringLiteral("action"), action);
         out.insert(QStringLiteral("backends"), backendsJson(detectBackends()));
+        out.insert(QStringLiteral("cloud_requires_opt_in"), true);
         out.insert(QStringLiteral("ffmpeg"), ffmpegProgram());
         out.insert(QStringLiteral("ffprobe"), ffprobeProgram());
         out.insert(QStringLiteral("hint"),
@@ -1680,7 +1697,7 @@ void registerAiUpscaleTools(ToolRegistry &registry)
     properties.insert(QStringLiteral("scale"), scale);
     QJsonObject backend = prop(QStringLiteral("string"),
                                QStringLiteral("Force a backend; omit to autodetect (Real-ESRGAN first, then waifu2x)."));
-    backend.insert(QStringLiteral("enum"), QJsonArray{QStringLiteral("realesrgan-ncnn"), QStringLiteral("waifu2x-ncnn")});
+    backend.insert(QStringLiteral("enum"), QJsonArray{QStringLiteral("realesrgan-ncnn"), QStringLiteral("waifu2x-ncnn"), QStringLiteral("cloud")});
     properties.insert(QStringLiteral("backend"), backend);
     properties.insert(QStringLiteral("model"),
                       prop(QStringLiteral("string"),
@@ -1710,6 +1727,8 @@ void registerAiUpscaleTools(ToolRegistry &registry)
                       prop(QStringLiteral("string"), QStringLiteral("Single-use token from a confirmation_required response.")));
     properties.insert(QStringLiteral("expected_revision"),
                       prop(QStringLiteral("integer"), QStringLiteral("Accepted for consistency; the job snapshots the source file path.")));
+    properties.insert(QStringLiteral("allow_cloud"),
+                      prop(QStringLiteral("boolean"), QStringLiteral("Explicit opt-in for backend \"cloud\" (no cloud upscale backend is configured; without it cloud is refused).")));
     properties.insert(QStringLiteral("job_id"), prop(QStringLiteral("string"), QStringLiteral("job:<uuid> from ai_upscale start (status/result/cancel).")));
 
     QJsonObject schema;

@@ -641,8 +641,11 @@ bool ProjectManager::newHeadless(const QString &profileName, int videoTracks, in
     documentProperties.insert(QStringLiteral("storagetype"), QString::number(int(KdenliveSettings::defaultprojectstoragetype())));
     QUndoGroup *undoGroup = new QUndoGroup();
     KdenliveDoc *doc = new KdenliveDoc(QString(), undoGroup, profile, documentProperties, QMap<QString, QString>(), projectTracks, audioChannels, nullptr);
-    // The doc's undo stack is parented to undoGroup; give the group to the
-    // doc so it is freed with it instead of leaking per project.
+    // The doc's undo stack is parented to undoGroup; give the group to
+    // the doc so it does not leak per project. ~KdenliveDoc detaches
+    // the shared_ptr-held stack from this group before deleting it, so
+    // QObject child deletion cannot free the stack under a live
+    // shared_ptr copy (golden 26/34).
     undoGroup->setParent(doc);
     m_project = doc;
     initSequenceProperties(m_project->uuid(), {projectTracks.second, projectTracks.first});

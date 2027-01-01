@@ -1,6 +1,6 @@
 {
   "name": "interchange export_otio",
-  "description": "Phase 6 OTIO export to /tmp.",
+  "description": "Phase 6 OTIO export overwriting tracked placeholder (confirm_token flow, deterministic on rerun); 57 imports it.",
   "restart": true,
   "steps": [
     {
@@ -73,7 +73,7 @@
       }
     },
     {
-      "note": "export otio",
+      "note": "export otio overwrite needs token",
       "send": {
         "jsonrpc": "2.0",
         "id": 233,
@@ -82,8 +82,37 @@
           "name": "interchange",
           "arguments": {
             "action": "export_otio",
-            "path": "/workspace/mcplive-build/src/golden56.otio",
+            "path": "tests/dataset/golden56.otio",
             "overwrite": true
+          }
+        }
+      },
+      "expect": {
+        "result": {
+          "isError": true,
+          "structuredContent": {
+            "confirmation_required": true,
+            "confirm_token": "$nonempty_string"
+          }
+        }
+      },
+      "capture": {
+        "token": "result.structuredContent.confirm_token"
+      }
+    },
+    {
+      "note": "export otio with token",
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 234,
+        "method": "tools/call",
+        "params": {
+          "name": "interchange",
+          "arguments": {
+            "action": "export_otio",
+            "path": "tests/dataset/golden56.otio",
+            "overwrite": true,
+            "confirm_token": "$capture:token"
           }
         }
       },

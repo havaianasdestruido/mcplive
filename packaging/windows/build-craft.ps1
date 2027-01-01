@@ -25,4 +25,4 @@ craft --options "kde/kdemultimedia/kdenlive.srcDir=$SourceDir" kdenlive
 # 3. Package (NSIS installer and/or AppX per .craft.ini blueprint settings).
 craft --package kdenlive
 
-Write-Host "Done (if this ever runs): smoke-test kdenlive.exe --mcp from a terminal."
+Write-Host "Done (if this ever runs): smoke-test mcplive.exe --mcp from a terminal."

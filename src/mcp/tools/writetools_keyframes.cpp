@@ -511,11 +511,15 @@ bool validateStringValue(const Target &target, const QString &text, QString &nor
             return false;
         }
         if (isRectType(type) && (i == 2 || i == 3) && v <= 0) {
-            error = QStringLiteral("rect width/height for '%1' must be > 0 pixels (got %2).").arg(target.parameter).arg(v);
+            error = QStringLiteral("rect value for '%1': width/height must be > 0 pixels (got %2). Retry with a value like \"0 0 100 100 0.5\".")
+                        .arg(target.parameter)
+                        .arg(v);
             return false;
         }
         if (isRectType(type) && i == 4 && (v < 0 || v > 1)) {
-            error = QStringLiteral("rect opacity for '%1' must be 0..1 (got %2).").arg(target.parameter).arg(v);
+            error = QStringLiteral("rect value for '%1': opacity must be 0..1 (got %2). Retry with a value like \"0 0 100 100 0.5\".")
+                        .arg(target.parameter)
+                        .arg(v);
             return false;
         }
         out.append(QString::number(v, 'g', 10));

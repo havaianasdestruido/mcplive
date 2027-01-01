@@ -761,6 +761,13 @@ std::pair<bool, bool> EffectStackModel::doAppendEffect(const QString &effectId, 
         return {copyXmlEffect(doc), false};
     }
     auto effect = EffectItemModel::construct(effectId, shared_from_this());
+    if (!effect) {
+        // Unknown catalog id: refuse the append (audio_edit set_pan
+        // turns this into a teaching error) instead of dereferencing
+        // a null effect / throwing out of the repository lookup.
+        pCore->displayMessage(i18n("Effect %1 is not available (missing plugin or effect XML).", effectId), ErrorMessage);
+        return {false, true};
+    }
     PlaylistState::ClipState state = pCore->getItemState(m_ownerId).first;
     if (state == PlaylistState::VideoOnly) {
         if (effect->isAudio()) {
@@ -1862,6 +1869,12 @@ void EffectStackModel::replugEffect(const std::shared_ptr<AssetParameterModel> &
 {
     QWriteLocker locker(&m_lock);
     auto effectItem = std::static_pointer_cast<EffectItemModel>(asset);
+    // Resolve the replacement before unplanting anything: if the
+    // effect vanished from the catalog, keep the current stack intact.
+    std::unique_ptr<Mlt::Properties> effect = EffectsRepository::get()->getEffect(effectItem->getAssetId());
+    if (!effect) {
+        return;
+    }
     int oldRow = effectItem->row();
     int count = rowCount();
     for (int ix = oldRow; ix < count; ix++) {
@@ -1871,7 +1884,6 @@ void EffectStackModel::replugEffect(const std::shared_ptr<AssetParameterModel> &
             item->unplantClone(service);
         }
     }
-    std::unique_ptr<Mlt::Properties> effect = EffectsRepository::get()->getEffect(effectItem->getAssetId());
     effect->inherit(effectItem->filter());
     effectItem->resetAsset(std::move(effect));
     for (int ix = oldRow; ix < count; ix++) {

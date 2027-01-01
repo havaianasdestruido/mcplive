@@ -154,6 +154,15 @@ void notifyRevisionChanged(quint64 revision);
  *  subscriptions that opted in via the matching filter flag. */
 void notifyListChanged(ListKind kind);
 
+/** Queue one notifications/agentic/event (Phase 19). Queued, never sent
+ *  inline: the event is published during the mutating tool call, but the
+ *  wire contract is notification AFTER that tool's response, so the
+ *  transports call flushAgenticEvents() right after writing a response.
+ *  Delivered to every registered client, one message per event (never
+ *  coalesced: clients count one event per mutation). */
+void queueAgenticEvent(const QJsonObject &params);
+void flushAgenticEvents();
+
 /** Deliver everything pending right now, ignoring the debounce. */
 void flushPending();
 
